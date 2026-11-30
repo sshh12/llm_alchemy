@@ -14,10 +14,15 @@ const MAX_OUTPUT_TOKENS = 180;
 // stored after that never reaches it (a lost world-first celebration), so combine() as a whole
 // stays under DEADLINE_MS and fails fast with AiUnavailable (503 ai_unavailable: "try again
 // soon", which is right when the model was only slow) instead of retrying past it.
-/** One model call (p50 ~1.5 s). The SDK does not retry on its own (maxRetries 0). */
-export const CALL_TIMEOUT_MS = 6_000;
-/** Total time combine() may take, the calls' timeouts included. */
-export const DEADLINE_MS = 11_000;
+/**
+ * One model call (p50 ~1.5 s). The SDK does not retry on its own (maxRetries 0). A slow answer
+ * is worth waiting for: at 6 s (2026-11-22..29) every 6-11 s answer became ai_unavailable, about
+ * 15-140 a school day across classrooms where there had been almost none, so one call may now use
+ * most of the deadline.
+ */
+export const CALL_TIMEOUT_MS = 10_000;
+/** Total time combine() may take, the calls' timeouts included (the store and response follow). */
+export const DEADLINE_MS = 12_000;
 /** A failed call (network, 408/409/429/5xx) is retried once, only if it failed this early. */
 export const RETRY_FAILED_BEFORE_MS = 5_000;
 /** An invalid answer gets its corrective retry only if it arrived this early. */

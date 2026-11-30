@@ -57,7 +57,7 @@ describe("combine time bounds", () => {
     m.create.mockImplementationOnce(after(4_000, httpError(500))).mockImplementationOnce(after(1_000, STEAM));
     await expect(combine(["Fire", "Water"], "sid")).resolves.toMatchObject({ name: "Steam" });
     expect(m.create).toHaveBeenCalledTimes(2);
-    expect(m.create.mock.calls[1]![1]).toEqual({ timeout: CALL_TIMEOUT_MS }); // 7 s were left
+    expect(m.create.mock.calls[1]![1]).toEqual({ timeout: DEADLINE_MS - 4_000 }); // what was left
   });
 
   it("fails fast when a failure comes too late to retry, or is not transient", async () => {
@@ -67,6 +67,12 @@ describe("combine time bounds", () => {
     m.create.mockReset();
     m.create.mockImplementation(after(200, httpError(400)));
     await expect(combine(["Fire", "Water"], "sid")).rejects.toBeInstanceOf(AiUnavailable);
+    expect(m.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for a slow but good answer instead of failing it (8 s)", async () => {
+    m.create.mockImplementation(after(8_000, STEAM));
+    await expect(combine(["Fire", "Water"], "sid")).resolves.toMatchObject({ name: "Steam" });
     expect(m.create).toHaveBeenCalledTimes(1);
   });
 
@@ -92,15 +98,15 @@ describe("combine time bounds", () => {
   });
 
   it("never lets the second call run past the deadline", async () => {
-    // Failure at 4.9 s → retry → invalid answer at 5.9 s → correction with the 5.1 s left.
+    // Failure at 4.9 s → retry → invalid answer at 5.9 s → correction with the 6.1 s left.
     m.create
       .mockImplementationOnce(after(4_900, httpError(502)))
       .mockImplementationOnce(after(1_000, ECHO))
-      .mockImplementationOnce(after(5_100, ECHO));
+      .mockImplementationOnce(after(6_100, ECHO));
     await expect(combine(["Fire", "Water"], "sid")).rejects.toBeInstanceOf(Fizzled);
-    expect(m.create.mock.calls.map((c) => c[1])).toEqual([{ timeout: 6_000 }, { timeout: 6_000 }, { timeout: 5_100 }]);
+    expect(m.create.mock.calls.map((c) => c[1])).toEqual([{ timeout: CALL_TIMEOUT_MS }, { timeout: DEADLINE_MS - 4_900 }, { timeout: DEADLINE_MS - 5_900 }]);
     m.create.mockReset();
-    // A slow first answer at 6.5 s still gets its correction, capped at the 4.5 s left.
+    // A slow first answer at 6.5 s still gets its correction, capped at the time left.
     m.create.mockImplementationOnce(after(6_500, ECHO)).mockImplementationOnce(after(1_000, STEAM));
     await expect(combine(["Fire", "Water"], "sid")).resolves.toMatchObject({ name: "Steam" });
     expect(m.create.mock.calls[1]![1]).toEqual({ timeout: DEADLINE_MS - 6_500 });
