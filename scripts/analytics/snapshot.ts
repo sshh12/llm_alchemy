@@ -630,7 +630,8 @@ async function main(): Promise<void> {
       has("players.standalone_at") ? "k.standalone_at IS NOT NULL AS standalone" : "NULL::BOOL AS standalone",
       timing ? "CASE WHEN d0.first_at IS NULL THEN NULL ELSE d0.active_secs END AS active_secs0" : "NULL::INT4 AS active_secs0",
       timing ? "CASE WHEN d0.first_at IS NULL THEN NULL ELSE d0.sessions END AS sessions0" : "NULL::INT4 AS sessions0",
-      ...EXPERIMENTS.map((e) => (EXPERIMENTS_FROM !== null ? `substr(k.public_id::STRING, ${e.index + 1}, 1) AS arm_${e.name}` : `NULL::STRING AS arm_${e.name}`)),
+      // Quoted: unquoted aliases fold to lower case (arm_firstrun), and the rows are read by exact name.
+      ...EXPERIMENTS.map((e) => (EXPERIMENTS_FROM !== null ? `substr(k.public_id::STRING, ${e.index + 1}, 1) AS "arm_${e.name}"` : `NULL::STRING AS "arm_${e.name}"`)),
     ];
     type FeatureRow = {
       day0: string; landing: string | null; referrer: string | null; utm_source: string | null; platform: string | null;
