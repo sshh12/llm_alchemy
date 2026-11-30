@@ -34,6 +34,11 @@ export default async (req: Request): Promise<Response> => {
     console.info("[indexnow] submitted", changed.join(" "), "->", submission.status);
     // The record is for inspection only: losing it must not lose the hashes (or vice versa).
     await store.setJSON(indexNowLogKey(submission), { ...submission, trigger: "deploy" }).catch((e: Error) => console.warn("[indexnow] log failed", e?.name));
+    // Bing fetches a pinged page within seconds, and twice (2026-11-08, 2026-11-22) it stored
+    // pages fetched in the deploy minute as 0-byte documents and never came back. So every page
+    // a deploy changed is also queued for the next daily ping (indexnow-daily.mts), hours later.
+    const pending = ((await store.get("pending", { type: "json" }).catch(() => null)) ?? []) as string[];
+    await store.setJSON("pending", [...new Set([...pending, ...changed])]).catch((e: Error) => console.warn("[indexnow] queue failed", e?.name));
     // Not accepted (2xx; IndexNow answers 200 or 202): keep the old hashes so the next deploy
     // submits these pages again.
     if (submission.status < 200 || submission.status > 299) return new Response(null, { status: 502 });
