@@ -73,4 +73,6 @@ export const KEYS = {
   acq: "ia:acq",
   /** sessionStorage: the local day this tab last had its first world-first of the day, which gets the full card. */
   wfSeen: "ia:wfSeen",
+  /** "1" once the 50-element goal toast has carried the lab key tip (shown once per browser). */
+  labKeyTip: "ia:labKeyTip",
 } as const;

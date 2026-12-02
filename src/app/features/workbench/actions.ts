@@ -12,7 +12,7 @@ import { noteFresh } from "../../lib/images.ts";
 import { recipeCache } from "../../lib/recipes.ts";
 import { playSound } from "../../lib/sound.ts";
 import { SPRING } from "../../lib/spring.ts";
-import { KEYS, writeString } from "../../lib/storage.ts";
+import { KEYS, readString, writeString } from "../../lib/storage.ts";
 import {
   addTile,
   isSettled,
@@ -387,19 +387,27 @@ function celebrateFirst(result: ElementDTO, ids: ElementId[]): void {
   }
 }
 
+/** The one extra line of the 50-element goal toast (features/sheets/LabKey.tsx). */
+const LAB_KEY_TIP_RUNG = 50;
+const LAB_KEY_TIP = "Tip: your lab key in Stats opens this lab on any computer.";
+
 /**
  * A library goal was reached: an inline toast (never a modal). Returns a sentence for the
  * screen-reader announcement.
  */
 function reachedMilestone(rung: number): string {
   const next = nextMilestone(rung);
+  // The 50 goal, once per browser: by now there is a lab worth getting back (the lab key).
+  const tip = rung === LAB_KEY_TIP_RUNG && readString(KEYS.labKeyTip) !== "1" ? LAB_KEY_TIP : undefined;
+  if (tip) writeString(KEYS.labKeyTip, "1");
   showToast({
     kind: "milestone",
     text: `Goal reached: ${formatCount(rung)} elements! Next goal: ${formatCount(next)}.`,
-    milestone: { rung, next },
-    duration: 3_500,
+    milestone: { rung, next, tip },
+    // The extra line needs time to be read.
+    duration: tip ? 9_000 : 3_500,
   });
-  return ` Goal reached: ${formatCount(rung)} elements.`;
+  return ` Goal reached: ${formatCount(rung)} elements.${tip ? ` ${tip}` : ""}`;
 }
 
 // ------------------------------------------------------------------ remove / clear / tidy

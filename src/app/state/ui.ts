@@ -35,8 +35,8 @@ export interface Toast {
   until?: number;
   /** Overrides data-testid="toast" (e.g. the one-time "welcome-back" notice). */
   testId?: string;
-  /** milestone: the goal just reached and the next one. */
-  milestone?: { rung: number; next: number };
+  /** milestone: the goal just reached and the next one, and at most one extra line under them. */
+  milestone?: { rung: number; next: number; tip?: string };
 }
 
 export type Celebration =

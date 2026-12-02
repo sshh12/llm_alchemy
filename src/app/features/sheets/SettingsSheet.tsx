@@ -1,9 +1,9 @@
-// Settings: theme, sound, haptics, motion, device transfer (code + QR link / redeem a code),
-// how to play, credits, and reset progress (hold to confirm).
+// Settings: theme, sound, haptics, motion, the lab key, device transfer (code + QR link / redeem
+// a code or a lab key), how to play, credits, and reset progress (hold to confirm).
 import { AlertDialog } from "radix-ui";
 import { QRCodeSVG } from "qrcode.react";
 import { useState, type ReactNode } from "react";
-import { playerAction } from "../../lib/api.ts";
+import { ApiFailure, playerAction } from "../../lib/api.ts";
 import { supportsHaptics } from "../../lib/haptics.ts";
 import { unlockAudio } from "../../lib/sound.ts";
 import { parseTransferHash, transferUrl } from "../../lib/transferLink.ts";
@@ -14,8 +14,9 @@ import { openSheet, showToast } from "../../state/ui.ts";
 import { HoldToConfirm } from "../../components/HoldToConfirm.tsx";
 import { CopyIcon, ExternalIcon } from "../../components/Icons.tsx";
 import { LEARN_MORE_URL, SOURCE_URL } from "../../content.ts";
+import { LabKeyCard, LabKeyEntry } from "./LabKey.tsx";
 import { Sheet } from "./Sheet.tsx";
-import { failureText, switchToPlayer } from "./transfer.ts";
+import { RESET_PAUSED_TEXT, failureText, switchToPlayer } from "./transfer.ts";
 
 function Row({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
@@ -187,6 +188,7 @@ function Transfer() {
           {error}
         </p>
       )}
+      <LabKeyEntry className="btn btn-sm btn-quiet mt-3" />
     </div>
   );
 }
@@ -204,7 +206,15 @@ function Reset() {
       openSheet(null);
       showToast({ kind: "info", text: "Fresh start! Your library is back to the five starters.", duration: 5_000 });
     } catch (e) {
-      showToast({ kind: "error", text: failureText(e), duration: 5_000 });
+      if (e instanceof ApiFailure && e.code === "forbidden") {
+        // A lab key opened this lab in the last day (server/game/player.ts). Trying again will
+        // not help, so the sheet closes and the reason is left on screen.
+        setConfirming(false);
+        openSheet(null);
+        showToast({ kind: "error", text: RESET_PAUSED_TEXT, duration: 8_000 });
+      } else {
+        showToast({ kind: "error", text: failureText(e), duration: 5_000 });
+      }
     } finally {
       setBusy(false);
     }
@@ -274,6 +284,7 @@ export default function SettingsSheet({ open }: { open: boolean }) {
       </div>
 
       <div className="mt-4 flex flex-col gap-3">
+        <LabKeyCard />
         <Transfer />
         <div className="flex flex-wrap gap-2">
           <button type="button" className="btn btn-sm btn-quiet" onClick={() => openSheet("about")}>

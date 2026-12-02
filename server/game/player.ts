@@ -1,9 +1,10 @@
-// POST /api/player: reset progress, issue a transfer code, or redeem one on another device.
+// POST /api/player: reset progress, issue a transfer code or a lab key, or redeem one on another
+// device.
 import type { Context } from "@netlify/functions";
 import { z } from "zod";
 import type { PlayerResponse } from "../../src/shared/api.ts";
 import { q, t, withTx } from "../db.ts";
-import { BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
+import { ApiError, BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
 import { LIMITS, bumpStat, enforce } from "../ratelimit.ts";
 import {
   decodeTransferCode,
@@ -16,11 +17,16 @@ import {
 } from "../session.ts";
 import { resolveDay } from "./challenges.ts";
 import { ownedAmong, schoolWall, sweepOldNets } from "./school.ts";
+import { RESET_PAUSED_MESSAGE, labKeyFor, redeemLabKey, resetPausedByLabKey } from "./labKey.ts";
 
 export const PlayerActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reset") }),
   z.object({ action: z.literal("transfer-code") }),
   z.object({ action: z.literal("redeem"), code: z.string().max(200) }),
+  z.object({ action: z.literal("lab-key") }),
+  // No length rules: anything that is not a key gets the one "not valid" answer below (the body
+  // cap bounds it).
+  z.object({ action: z.literal("redeem-key"), words: z.array(z.string()) }),
   z.object({ action: z.literal("school"), clientDate: z.string().max(32) }),
 ]);
 
@@ -47,7 +53,8 @@ async function resetLibrary(playerId: string): Promise<void> {
 /**
  * Analytics: this browser is leaving its current player for `toPlayerId`, so the old player was a
  * throwaway (typically created moments ago on the new device); player metrics exclude it
- * (players.switched_away_at). Best effort: never fails the redeem.
+ * (players.switched_away_at). Best effort: never fails the redeem. Transfer codes and lab keys
+ * both come through here.
  */
 async function markSwitchedAway(req: Request, toPlayerId: string): Promise<void> {
   const from = sessionClaims(req)?.p;
@@ -67,6 +74,9 @@ export async function playerAction(req: Request, context: Context): Promise<Resp
     case "reset": {
       const player = await requirePlayer(req);
       await enforce([{ limit: LIMITS.resetPlayer, subject: player.id }]);
+      // A lab key can be read off a screen or a piece of paper: for a day after one opened this
+      // lab, nobody can wipe it (not the browser that used the key, and not the owner either).
+      if (await resetPausedByLabKey(player.id)) throw new ApiError(403, "forbidden", RESET_PAUSED_MESSAGE);
       await resetLibrary(player.id);
       return json({ ok: true, action: "reset" } satisfies PlayerResponse);
     }
@@ -86,6 +96,24 @@ export async function playerAction(req: Request, context: Context): Promise<Resp
       }
       await markSwitchedAway(req, player.id);
       return json({ ok: true, action: "redeem" } satisfies PlayerResponse, {
+        headers: { "set-cookie": sessionCookie(req, encodeSession(player.id, player.session_version)) },
+      });
+    }
+    case "lab-key": {
+      const player = await requirePlayer(req);
+      await enforce([{ limit: LIMITS.labKeyPlayer, subject: player.id }]);
+      const words = await labKeyFor(player.id);
+      return json({ ok: true, action: "lab-key", words } satisfies PlayerResponse);
+    }
+    case "redeem-key": {
+      // No session needed, as for "redeem". Every try counts against the address, and every
+      // failure reads the same: nothing says whether a word was unknown or the key is nobody's.
+      await enforce([{ limit: LIMITS.labKeyRedeemIp, subject: ipHash(clientIp(req, context)) }]);
+      const player = await redeemLabKey(body.words);
+      if (!player) throw errors.badRequest("That lab key is not valid.");
+      await markSwitchedAway(req, player.id);
+      await bumpStat("labkey:redeemed");
+      return json({ ok: true, action: "redeem-key" } satisfies PlayerResponse, {
         headers: { "set-cookie": sessionCookie(req, encodeSession(player.id, player.session_version)) },
       });
     }

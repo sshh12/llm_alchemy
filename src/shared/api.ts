@@ -260,12 +260,19 @@ export type PlayerAction =
   | { action: "reset" } // reset library to the starters (keeps firsts & challenge history)
   | { action: "transfer-code" } // get a code to continue on another device
   | { action: "redeem"; code: string } // switch this browser to the player in `code`
+  | { action: "lab-key" } // this player's lab key: four words, created on the first request
+  // Switch this browser to the player the four words open (any case; one string per word, or all
+  // in one). A wrong key is always the same 400 bad_request.
+  | { action: "redeem-key"; words: string[] }
   | { action: "school"; clientDate: string }; // the "Your school today" wall for this network and local day
+// "reset" answers 403 forbidden for 24 hours after a lab key opened the player.
 
 export type PlayerResponse =
   | { ok: true; action: "reset" }
   | { ok: true; action: "transfer-code"; code: string }
   | { ok: true; action: "redeem" }
+  | { ok: true; action: "lab-key"; words: string[] } // src/shared/labKeyWords.ts
+  | { ok: true; action: "redeem-key" }
   | ({ ok: true; action: "school" } & SchoolWall);
 
 /** An element on the school wall, and whether the requesting player already has it. */

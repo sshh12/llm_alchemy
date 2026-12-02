@@ -1,10 +1,11 @@
-// Stats: your elements, progress toward the next goal, world firsts (+ list), challenges, and
-// how many elements the whole world has found.
+// Stats: your elements, progress toward the next goal, world firsts (+ list), challenges, how
+// many elements the whole world has found, and your lab key (shown only on a tap).
 import { useMemo } from "react";
 import { formatCount, formatGoal, nextMilestone } from "../../lib/format.ts";
 import { useGame } from "../../state/game.ts";
 import { openDetails, openSheet } from "../../state/ui.ts";
 import { Tile } from "../../components/Tile.tsx";
+import { LabKeyCard } from "./LabKey.tsx";
 import { Sheet } from "./Sheet.tsx";
 
 function Stat({ value, label, accent, testId }: { value: string; label: string; accent?: string; testId?: string }) {
@@ -49,6 +50,9 @@ export default function StatsSheet({ open }: { open: boolean }) {
       <p className="mt-1 text-[13px] text-ink-muted">
         Found by all alchemists: <span className="font-semibold text-ink">{formatCount(stats.known)} elements</span>
       </p>
+      <div className="mt-4">
+        <LabKeyCard />
+      </div>
 
       <h3 className="section-title mb-1 mt-6">World firsts</h3>
       <p className="mb-3 text-[13px] text-ink-muted">Elements nobody had ever made before you.</p>

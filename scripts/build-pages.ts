@@ -316,7 +316,7 @@ function privacy(): string {
       <p class="muted small">Last updated ${PRIVACY_UPDATED}.</p>
 
       <h2>Your anonymous player</h2>
-      <p>The first time you play, the game creates an anonymous player for you and keeps it in a cookie (<code>ia_session</code>) that only this site can read. The cookie is signed so it can't be forged, lasts up to 400 days, and is how the game finds your library when you come back. Your player also has a separate random id, used for analytics.</p>
+      <p>The first time you play, the game creates an anonymous player for you and keeps it in a cookie (<code>ia_session</code>) that only this site can read. The cookie is signed so it can't be forged, lasts up to 400 days, and is how the game finds your library when you come back. Your player also has a separate random id, used for analytics. The game can also give your player a four-word lab key to open your lab on another device; the key is random and holds no personal information.</p>
 
       <h2>What the game stores</h2>
       <ul>

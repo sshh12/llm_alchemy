@@ -248,6 +248,30 @@ describe("hit", () => {
   });
 });
 
+describe("lab key limits", () => {
+  const now = Date.parse("2026-12-07T14:00:00Z");
+
+  it("lets a whole class type its keys from one address, and stops the 151st try of the hour", async () => {
+    expect(LIMITS.labKeyRedeemIp).toEqual({ name: "labkey.redeem.ip", limit: 150, windowMs: HOUR });
+    const tries = { limit: LIMITS.labKeyRedeemIp, subject: "school" };
+    for (let i = 0; i < 150; i++) expect(await hit([tries], now)).toEqual({ ok: true });
+    expect(await hit([tries], now)).toEqual({ ok: false, limit: LIMITS.labKeyRedeemIp, retryAfterMs: HOUR });
+    await expect(enforce([tries], now)).rejects.toMatchObject({ status: 429, extra: { limit: "labkey.redeem.ip" } });
+    // Another address is not affected, and the next hour starts fresh.
+    expect(await hit([{ ...tries, subject: "home" }], now)).toEqual({ ok: true });
+    expect(await hit([tries], now + HOUR)).toEqual({ ok: true });
+    expect(stat("denied:labkey.redeem.ip", now)).toBe(2);
+  });
+
+  it("limits showing a key per player, like transfer codes", async () => {
+    expect(LIMITS.labKeyPlayer).toEqual({ name: "labkey.player", limit: LIMITS.transferPlayer.limit, windowMs: LIMITS.transferPlayer.windowMs });
+    const show = { limit: LIMITS.labKeyPlayer, subject: "p1" };
+    for (let i = 0; i < 30; i++) expect(await hit([show], now)).toEqual({ ok: true });
+    expect(await hit([show], now)).toMatchObject({ ok: false, limit: LIMITS.labKeyPlayer });
+    expect(await hit([{ ...show, subject: "p2" }], now)).toEqual({ ok: true });
+  });
+});
+
 describe("bumpStat", () => {
   it("adds to a per-UTC-day key kept 90 days", async () => {
     const now = Date.parse("2026-11-22T20:00:00Z");

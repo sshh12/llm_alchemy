@@ -36,7 +36,10 @@ export class Game {
   readonly challengeComplete: Locator;
   readonly challengesSheet: Locator;
   readonly settingsSheet: Locator;
+  readonly statsSheet: Locator;
   readonly customSortSheet: Locator;
+  /** "Have a lab key?": the four word boxes. */
+  readonly labKeyEntry: Locator;
 
   constructor(
     readonly page: Page,
@@ -53,7 +56,9 @@ export class Game {
     this.challengeComplete = page.getByTestId("challenge-complete");
     this.challengesSheet = page.getByTestId("challenges-sheet");
     this.settingsSheet = page.getByTestId("settings-sheet");
+    this.statsSheet = page.getByTestId("stats-sheet");
     this.customSortSheet = page.getByTestId("custom-sort-sheet");
+    this.labKeyEntry = page.getByTestId("lab-key-entry");
   }
 
   // ------------------------------------------------------------------ locators
@@ -495,6 +500,66 @@ export class Game {
     await tap(this.page.getByTestId("menu-button"), this.device.touch);
     await expect(this.settingsSheet).toBeVisible();
     return this.settingsSheet;
+  }
+
+  async openStats(): Promise<Locator> {
+    await tap(this.statsChip.first(), this.device.touch);
+    await expect(this.statsSheet).toBeVisible();
+    await this.entranceDone(this.statsSheet);
+    return this.statsSheet;
+  }
+
+  // ------------------------------------------------------------------ lab key
+
+  /** The "Your lab key" card of an open Stats or Settings sheet. */
+  labKeyCard(sheet: Locator): Locator {
+    return sheet.getByTestId("lab-key");
+  }
+
+  /** "Show my lab key" in an open Stats or Settings sheet: the four words, in order. */
+  async showLabKey(sheet: Locator): Promise<string[]> {
+    const card = this.labKeyCard(sheet);
+    await card.scrollIntoViewIfNeeded();
+    await tap(card.getByTestId("lab-key-show"), this.device.touch);
+    await expect(card.getByTestId("lab-key-word")).toHaveCount(4);
+    return (await card.getByTestId("lab-key-word").allTextContents()).map((w) => w.trim());
+  }
+
+  /** Tap "Have a lab key?" (welcome sheet or Settings): the four empty word boxes are up. */
+  async openLabKeyEntry(from: Locator): Promise<Locator> {
+    const link = from.getByTestId("lab-key-link");
+    await link.scrollIntoViewIfNeeded();
+    await tap(link, this.device.touch);
+    await expect(this.labKeyEntry).toBeVisible();
+    await this.entranceDone(this.labKeyEntry);
+    await expect(this.labKeyBoxes()).toHaveCount(4);
+    return this.labKeyEntry;
+  }
+
+  labKeyBoxes(): Locator {
+    return this.labKeyEntry.getByTestId("lab-key-box");
+  }
+
+  /** Fill the four boxes with whole words (any case) and wait until each one is settled. */
+  async fillLabKey(words: string[]): Promise<void> {
+    const boxes = this.labKeyBoxes();
+    for (const [i, word] of words.entries()) {
+      await boxes.nth(i).fill(word);
+      await expect(boxes.nth(i)).toHaveValue(word.toUpperCase());
+    }
+  }
+
+  /** "Open my lab", then Switch on the confirm step. Resolves with the /api/player answer. */
+  async submitLabKey(): Promise<Response> {
+    const open = this.labKeyEntry.getByTestId("lab-key-open");
+    await expect(open).toBeEnabled();
+    await tap(open, this.device.touch);
+    const confirm = this.page.getByTestId("transfer-confirm");
+    await expect(confirm).toBeVisible();
+    await this.entranceDone(confirm);
+    const redeem = this.page.waitForResponse((r) => r.url().endsWith("/api/player") && r.request().postDataJSON()?.action === "redeem-key");
+    await tap(this.page.getByTestId("transfer-switch"), this.device.touch);
+    return redeem;
   }
 
   /** Settings -> Reset progress -> hold the confirm button for `holdMs`. */

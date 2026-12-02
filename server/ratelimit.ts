@@ -43,6 +43,10 @@
 // | reset.player            | player  | 10        | 1 h    |                                                            |
 // | transfer.player         | player  | 30        | 1 h    |                                                            |
 // | redeem.ip               | ip      | 30        | 1 h    | codes are HMAC-signed; this only caps lookups              |
+// | labkey.player           | player  | 30        | 1 h    | "Show my lab key" (server/game/labKey.ts)                  |
+// | labkey.redeem.ip        | ip      | 150       | 1 h    | tries at a four-word lab key: a class getting its labs     |
+// |                         |         |           |        | back at 8 am shares one address; a key is 40 random bits,  |
+// |                         |         |           |        | so with 1,000 keys issued one guess in a billion is right  |
 // | sort.player             | player  | 40        | 1 min  | /api/sort requests; has no platform rule (both are used),  |
 // | sort.player.hour        | player  | 400       | 1 h    | so these are the only gate; the client batches discoveries |
 // | sort.ip.hour            | ip      | 4,000     | 1 h    | classroom backstop                                         |
@@ -115,6 +119,8 @@ export const LIMITS = {
   resetPlayer: rule("reset.player", 10, HOUR),
   transferPlayer: rule("transfer.player", 30, HOUR),
   redeemIp: rule("redeem.ip", 30, HOUR),
+  labKeyPlayer: rule("labkey.player", 30, HOUR),
+  labKeyRedeemIp: rule("labkey.redeem.ip", 150, HOUR),
   // Custom library sort. Request counts are charged up front; the items limits are charged
   // with cost = Jev questions once the owned elements are loaded.
   sortPlayer: rule("sort.player", 40, MIN),

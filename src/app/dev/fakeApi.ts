@@ -379,6 +379,7 @@ function image(id: string): Response {
 }
 
 const FAKE_CODE = "1000000000000009999.1.QmFrZWRCeUZha2VBcGkwMQ";
+const FAKE_LAB_KEY = ["COMET", "OTTER", "LAVA", "MOON"];
 
 function player(action: PlayerAction): Response {
   if (action.action === "reset") {
@@ -387,6 +388,11 @@ function player(action: PlayerAction): Response {
   }
   // Same shape as real codes (server/session.ts): <playerId>.<version>.<22-char signature>.
   if (action.action === "transfer-code") return json({ ok: true, action: "transfer-code", code: FAKE_CODE } satisfies PlayerResponse);
+  if (action.action === "lab-key") return json({ ok: true, action: "lab-key", words: FAKE_LAB_KEY } satisfies PlayerResponse);
+  if (action.action === "redeem-key") {
+    const typed = action.words.join(" ").toUpperCase().split(/[^A-Z]+/).filter(Boolean);
+    return typed.join(" ") === FAKE_LAB_KEY.join(" ") ? json({ ok: true, action: "redeem-key" } satisfies PlayerResponse) : fail("bad_request", 400);
+  }
   if (action.action === "school") {
     // "Your school today" (?fake=rich shows the chip): a wall of every non-starter element, newest ids first.
     if (!SCHOOL) return fail("not_found", 404);

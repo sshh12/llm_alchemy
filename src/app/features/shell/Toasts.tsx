@@ -80,6 +80,11 @@ function MilestoneView({ goal }: { goal: NonNullable<Toast["milestone"]> }) {
         <span className="truncate font-semibold">
           {formatCount(goal.rung)} elements! Next goal: {formatCount(goal.next)}
         </span>
+        {goal.tip && (
+          <span className="mt-1 text-[12.5px] font-medium text-ink-muted" data-testid="milestone-tip">
+            {goal.tip}
+          </span>
+        )}
       </span>
     </span>
   );

@@ -22,6 +22,9 @@ type EventName =
   | "first_tile"
   // A sheet opened: sheet = challenges | stats | settings | about | customSort | school.
   | "sheet_open"
+  // The lab key was used: action = show (the player's own four words came up) | redeem (typed
+  // words opened a lab on this browser). Never the words.
+  | "lab_key"
   // "Your school today": action = open (the top-bar chip was tapped). The chip shows only on
   // school networks, so this counts players who looked at their school's wall.
   | "school";

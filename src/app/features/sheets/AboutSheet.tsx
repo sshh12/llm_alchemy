@@ -8,6 +8,7 @@ import { KEYS, writeString } from "../../lib/storage.ts";
 import { GhostDemo } from "../../components/GhostDemo.tsx";
 import { ExternalIcon, LogoMark } from "../../components/Icons.tsx";
 import { LEARN_MORE_URL, LITTLE_ALCHEMY_URL, ORIGIN_BADGE, ORIGIN_BADGE_TITLE } from "../../content.ts";
+import { LabKeyEntry } from "./LabKey.tsx";
 import { Sheet } from "./Sheet.tsx";
 import { DEMO_RECIPE } from "../../../shared/starters.ts";
 
@@ -111,6 +112,15 @@ export default function AboutSheet({ open }: { open: boolean }) {
           {onboarding ? "Start mixing" : "Back to the workbench"}
         </button>
       </Dialog.Close>
+      {onboarding && (
+        // A returning player on a computer that forgot them (or a new one): the way back in.
+        <div className="mt-1 flex justify-center">
+          <LabKeyEntry
+            className="inline-flex h-11 items-center px-3 text-[14px] font-semibold text-accent underline-offset-2 hover:underline"
+            onOpen={onLink("lab_key")}
+          />
+        </div>
+      )}
     </Sheet>
   );
 }

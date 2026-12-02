@@ -1899,6 +1899,28 @@
     box-shadow: 0 0 0 3px var(--glow);
   }
 
+  /* "Have a lab key?" word boxes (features/sheets/LabKey.tsx): capitals as on the paper, a
+     green edge once a box holds a word of the list, a red one when no word starts that way. */
+  .lab-key-box {
+    padding: 0 8px;
+    text-align: center;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .lab-key-box::placeholder {
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+  .lab-key-box[data-state="word"] {
+    border-color: var(--success);
+  }
+  .lab-key-box[data-state="unknown"] {
+    border-color: var(--danger);
+  }
+
   /* Transfer QR code: dark modules on a light card in both themes, so any phone camera reads
      it. The code draws its own 4-module quiet zone, so the card needs no padding. */
   .qr-card {
