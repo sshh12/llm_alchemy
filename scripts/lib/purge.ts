@@ -4,7 +4,7 @@
 import type { Tier } from "../../src/shared/api.ts";
 import { utcDay } from "../../src/shared/dates.ts";
 import { nameKey } from "../../src/shared/names.ts";
-import { TIERS, type TierPool } from "./challenges.ts";
+import { TIERS } from "./challenges.ts";
 import { depthOf, derivationClosure, knuthFixpoint, stepsOf, type GraphRecipe, type Metric } from "./graph.ts";
 
 export const PASSES = ["review", "verify"] as const;
@@ -403,48 +403,6 @@ export function computePurge(input: PurgeInput): PurgeEffect {
         : []),
     ],
   };
-}
-
-// ---------------------------------------------------------------- challenges
-
-export interface BrokenDay {
-  day: string;
-  tiers: { tier: Tier; id: string; why: "inactive" | "out-of-pool" }[];
-}
-
-/**
- * Generated days after `cutoff` with a target that is not active (in `active`) or not in its
- * tier's candidate pool (BFS tier + recognizable rules, see buildPools) any more.
- */
-export function brokenFutureDays(
-  days: readonly ChallengeDay[],
-  cutoff: string,
-  active: { has(id: string): boolean },
-  pools: Record<Tier, TierPool>,
-): BrokenDay[] {
-  const inPool = Object.fromEntries(TIERS.map((t) => [t, new Set(pools[t].candidates)])) as Record<Tier, Set<string>>;
-  const out: BrokenDay[] = [];
-  for (const c of days) {
-    if (c.source !== "generated" || c.day <= cutoff) continue;
-    const tiers: BrokenDay["tiers"] = [];
-    for (const tier of TIERS) {
-      const id = c.targets[tier];
-      if (!active.has(id)) tiers.push({ tier, id, why: "inactive" });
-      else if (!inPool[tier].has(id)) tiers.push({ tier, id, why: "out-of-pool" });
-    }
-    if (tiers.length) out.push({ day: c.day, tiers });
-  }
-  return out.sort((a, b) => (a.day < b.day ? -1 : 1));
-}
-
-/**
- * The days a purge breaks: tiers broken in `after` that were not already broken in `before`
- * (a target can drift out of its BFS tier when players add shorter recipes; the purge does not
- * re-pick those).
- */
-export function newlyBroken(before: readonly BrokenDay[], after: readonly BrokenDay[]): BrokenDay[] {
-  const pre = new Set(before.flatMap((b) => b.tiers.map((t) => `${b.day}:${t.tier}`)));
-  return after.map((b) => ({ day: b.day, tiers: b.tiers.filter((t) => !pre.has(`${b.day}:${t.tier}`)) })).filter((b) => b.tiers.length > 0);
 }
 
 // ---------------------------------------------------------------- export helpers

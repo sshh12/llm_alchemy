@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { addDays, isPlausibleClientDay, utcDay } from "../../src/shared/dates.ts";
-import type { TierPool } from "./challenges.ts";
 import { computeDepthSteps } from "./graph.ts";
 import {
-  brokenFutureDays,
   challengeWindow,
   checkVerdicts,
   computePurge,
@@ -13,7 +11,6 @@ import {
   makeRunId,
   MAX_REASON_CHARS,
   neverPurge,
-  newlyBroken,
   parseVerdictFile,
   recipeLabel,
   RUN_ID_RE,
@@ -213,51 +210,6 @@ describe("challengeWindow", () => {
         if (isPlausibleClientDay(d, now)) expect(d >= w.first && d <= w.last).toBe(true);
       }
     }
-  });
-});
-
-describe("brokenFutureDays", () => {
-  const pools = {
-    easy: { candidates: ["1", "2"] },
-    hard: { candidates: ["3", "4"] },
-    expert: { candidates: ["5", "6"] },
-  } as Record<"easy" | "hard" | "expert", TierPool>;
-  const active = new Set(["1", "2", "3", "4", "5", "6", "7"]);
-  const d = (day: string, easy: string, hard: string, expert: string, source = "generated"): ChallengeDay => ({ day, source, targets: { easy, hard, expert } });
-
-  it("flags generated days after the cutoff with an inactive or out-of-pool target", () => {
-    const out = brokenFutureDays(
-      [
-        d("2026-11-07", "9", "9", "9"), // not after the cutoff: never touched
-        d("2026-11-09", "1", "3", "5"), // fine
-        d("2026-11-08", "8", "3", "7"), // 8 inactive, 7 active but not in the expert pool
-        d("2026-11-10", "9", "9", "9", "legacy"), // not generated
-      ],
-      "2026-11-07",
-      active,
-      pools,
-    );
-    expect(out).toEqual([
-      {
-        day: "2026-11-08",
-        tiers: [
-          { tier: "easy", id: "8", why: "inactive" },
-          { tier: "expert", id: "7", why: "out-of-pool" },
-        ],
-      },
-    ]);
-  });
-});
-
-describe("newlyBroken", () => {
-  it("keeps only tiers the purge broke", () => {
-    const before = [{ day: "2026-12-01", tiers: [{ tier: "hard" as const, id: "3", why: "out-of-pool" as const }] }];
-    const after = [
-      { day: "2026-12-01", tiers: [{ tier: "hard" as const, id: "3", why: "out-of-pool" as const }] }, // drift, not the purge
-      { day: "2026-12-02", tiers: [{ tier: "easy" as const, id: "1", why: "out-of-pool" as const }] },
-    ];
-    expect(newlyBroken(before, after)).toEqual([after[1]]);
-    expect(newlyBroken([], after)).toEqual(after);
   });
 });
 

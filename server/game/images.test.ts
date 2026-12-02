@@ -140,9 +140,9 @@ describe("POST /api/image lanes", () => {
     expect(await ask()).toMatchObject({ retryAfterMs: endOfDay, lane: "fresh" });
   });
 
-  it("marks a retryable failed generation, so the client does not take the retry for a poll", async () => {
+  it("answers a failed generation with a short retry while attempts remain", async () => {
     m.paintElement.mockRejectedValue(new Error("provider 500"));
-    expect(await ask()).toEqual({ state: "pending", retryAfterMs: 5_000, failed: true });
+    expect(await ask()).toEqual({ state: "pending", retryAfterMs: 5_000 });
     expect(outcomes[0]![1]).toEqual([ELEMENT, "failed", null]);
   });
 

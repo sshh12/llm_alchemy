@@ -161,7 +161,7 @@ export async function requestImage(req: Request, context: Context): Promise<Resp
     console.warn("[image] generation failed", el.id, (e as Error).message);
     await setOutcome(el.id, "failed");
     return claimed.image_attempts < MAX_ATTEMPTS
-      ? reply({ state: "pending", retryAfterMs: FAILED_RETRY_MS, failed: true })
+      ? reply({ state: "pending", retryAfterMs: FAILED_RETRY_MS })
       : reply({ state: "deferred", retryAfterMs: GAVE_UP_RETRY_MS, lane, reason: "gave_up" });
   } finally {
     await counted;

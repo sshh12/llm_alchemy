@@ -242,9 +242,7 @@ export type ArtDeferReason = "pace" | "budget" | "player" | "ip" | "gave_up";
 
 export type ImageResponse =
   | { state: "ready"; img: string }
-  // `failed`: the last generation failed and can be retried, so the next request starts a new
-  // one (it is not a poll of someone else's lease).
-  | { state: "pending"; retryAfterMs: number; failed?: true }
+  | { state: "pending"; retryAfterMs: number }
   // Not now; keep the placeholder (the emoji) and ask again later (src/app/lib/images.ts).
   // `limited`: a rate limit or image budget said no (every reason but gave_up). `lane` and
   // `reason` are optional so older servers and clients keep working.

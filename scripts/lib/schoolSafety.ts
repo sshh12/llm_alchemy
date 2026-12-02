@@ -204,7 +204,7 @@ export const CHALLENGE_DENY: ReadonlySet<string> = new Set(
     // swords, gun, bomb), champagne imagery, and demons/religious objects. Medicine, Cure,
     // Antibiotic, Monster and Pendant stay allowed.
     "Blood", "Double-Axe", "Duel", "Laser", "Cannonball", "Bottle", "Glassware",
-    "Pandemonium", "Underworld", "Bogeyman", "Altar",
+    "Pandemonium", "Underworld", "Bogeyman", "Altar", "Genesis",
   ].map((n: string) => foldKey(nameKey(n))),
 );
 

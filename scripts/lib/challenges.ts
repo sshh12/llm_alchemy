@@ -78,12 +78,6 @@ export type DayTargets = Record<Tier, string>;
 /** Legacy BFS tier per challenge tier (bfs-v1..v5); still used by scripts/classify-recognizable.ts --tiers. */
 export const TIER_LEVEL: Record<Tier, number> = { easy: 2, hard: 4, expert: 6 };
 
-/** Legacy pool shape (bfs-v5), kept for scripts/lib/purge.ts brokenFutureDays. */
-export interface TierPool {
-  candidates: string[];
-  preferred?: readonly ReadonlySet<string>[];
-}
-
 export interface PoolElement {
   id: string;
   name: string;
