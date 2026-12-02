@@ -7,8 +7,7 @@
 // the world or a page changes; commit the generated files). Reads the database only.
 // Sitemap <lastmod>: a page keeps its previous date while its HTML is unchanged, otherwise it
 // gets the build date (--lastmod overrides it); "/" uses index.html's last commit; /daily changes
-// every UTC midnight, so it has no lastmod (a build date would be stale the next day; the daily
-// IndexNow ping, netlify/functions/indexnow-daily.mts, announces it instead).
+// every UTC midnight, so it has no lastmod (a build date would be stale the next day).
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -308,7 +307,7 @@ function teachers(steam: { water: PageArt; fire: PageArt; steam: PageArt }): str
 }
 
 /** Shown on /privacy. Update it whenever the page's text changes. */
-const PRIVACY_UPDATED = "November 22, 2026";
+const PRIVACY_UPDATED = "December 1, 2026";
 
 function privacy(): string {
   const issues = "https://github.com/sshh12/llm_alchemy/issues";
@@ -317,16 +316,16 @@ function privacy(): string {
       <p class="muted small">Last updated ${PRIVACY_UPDATED}.</p>
 
       <h2>Your anonymous player</h2>
-      <p>The first time you play, the game creates an anonymous player for you and keeps it in a cookie (<code>ia_session</code>) that only this site can read. The cookie is signed so it can't be forged, lasts up to 400 days, and is how the game finds your library when you come back. Your player also has a separate random id, used for analytics and for trying out changes to the game with some players.</p>
+      <p>The first time you play, the game creates an anonymous player for you and keeps it in a cookie (<code>ia_session</code>) that only this site can read. The cookie is signed so it can't be forged, lasts up to 400 days, and is how the game finds your library when you come back. Your player also has a separate random id, used for analytics.</p>
 
       <h2>What the game stores</h2>
       <ul>
         <li><strong>Gameplay:</strong> the elements you discover and when, the new recipes and first discoveries you make, your daily challenge completions, how you play each day (how many times you open the game and how many combinations you make, roughly when you start and stop playing, how many separate sessions and about how long you're active), and any element reports you send.</li>
         <li><strong>How you found the game</strong>, saved once when your player is created: the website that sent you (its domain only, like google.com), the first page you opened, and any <code>utm_</code> tags in that link, such as a teacher's classroom link. Each day the game also notes what kind of visit you first opened it from that day: a search engine, a direct visit, the installed app or another site (the kind only, never the page or link).</li>
-        <li><strong>Your kind of device:</strong> a coarse platform from your browser (like Chrome OS, iOS, Android, Windows or Mac), never the full browser details, plus a few coarse hints such as whether it has a touch screen, whether the game was opened as an installed app, which layout it showed, and whether this browser already had saved game data when your player was created.</li>
+        <li><strong>Your kind of device:</strong> a coarse platform from your browser (like Chrome OS, iOS, Android, Windows or Mac), never the full browser details, plus two coarse hints: whether it has a touch screen and whether the game was opened as an installed app.</li>
         <li><strong>A scrambled network address, against abuse.</strong> The game never stores your IP address. To stop bots and runaway costs, the server counts requests against a keyed hash of your network address, which can't be turned back into the address without our secret key; those counters expire on their own. The hash from when your player was created stays with your player, and we use it to count, in aggregate, players who start on the same network, like a school.</li>
       </ul>
-      <p>The server also keeps anonymous daily counts with nothing that says who they came from, such as how many page loads ended before the game was ready to play (by loading step, rough time and coarse platform) and how many anti-bot checks were started and finished.</p>
+      <p>The server also keeps anonymous daily counts with nothing that says who they came from, such as how many anti-bot checks were started and finished.</p>
       <p>New elements you create join the shared world and can show up in other players' list of recent discoveries, with nothing that says who made them. Game data is stored in a CockroachDB database, and the site runs on Netlify.</p>
 
       <h2>Google Analytics</h2>
@@ -339,7 +338,7 @@ function privacy(): string {
       </ul>
 
       <h2>In your browser</h2>
-      <p>The game keeps your settings, pinned elements, workbench layout, recent sorts, a cache of recipes and a few small notes (tips you've finished, the day the "Today in your lab" card last showed, which of the game's trial changes your player gets) in this browser's storage so it loads fast. They stay on your device. The one thing the server learns about them is whether any game data was already there, and it keeps that only when it creates a new player. If you played the original version of the game in this browser, the game reads what that version saved to bring your progress over.</p>
+      <p>The game keeps your settings, pinned elements, workbench layout, recent sorts, a cache of recipes and a few small notes (such as tips you've finished) in this browser's storage so it loads fast. They stay on your device. If you played the original version of the game in this browser, the game reads what that version saved to bring your progress over.</p>
 
       <h2>Your choices</h2>
       <ul>
