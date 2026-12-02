@@ -4,21 +4,28 @@ import { env } from "../env.ts";
 import type { AvoidResult, ElementProposal, GeneratedImage } from "./common.ts";
 import { generate } from "./image.ts";
 import { engineId, jevScore, type ScoreItem, type ScoreOpts, type ScoreOutcome } from "./jev.ts";
-import { combine, type CombineEvent } from "./llm.ts";
+import { combine, type CombineEvent, type CombineRun } from "./llm.ts";
 import { MOCK_SORT_ENGINE, mockCombine, mockImage, mockScore } from "./mock.ts";
 
 export { AiUnavailable, Blocked, Fizzled } from "./common.ts";
 export type { AvoidResult, ElementProposal, GeneratedImage } from "./common.ts";
 export type { ScoreItem, ScoreOpts, ScoreOutcome } from "./jev.ts";
+export { DEADLINE_MS } from "./llm.ts";
+export type { CombineRun } from "./llm.ts";
 
-/** `report` hears the live model's hedges, retries and late answers; the mock has none. */
+/**
+ * `report` hears the live model's hedges, retries and late answers; the mock has none. `run`
+ * carries one combine's deadline and answer into a second ask (CombineRun); the mock ignores it
+ * and `avoid`, so it gives the same answer again.
+ */
 export async function proposeElement(
   ingredientNames: string[],
   safetyIdentifier: string,
   avoid: AvoidResult[] = [],
   report?: (event: CombineEvent) => void,
+  run?: CombineRun,
 ): Promise<ElementProposal> {
-  return env.aiMode === "mock" ? mockCombine(ingredientNames) : combine(ingredientNames, safetyIdentifier, avoid, report);
+  return env.aiMode === "mock" ? mockCombine(ingredientNames) : combine(ingredientNames, safetyIdentifier, avoid, report, run);
 }
 
 /**

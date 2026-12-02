@@ -2,6 +2,8 @@
 // unknown ones (or legacy recipes whose result was quarantined) ask the LLM, then store
 // the element + recipe + discovery atomically. With an active custom sort, a new discovery is
 // also scored for it (best-effort, capped at SORT_PIGGYBACK_MS) so the client needs no extra call.
+// The "never empty-handed" experiment (neverEmpty; switched off in ./arm.ts) asks the model a
+// second time when a never-tried mix answers with something the player already owns.
 import type { Context } from "@netlify/functions";
 import type pg from "pg";
 import { z } from "zod";
@@ -16,16 +18,19 @@ import { questionsPer } from "../../src/shared/sortSpec.ts";
 import { q, q1, t, withTx, type Queryable } from "../db.ts";
 import {
   AiUnavailable,
+  DEADLINE_MS,
   Fizzled,
   proposeElement,
   scoreElements,
   type AvoidResult,
+  type CombineRun,
   type ElementProposal,
 } from "../ai/index.ts";
 import { safetyId } from "../crypto.ts";
 import { BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
 import { BUDGETS, LIMITS, bumpStat, enforce, hit } from "../ratelimit.ts";
 import { playerForClaims, sessionClaims } from "../session.ts";
+import { NEVER_EMPTY, armOf } from "./arm.ts";
 import { completeTiers, resolveDay } from "./challenges.ts";
 import { ELEMENT_COLS, isElementId, sortIds, toElementDTO, type ElementRow } from "./dto.ts";
 import { countActivity } from "./players.ts";
@@ -359,13 +364,88 @@ export function fizzleKind(reason: string): string {
   return "validation";
 }
 
+/** Never empty-handed: no second ask with less than this left of the model deadline. */
+const REASK_MIN_MS = 3_500;
+/** Why the first answer is on the second ask's avoid list, worded like the other avoid reasons. */
+const ALREADY_OWNED = "the player already has that; give the next most natural result";
+
+/**
+ * Where a proposal would land for this player, found the way resolveElement finds it (the exact
+ * name, else the lowest active element with the folded name): "new" when no such element exists
+ * yet, "lacked" or "owned" for an active element, "blocked" for a quarantined name. Read-only.
+ */
+async function standing(playerId: string, proposal: ElementProposal): Promise<"new" | "lacked" | "owned" | "blocked"> {
+  const found = (via: string, where: string) =>
+    `(SELECT '${via}' AS via, e.status, d.element_id IS NOT NULL AS owned
+        FROM ${t("elements")} e LEFT JOIN ${t("discoveries")} d ON d.player_id = $1 AND d.element_id = e.id
+       WHERE ${where})`;
+  // Two index lookups in one round trip.
+  const rows = await q<{ via: string; status: string; owned: boolean }>(
+    `${found("name", "e.name_key = $2")} UNION ALL ${found("fold", "e.fold_key = $3 AND e.status = 'active' ORDER BY e.id LIMIT 1")}`,
+    [playerId, proposal.key, proposal.foldKey],
+  );
+  const row = rows.find((r) => r.via === "name") ?? rows[0];
+  if (!row) return "new";
+  if (row.status !== "active") return "blocked";
+  return row.owned ? "owned" : "lacked";
+}
+
+/**
+ * Never empty-handed (NEVER_EMPTY, ./arm.ts), for a treatment-arm player's never-tried mix: when
+ * the model's answer is an element the player already owns, ask once more with that answer on the
+ * avoid list, and use the second answer if the player does not own it (an element they lack, or a
+ * brand-new one). Otherwise the first answer stands, exactly as without the experiment: when the
+ * second is owned too, quarantined, invalid or failed, or when less than REASK_MIN_MS is left of
+ * the one deadline both asks share (`run`). Never throws and never asks a third time.
+ *
+ * Daily stats pushed onto `stats`: "neh:reask" (a second ask was made), then "neh:converted" (its
+ * answer is used) or "neh:kept" (the first answer stands). "neh:kept" is also counted when there
+ * was no time to ask, so owned first answers = converted + kept. The second ask charges no limit
+ * or budget and reports nothing to the llm:* stats. Each one logs a line with both names, for a
+ * review of the naming.
+ */
+async function neverEmpty(
+  playerId: string,
+  names: string[],
+  avoid: AvoidResult[],
+  first: ElementProposal,
+  run: CombineRun,
+  stats: string[],
+): Promise<ElementProposal> {
+  try {
+    if ((await standing(playerId, first)) !== "owned") return first;
+  } catch (e) {
+    console.warn("[combine] reask lookup failed", e instanceof Error ? e.message : typeof e);
+    return first;
+  }
+  if (DEADLINE_MS - (Date.now() - run.started) < REASK_MIN_MS) {
+    stats.push("neh:kept");
+    return first;
+  }
+  stats.push("neh:reask");
+  let second: ElementProposal | undefined;
+  let kept: string | undefined;
+  try {
+    second = await proposeElement(names, safetyId(playerId), [...avoid, { key: first.key, because: ALREADY_OWNED }], undefined, run);
+    const where = await standing(playerId, second);
+    if (where === "owned" || where === "blocked") kept = where;
+  } catch (e) {
+    kept = e instanceof Fizzled ? `fizzled: ${e.reason}` : e instanceof AiUnavailable ? `failed: ${e.kind}` : `failed: ${e instanceof Error ? e.message : typeof e}`;
+  }
+  const used = second !== undefined && kept === undefined ? second : first;
+  stats.push(used === first ? "neh:kept" : "neh:converted");
+  console.info("[combine] reask", `${names.join(" + ")}: ${first.name} -> ${second?.name ?? "nothing"}, ${kept === undefined ? "converted" : `kept (${kept})`}`);
+  return used;
+}
+
 /**
  * Ask the model what a new combination makes and store the answer. Daily stats, besides
  * "fizzle:<reason>": "llm:hedged", "llm:hedge_won", "llm:retried" and "llm:late" (what the model
  * call reported, server/ai/llm.ts CombineEvent) and "llm:fail:<kind>" (AiFailureKind) when it gave
  * no usable answer in time. An ordinary fast answer counts nothing: budget.llm counts the calls.
+ * `reask`: the answer goes through neverEmpty first (its "neh:*" stats are counted here too).
  */
-async function invent(playerId: string, ip: string, key: string[], owned: ElementRow[]): Promise<Outcome> {
+async function invent(playerId: string, ip: string, key: string[], owned: ElementRow[], reask: boolean): Promise<Outcome> {
   await enforce([
     { limit: LIMITS.llmPlayer, subject: playerId },
     { limit: LIMITS.llmPlayerHour, subject: playerId },
@@ -381,7 +461,9 @@ async function invent(playerId: string, ip: string, key: string[], owned: Elemen
   const count = (...more: string[]) => Promise.all([...stats.splice(0), ...more].map((name) => bumpStat(name)));
   try {
     const avoid = await resultsToAvoid(key, owned);
-    const proposal = await proposeElement(names, safetyId(playerId), avoid, (event) => stats.push(`llm:${event}`));
+    const run: CombineRun = { started: Date.now() };
+    const answer = await proposeElement(names, safetyId(playerId), avoid, (event) => stats.push(`llm:${event}`), run);
+    const proposal = reask ? await neverEmpty(playerId, names, avoid, answer, run, stats) : answer;
     const counted = count(); // alongside the store, so it adds no round trip
     try {
       return await storeInvention(playerId, key, proposal, candidateCost(owned));
@@ -435,7 +517,10 @@ export async function combineElements(req: Request, context: Context): Promise<R
     await bumpStat("fizzle:protected_unusable");
     throw errors.fizzled();
   } else {
-    outcome = await invent(player.id, ip, key, owned);
+    // Never empty-handed: the treatment arm, and only a mix with no recipe row at all (a recipe
+    // being healed keeps its one ask).
+    const reask = NEVER_EMPTY.enabled && !recipe && armOf(player.public_id, NEVER_EMPTY.digit) === "treatment";
+    outcome = await invent(player.id, ip, key, owned, reask);
   }
 
   // The sort score runs alongside the challenge check, so it adds at most SORT_PIGGYBACK_MS.

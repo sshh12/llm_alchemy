@@ -18,7 +18,7 @@ const MAX_OUTPUT_TOKENS = 180;
 // 1,554 were calls that timed out (834) or invalid answers that arrived too late to correct
 // (720), none a 429 or 5xx, while off-peak every call answers within 2.3 s. So a slow call is
 // raced by a second, identical one (a hedge), and any call may use all that is left of the deadline.
-/** Total time combine() may take, every call included (the store and response follow). */
+/** Total time combine() may take, every call included, and a second ask too (CombineRun); the store and response follow. */
 export const DEADLINE_MS = 12_000;
 /** A call still unanswered after this gets a second, identical call; the first response wins. */
 export const HEDGE_AFTER_MS = 3_000;
@@ -36,6 +36,20 @@ const MIN_CALL_MS = 1_000;
  * because the first failed; late: the first answer took more than LATE_MS.
  */
 export type CombineEvent = "hedged" | "hedge_won" | "retried" | "late";
+
+/**
+ * One combine's clock and accepted answer, kept to ask the same combination a second time ("never
+ * empty-handed", server/game/combine.ts). Given the object an earlier combine() filled in,
+ * combine() keeps that one's deadline and starts from its answer instead of asking for it again:
+ * the answer is checked against this call's longer avoid list, so the one question sent is the
+ * corrective retry, and an invalid answer to it is Fizzled.
+ */
+export interface CombineRun {
+  /** Date.now() when the first ask started: DEADLINE_MS runs from here. */
+  started: number;
+  /** The model's raw answer behind the proposal combine() returned. Set by combine(). */
+  answer?: string;
+}
 
 let client: OpenAI | null = null;
 function openai(): OpenAI {
@@ -122,49 +136,53 @@ function ask(body: ResponseCreateParamsNonStreaming, started: number, report: (e
  * echoed back, a result a subset already makes, truncation, refusal) get ONE corrective
  * retry, then throw Fizzled. Provider failures, and running out of time (see the time bounds
  * above), throw AiUnavailable with the `kind` of failure. `report` hears about hedges, retries
- * and late answers (CombineEvent); an ordinary fast answer reports nothing.
+ * and late answers (CombineEvent); an ordinary fast answer reports nothing. `run` is given only
+ * to ask the same combination a second time (CombineRun).
  */
 export async function combine(
   ingredientNames: string[],
   safetyIdentifier: string,
   avoid: AvoidResult[] = [],
   report: (event: CombineEvent) => void = () => {},
+  run: CombineRun = { started: Date.now() },
 ): Promise<ElementProposal> {
-  const started = Date.now();
+  const { started } = run;
   const elapsed = () => Date.now() - started;
   const userMessage = buildCombineInput(ingredientNames);
   let input: ResponseInputItem[] = [...COMBINE_FEWSHOT, { role: "user", content: userMessage }];
   let reason = "no answer";
   for (let attempt = 0; attempt < 2; attempt++) {
-    let res: OpenAI.Responses.Response;
-    try {
-      res = await ask(
-        {
-          model: COMBINE_MODEL,
-          instructions: COMBINE_SYSTEM_PROMPT,
-          input,
-          text: {
-            format: { type: "json_schema", name: "alchemy_element", schema: COMBINE_SCHEMA, strict: true },
-            verbosity: "low",
+    // A second ask starts from the first one's answer instead of asking for it again.
+    let text = attempt === 0 ? run.answer : undefined;
+    if (text === undefined) {
+      let res: OpenAI.Responses.Response;
+      try {
+        res = await ask(
+          {
+            model: COMBINE_MODEL,
+            instructions: COMBINE_SYSTEM_PROMPT,
+            input,
+            text: {
+              format: { type: "json_schema", name: "alchemy_element", schema: COMBINE_SCHEMA, strict: true },
+              verbosity: "low",
+            },
+            reasoning: { effort: "none" },
+            temperature: 0,
+            max_output_tokens: MAX_OUTPUT_TOKENS,
+            store: false,
+            safety_identifier: safetyIdentifier,
           },
-          reasoning: { effort: "none" },
-          temperature: 0,
-          max_output_tokens: MAX_OUTPUT_TOKENS,
-          store: false,
-          safety_identifier: safetyIdentifier,
-        },
-        started,
-        report,
-      );
-    } catch (e) {
-      throw new AiUnavailable("combine request failed", { cause: e, kind: failureKind(e) });
+          started,
+          report,
+        );
+      } catch (e) {
+        throw new AiUnavailable("combine request failed", { cause: e, kind: failureKind(e) });
+      }
+      if (attempt === 0 && elapsed() > LATE_MS) report("late");
+      text = res.status === "completed" ? res.output_text : "";
+      if (!text) reason = `the answer was ${res.status === "completed" ? "empty" : `incomplete (${res.incomplete_details?.reason ?? res.status})`}`;
     }
-    if (attempt === 0 && elapsed() > LATE_MS) report("late");
-
-    const text = res.status === "completed" ? res.output_text : "";
-    if (!text) {
-      reason = `the answer was ${res.status === "completed" ? "empty" : `incomplete (${res.incomplete_details?.reason ?? res.status})`}`;
-    } else {
+    if (text) {
       let parsed: unknown;
       try {
         parsed = JSON.parse(text);
@@ -172,7 +190,10 @@ export async function combine(
         parsed = null;
       }
       const check = validateProposal(parsed, ingredientNames, avoid);
-      if (check.ok) return check.proposal;
+      if (check.ok) {
+        run.answer = text;
+        return check.proposal;
+      }
       reason = check.reason;
     }
     if (attempt > 0) break;

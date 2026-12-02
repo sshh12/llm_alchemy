@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiUnavailable, Fizzled, type ElementProposal } from "./common.ts";
-import { DEADLINE_MS, HEDGE_AFTER_MS, MIN_CORRECTIVE_MS, combine, type CombineEvent } from "./llm.ts";
+import { DEADLINE_MS, HEDGE_AFTER_MS, MIN_CORRECTIVE_MS, combine, type CombineEvent, type CombineRun } from "./llm.ts";
 
 // The OpenAI client behind combine(): every call goes to m.create(body, { timeout, signal }).
 const m = vi.hoisted(() => {
@@ -286,5 +286,84 @@ describe("combine: invalid answers", () => {
     const left = [DEADLINE_MS - HEDGE_AFTER_MS, DEADLINE_MS - 4_000, DEADLINE_MS - 4_000 - HEDGE_AFTER_MS];
     expect([1, 2, 3].map((call) => options(call).timeout)).toEqual(left);
     expect([0, 1, 2, 3].map((call) => options(call).signal.aborted)).toEqual([false, true, true, true]);
+  });
+});
+
+describe("combine: a second ask (CombineRun)", () => {
+  const GEYSER = answer({ name: "Geyser", emoji: "⛲", description: "Hot water bursting up.", notable: false, icon: "a geyser" });
+  const OWNED = [{ key: "steam", because: "the player already has that; give the next most natural result" }];
+  const turns = (call: number) => inputOf(call) as { role: string; content: string }[];
+
+  /** The first ask: Steam after `ms` (a hedge, if it gets one, never answers). */
+  async function firstAsk(ms: number): Promise<CombineRun> {
+    const run: CombineRun = { started: Date.now() };
+    m.create.mockImplementationOnce(after(ms, STEAM)).mockImplementation(hang);
+    const first = combine(["Fire", "Water"], "sid", [], () => {}, run);
+    await vi.advanceTimersByTimeAsync(ms);
+    expect(await first).toMatchObject({ name: "Steam" });
+    return run;
+  }
+
+  it("starts from the first answer: one corrective call, inside the first ask's deadline", async () => {
+    const run = await firstAsk(1_500);
+    expect(run.answer).toBe(STEAM.output_text);
+    m.create.mockImplementationOnce(after(1_000, GEYSER));
+    const events: CombineEvent[] = [];
+    const second = combine(["Fire", "Water"], "sid", OWNED, (e) => events.push(e), run);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await second).toMatchObject({ name: "Geyser", key: "geyser" });
+    expect(m.create).toHaveBeenCalledTimes(2); // Steam was not asked for again
+    expect(options(1).timeout).toBe(DEADLINE_MS - 1_500);
+    expect(turns(1).slice(0, -2)).toEqual(turns(0));
+    expect(turns(1).at(-2)).toEqual({ role: "assistant", content: STEAM.output_text });
+    expect(turns(1).at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("the player already has that; give the next most natural result") });
+    expect(events).toEqual([]);
+    expect(run.answer).toBe(GEYSER.output_text);
+  });
+
+  it("fizzles on an invalid second answer, or the same one again, without another call", async () => {
+    for (const again of [ECHO, STEAM]) {
+      m.create.mockReset();
+      const run = await firstAsk(1_500);
+      m.create.mockImplementationOnce(after(1_000, again)).mockImplementation(hang);
+      const second = combine(["Fire", "Water"], "sid", OWNED, () => {}, run).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await second).toBeInstanceOf(Fizzled);
+      expect(m.create).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("hedges the second ask and fails at the one deadline, measured from the first ask", async () => {
+    const run = await firstAsk(2_000);
+    m.create.mockImplementation(hang);
+    const events: CombineEvent[] = [];
+    let failed: unknown;
+    void combine(["Fire", "Water"], "sid", OWNED, (e) => events.push(e), run).catch((e: unknown) => (failed = e));
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS - 2_000 - 1);
+    expect(failed).toBeUndefined(); // still waiting 1 ms before the deadline
+    await vi.advanceTimersByTimeAsync(1);
+    expect(failed).toBeInstanceOf(AiUnavailable);
+    expect(failed).toMatchObject({ kind: "timeout" });
+    expect(Date.now() - run.started).toBe(DEADLINE_MS);
+    expect(events).toEqual(["hedged"]); // never "late": that is about the first answer
+    expect([1, 2].map((call) => options(call).timeout)).toEqual([DEADLINE_MS - 2_000, DEADLINE_MS - 2_000 - HEDGE_AFTER_MS]);
+  });
+
+  it("makes no call when too little of the deadline is left to correct", async () => {
+    const run = await firstAsk(DEADLINE_MS - MIN_CORRECTIVE_MS + 1);
+    m.create.mockClear();
+    await expect(combine(["Fire", "Water"], "sid", OWNED, () => {}, run)).rejects.toMatchObject({ kind: "late_invalid" });
+    expect(m.create).not.toHaveBeenCalled();
+  });
+
+  it("measures the deadline from a given start, and gives a still-valid answer back unasked", async () => {
+    m.create.mockImplementation(after(1_000, STEAM));
+    const late = combine(["Fire", "Water"], "sid", [], () => {}, { started: Date.now() - 4_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await late).toMatchObject({ name: "Steam" });
+    expect(options(0).timeout).toBe(DEADLINE_MS - 4_000);
+    m.create.mockClear();
+    await expect(combine(["Fire", "Water"], "sid", [], () => {}, { started: Date.now(), answer: STEAM.output_text })).resolves.toMatchObject({ name: "Steam" });
+    expect(m.create).not.toHaveBeenCalled();
   });
 });

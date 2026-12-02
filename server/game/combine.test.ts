@@ -5,9 +5,12 @@ import type { CombineResponse, SortSpec } from "../../src/shared/api.ts";
 import { AiUnavailable, Fizzled, type ElementProposal, type ScoreOutcome } from "../ai/index.ts";
 import { BUDGETS } from "../ratelimit.ts";
 import { encodeSession, type PlayerRow } from "../session.ts";
+import { NEVER_EMPTY } from "./arm.ts";
 import { CombineSchema, combineElements, fizzleKind, resolveElement, scoreDiscovery } from "./combine.ts";
 
 const m = vi.hoisted(() => ({
+  /** Every limit and budget passes; the calls show what a request was charged. */
+  enforce: vi.fn(async (_hits: { limit: { name: string } }[]) => {}),
   hit: vi.fn(),
   bumpStat: vi.fn(),
   proposeElement: vi.fn(),
@@ -22,7 +25,7 @@ const m = vi.hoisted(() => ({
 
 vi.mock("../ratelimit.ts", async (orig) => ({
   ...(await orig<typeof import("../ratelimit.ts")>()),
-  enforce: async () => {},
+  enforce: m.enforce,
   hit: m.hit,
   bumpStat: m.bumpStat,
 }));
@@ -463,5 +466,233 @@ describe("a new recipe's stats", () => {
     m.withTx.mockRejectedValue(new Fizzled('"Rain Forest" is quarantined'));
     await expect(invent()).rejects.toMatchObject({ code: "fizzled" });
     expect(stats()).toEqual(["fizzle:quarantined_collision", "llm:late"]);
+  });
+});
+
+// ---------------------------------------------------------------- never empty-handed
+
+describe("never empty-handed", () => {
+  type Report = (event: string) => void;
+  /** Public ids whose hex digit at index 30 is odd (treatment) and even (control, every other digit odd). */
+  const TREATMENT = "00000000-0000-4000-8000-000000100000";
+  const CONTROL = "11111111-1111-4111-9111-111111011111";
+  const answer = (name: string): ElementProposal => ({ ...proposal, name, key: name.toLowerCase(), foldKey: name.toLowerCase() });
+  const STEAM = answer("Steam");
+  const GEYSER = answer("Geyser");
+  const OWNED_REASON = "the player already has that; give the next most natural result";
+
+  /** Elements that exist, by name key: active or quarantined, and whether the player has them. */
+  let world: Record<string, { name: string; status: string; owned: boolean }>;
+  /** What the first recipe lookup finds for the mix. */
+  let recipe: Record<string, unknown>[];
+  /** Name keys the standing lookup was asked about, in order. */
+  let lookups: string[];
+  let lookupFails: (key: string) => boolean;
+
+  const mix = () =>
+    combineElements(
+      new Request("https://alchemy.test/api/combine", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ia-client": "1", cookie: `ia_session=${encodeSession("77", 1)}` },
+        body: JSON.stringify({ ids: ["1", "2"], clientDate: "2026-12-04" }),
+      }),
+      { ip: "203.0.113.7" } as Context,
+    );
+  const mixed = async () => {
+    const res = await mix();
+    expect(res.status).toBe(200);
+    return (await res.json()) as CombineResponse;
+  };
+  const stats = () => m.bumpStat.mock.calls.map((c) => c[0] as string).sort();
+  const asks = () => m.proposeElement.mock.calls.length;
+  const player = (publicId: string) =>
+    m.playerForClaims.mockResolvedValue({ id: "77", public_id: publicId, legacy_user_id: null, created_at: new Date(), session_version: 1, legacy_import_count: 0 });
+  const reaskLines = () => vi.mocked(console.info).mock.calls.filter((c) => c[0] === "[combine] reask").map((c) => c[1] as string);
+
+  beforeEach(() => {
+    process.env.SESSION_SECRET = "test-secret-".padEnd(48, "x");
+    vi.clearAllMocks();
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    NEVER_EMPTY.enabled = true;
+    world = { steam: { name: "Steam", status: "active", owned: true } };
+    recipe = [];
+    lookups = [];
+    lookupFails = () => false;
+    player(TREATMENT);
+    m.completeTiers.mockResolvedValue([]);
+    m.bumpStat.mockResolvedValue(undefined);
+    m.proposeElement.mockReset();
+    m.proposeElement.mockResolvedValueOnce(STEAM).mockResolvedValueOnce(GEYSER);
+    m.db.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (/LEFT JOIN \S+discoveries d ON d\.player_id = \$1/.test(sql)) {
+        const key = params[1] as string;
+        lookups.push(key);
+        if (lookupFails(key)) throw new Error("connection terminated");
+        const e = world[key];
+        return e ? [{ via: "name", status: e.status, owned: e.owned }] : [];
+      }
+      if (/FROM \S+discoveries d\s+JOIN/.test(sql)) return [row({ id: "1", name: "Water", status: "active" }), row({ id: "2", name: "Earth", status: "active" })];
+      if (/SELECT r\.id AS recipe_id/.test(sql)) return recipe;
+      if (/SELECT r\.ingredient_ids, e\.name_key/.test(sql)) return []; // nothing smaller to avoid
+      if (/INSERT INTO \S+discoveries/.test(sql)) return [];
+      if (/INSERT INTO \S+player_days/.test(sql)) return [];
+      throw new Error(`unexpected query: ${sql}`);
+    });
+    // The store runs for real against a client that knows `world`, so the response names what was stored.
+    m.withTx.mockImplementation((fn: (c: pg.PoolClient) => Promise<unknown>) =>
+      fn(
+        fakeClient([
+          [/SELECT r\.id AS recipe_id/, () => []],
+          [byKey, (p) => (world[p[0] as string] ? [row({ id: "901", ...world[p[0] as string] })] : [])],
+          [revive, () => []],
+          [/e\.fold_key = \$1/, () => []],
+          [lower, () => []],
+          [/INSERT INTO \S+elements/, (p) => [row({ id: "900", name: p[0], status: "active" })]],
+          [/INSERT INTO \S+recipes/, () => [{ id: "700" }]],
+          [/INSERT INTO \S+discoveries/, () => [{ discovered_at: new Date("2026-12-04T15:00:00Z") }]],
+        ]).client,
+      ),
+    );
+  });
+  afterEach(() => {
+    NEVER_EMPTY.enabled = false;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("is inert while switched off: one ask, no lookup, no stat, in either arm", async () => {
+    NEVER_EMPTY.enabled = false;
+    for (const id of [TREATMENT, CONTROL]) {
+      player(id);
+      m.proposeElement.mockReset();
+      m.proposeElement.mockResolvedValue(STEAM);
+      expect(await mixed()).toMatchObject({ result: { name: "Steam" }, recipeNew: true });
+      expect(asks()).toBe(1);
+    }
+    expect(lookups).toEqual([]);
+    expect(m.bumpStat).not.toHaveBeenCalled();
+    expect(reaskLines()).toEqual([]);
+  });
+
+  it("never asks the control arm again", async () => {
+    player(CONTROL);
+    expect(await mixed()).toMatchObject({ result: { name: "Steam" } });
+    expect(asks()).toBe(1);
+    expect(lookups).toEqual([]);
+    expect(m.bumpStat).not.toHaveBeenCalled();
+  });
+
+  it("asks the treatment arm once when the first answer is not something the player owns", async () => {
+    for (const steam of [undefined, { name: "Steam", status: "active", owned: false }]) {
+      world = steam ? { steam } : {};
+      m.proposeElement.mockReset();
+      m.proposeElement.mockResolvedValue(STEAM);
+      expect(await mixed()).toMatchObject({ result: { name: "Steam" }, firstEver: !steam });
+      expect(asks()).toBe(1);
+    }
+    expect(lookups).toEqual(["steam", "steam"]);
+    expect(m.bumpStat).not.toHaveBeenCalled();
+    // A quarantined first answer fizzles in the store, as it always did.
+    world = { steam: { name: "Steam", status: "quarantined", owned: true } };
+    m.proposeElement.mockReset();
+    m.proposeElement.mockResolvedValue(STEAM);
+    await expect(mix()).rejects.toMatchObject({ code: "fizzled" });
+    expect(asks()).toBe(1);
+    expect(stats()).toEqual(["fizzle:quarantined_collision"]);
+  });
+
+  it("asks again when the first answer is owned, and stores a second answer the player does not own", async () => {
+    for (const geyser of [undefined, { name: "Geyser", status: "active", owned: false }]) {
+      vi.clearAllMocks();
+      lookups = [];
+      world = { steam: world.steam!, ...(geyser ? { geyser } : {}) };
+      m.proposeElement.mockReset();
+      m.proposeElement.mockResolvedValueOnce(STEAM).mockResolvedValueOnce(GEYSER);
+      expect(await mixed()).toMatchObject({ result: { name: "Geyser" }, newForPlayer: true, recipeNew: true, firstEver: !geyser });
+      expect(asks()).toBe(2);
+      const [first, second] = m.proposeElement.mock.calls as [unknown[], unknown[]];
+      expect(second.slice(0, 4)).toEqual([["Water", "Earth"], first[1], [{ key: "steam", because: OWNED_REASON }], undefined]);
+      expect(second[4]).toBe(first[4]); // the same run: one deadline for both asks
+      expect(second[4]).toEqual({ started: expect.any(Number) });
+      expect(lookups).toEqual(["steam", "geyser"]);
+      expect(stats()).toEqual(["neh:converted", "neh:reask"]);
+      expect(reaskLines()).toEqual(["Water + Earth: Steam -> Geyser, converted"]);
+      // One combine, one charge: the second ask goes through no limit or budget.
+      expect(m.enforce.mock.calls.filter(([hits]) => hits.some((h) => h.limit.name === BUDGETS.llm.name))).toHaveLength(1);
+      expect(m.enforce).toHaveBeenCalledTimes(2); // the combine limits, then the model limits
+    }
+  });
+
+  it("keeps the first answer when the second is owned, quarantined, invalid or failed, and never asks a third time", async () => {
+    const cases: [why: string, arrange: () => void][] = [
+      ["Geyser, kept (owned)", () => (world.geyser = { name: "Geyser", status: "active", owned: true })],
+      ["Geyser, kept (blocked)", () => (world.geyser = { name: "Geyser", status: "quarantined", owned: false })],
+      ["nothing, kept (fizzled: the name just glues ingredient words together)", () => m.proposeElement.mockRejectedValueOnce(new Fizzled("the name just glues ingredient words together"))],
+      ["nothing, kept (failed: timeout)", () => m.proposeElement.mockRejectedValueOnce(new AiUnavailable("combine request failed", { kind: "timeout" }))],
+      ["nothing, kept (failed: boom)", () => m.proposeElement.mockRejectedValueOnce(new Error("boom"))],
+      ["Geyser, kept (failed: connection terminated)", () => (lookupFails = (key) => key === "geyser")],
+    ];
+    for (const [why, arrange] of cases) {
+      vi.clearAllMocks();
+      world = { steam: world.steam! };
+      lookupFails = () => false;
+      m.proposeElement.mockReset();
+      m.proposeElement.mockResolvedValueOnce(STEAM);
+      arrange();
+      m.proposeElement.mockResolvedValue(GEYSER);
+      expect(await mixed()).toMatchObject({ result: { name: "Steam" }, recipeNew: true, firstEver: false });
+      expect(asks()).toBe(2);
+      expect(stats()).toEqual(["neh:kept", "neh:reask"]); // no fizzle and no llm:fail: the combine did not fail
+      expect(reaskLines()).toEqual([`Water + Earth: Steam -> ${why}`]);
+    }
+  });
+
+  it("skips the second ask with less than 3.5 s of the 12 s deadline left", async () => {
+    vi.useFakeTimers();
+    const firstTakes = (ms: number) => {
+      vi.clearAllMocks();
+      m.proposeElement.mockReset();
+      m.proposeElement.mockImplementationOnce(async () => (vi.setSystemTime(Date.now() + ms), STEAM)).mockResolvedValueOnce(GEYSER);
+    };
+    firstTakes(8_501);
+    expect(await mixed()).toMatchObject({ result: { name: "Steam" } });
+    expect(asks()).toBe(1);
+    expect(stats()).toEqual(["neh:kept"]); // an owned first answer with no time to ask again
+    expect(reaskLines()).toEqual([]);
+    firstTakes(8_500);
+    expect(await mixed()).toMatchObject({ result: { name: "Geyser" } });
+    expect(asks()).toBe(2);
+    expect(stats()).toEqual(["neh:converted", "neh:reask"]);
+  });
+
+  it("counts what the first ask reported, and hears nothing from the second", async () => {
+    m.proposeElement.mockReset();
+    m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report?: Report) => {
+      report?.("hedged");
+      return asks() === 1 ? STEAM : GEYSER;
+    });
+    expect(await mixed()).toMatchObject({ result: { name: "Geyser" } });
+    expect(stats()).toEqual(["llm:hedged", "neh:converted", "neh:reask"]);
+  });
+
+  it("leaves a first answer that cannot be looked up as it is", async () => {
+    lookupFails = () => true;
+    expect(await mixed()).toMatchObject({ result: { name: "Steam" } });
+    expect(asks()).toBe(1);
+    expect(m.bumpStat).not.toHaveBeenCalled();
+    expect(console.warn).toHaveBeenCalledWith("[combine] reask lookup failed", "connection terminated");
+  });
+
+  it("never touches a recipe that exists: a known one is served, one being healed gets its one ask", async () => {
+    const mud = row({ id: MUD.id, name: "Mud", status: "active" });
+    recipe = [{ recipe_id: "500", recipe_status: "active", protected: false, ...mud }];
+    expect(await mixed()).toMatchObject({ result: { name: "Mud" }, recipeNew: false, newForPlayer: false });
+    expect(asks()).toBe(0);
+    recipe = [{ recipe_id: "500", recipe_status: "active", protected: false, ...mud, status: "quarantined" }];
+    expect(await mixed()).toMatchObject({ result: { name: "Steam" } });
+    expect(asks()).toBe(1);
+    expect(lookups).toEqual([]);
+    expect(m.bumpStat).not.toHaveBeenCalled();
   });
 });
