@@ -372,9 +372,10 @@ const ALREADY_OWNED = "the player already has that; give the next most natural r
 /**
  * Where a proposal would land for this player, found the way resolveElement finds it (the exact
  * name, else the lowest active element with the folded name): "new" when no such element exists
- * yet, "lacked" or "owned" for an active element, "blocked" for a quarantined name. Read-only.
+ * yet, "lacked" or "owned" for an active element, "quarantined" for a name that is not active
+ * (the store refuses it, or revives an orphan). Read-only.
  */
-async function standing(playerId: string, proposal: ElementProposal): Promise<"new" | "lacked" | "owned" | "blocked"> {
+async function standing(playerId: string, proposal: ElementProposal): Promise<"new" | "lacked" | "owned" | "quarantined"> {
   const found = (via: string, where: string) =>
     `(SELECT '${via}' AS via, e.status, d.element_id IS NOT NULL AS owned
         FROM ${t("elements")} e LEFT JOIN ${t("discoveries")} d ON d.player_id = $1 AND d.element_id = e.id
@@ -386,7 +387,7 @@ async function standing(playerId: string, proposal: ElementProposal): Promise<"n
   );
   const row = rows.find((r) => r.via === "name") ?? rows[0];
   if (!row) return "new";
-  if (row.status !== "active") return "blocked";
+  if (row.status !== "active") return "quarantined";
   return row.owned ? "owned" : "lacked";
 }
 
@@ -428,7 +429,7 @@ async function neverEmpty(
   try {
     second = await proposeElement(names, safetyId(playerId), [...avoid, { key: first.key, because: ALREADY_OWNED }], undefined, run);
     const where = await standing(playerId, second);
-    if (where === "owned" || where === "blocked") kept = where;
+    if (where === "owned" || where === "quarantined") kept = where;
   } catch (e) {
     kept = e instanceof Fizzled ? `fizzled: ${e.reason}` : e instanceof AiUnavailable ? `failed: ${e.kind}` : `failed: ${e instanceof Error ? e.message : typeof e}`;
   }

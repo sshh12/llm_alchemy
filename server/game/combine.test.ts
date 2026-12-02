@@ -627,7 +627,7 @@ describe("never empty-handed", () => {
   it("keeps the first answer when the second is owned, quarantined, invalid or failed, and never asks a third time", async () => {
     const cases: [why: string, arrange: () => void][] = [
       ["Geyser, kept (owned)", () => (world.geyser = { name: "Geyser", status: "active", owned: true })],
-      ["Geyser, kept (blocked)", () => (world.geyser = { name: "Geyser", status: "quarantined", owned: false })],
+      ["Geyser, kept (quarantined)", () => (world.geyser = { name: "Geyser", status: "quarantined", owned: false })],
       ["nothing, kept (fizzled: the name just glues ingredient words together)", () => m.proposeElement.mockRejectedValueOnce(new Fizzled("the name just glues ingredient words together"))],
       ["nothing, kept (failed: timeout)", () => m.proposeElement.mockRejectedValueOnce(new AiUnavailable("combine request failed", { kind: "timeout" }))],
       ["nothing, kept (failed: boom)", () => m.proposeElement.mockRejectedValueOnce(new Error("boom"))],
