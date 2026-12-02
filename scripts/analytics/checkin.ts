@@ -14,14 +14,17 @@
 //   8 world-firsts painted within an hour
 // then rows 7 and 8 for the last school days (with GA's users who saw a real combine error and
 // users refused by the platform rate limit, when the Google key in .env exists), and one line
-// each for model hedging, server denials, element reports, cost and function calls.
+// each for model hedging, server denials, element reports, cost, function calls and the lab key.
+// Last, the "never empty-handed" experiment: one line while it is off, and its reads by arm once
+// NEVER_EMPTY_FROM below is set.
 // --json also writes what the page is built from: every week, cohorts by day, referrer class and
 // device, daily activity, budgets and the server's stat counters. --weeks shows more reference
 // weeks; marks always compare with the last four.
 //
 // Read-only: one database session with default_transaction_read_only = on, plus GA4's Data API.
-// Aggregates only: no player id, public id or IP hash is ever output (the IP hash groups players
-// by network inside SQL). Player metrics exclude crawlers (acq_ua_class = 'bot'), throwaway
+// Aggregates only: no player id, public id or IP hash is ever output (inside SQL, the IP hash
+// groups players by network and one digit of the public id splits them into the experiment's
+// arms). Player metrics exclude crawlers (acq_ua_class = 'bot'), throwaway
 // players left through a transfer code (switched_away_at) and internal players:
 // ANALYTICS_INTERNAL_PLAYERS in .env, a comma-separated list of players.public_id values. New
 // players also exclude the legacy backfill. The image cap printed is IMAGE_DAILY_CAP from .env
@@ -32,6 +35,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import type pg from "pg";
 import { env } from "../../server/env.ts";
+import { NEVER_EMPTY } from "../../server/game/arm.ts";
 import { isMain, runMain } from "../lib/cli.ts";
 import { createPool, resolveSchema } from "../lib/db.ts";
 import { type GaReport, gaRows, googleClient, hasGoogleKey } from "./google.ts";
@@ -50,6 +54,17 @@ const LLM_CALL_USD = 0.0001;
 const FUNCTION_CALLS_PER_MONTH = 2_000_000;
 /** School days in the "last school days" block. */
 const LAST_DAYS = 5;
+
+/**
+ * The "never empty-handed" experiment (server/game/combine.ts neverEmpty; NEVER_EMPTY in
+ * server/game/arm.ts): the first local day that began with it switched on, set here when
+ * NEVER_EMPTY.enabled is. Null while it has never run: its two queries are then skipped.
+ */
+export const NEVER_EMPTY_FROM: string | null = null;
+/** Its stop dates: the first read, then the decision. */
+const NEVER_EMPTY_STOPS = ["2026-12-18", "2027-02-26"] as const;
+/** The arm of a players row `p`, as armOf gives it (server/game/arm.ts): an odd hex digit is treatment. */
+const NEVER_EMPTY_ARM = `CASE WHEN substr(p.public_id::STRING, ${NEVER_EMPTY.digit + 1}, 1) IN ('1', '3', '5', '7', '9', 'b', 'd', 'f') THEN 'treatment' ELSE 'control' END`;
 
 /**
  * Normal ranges; a value outside its range gets a "!". Rates are percentages. From the weeks of
@@ -268,6 +283,47 @@ export function gaDay(day: string, reports: readonly GaReport[]): GaDay {
   };
 }
 
+/**
+ * One arm's players with an answered combine, and their discoveries per answered combine: each
+ * player's own ratio, then the mean and standard deviation across players.
+ */
+export interface ArmYield {
+  arm: string;
+  players: number;
+  mean: number | null;
+  /** Null for a single player. */
+  sd: number | null;
+}
+
+/** One arm's activated new players: their discoveries and active minutes on day 0. */
+export interface ArmDay0 {
+  arm: string;
+  players: number;
+  found_mean: number | null;
+  found_median: number | null;
+  minutes_mean: number | null;
+  minutes_median: number | null;
+}
+
+/**
+ * Treatment minus control for the mean of a per-player value, with its 95% interval (normal
+ * approximation, each arm with its own variance). Null unless both arms have two or more players.
+ */
+export function armDifference(control: ArmYield | null, treatment: ArmYield | null): { diff: number; low: number; high: number } | null {
+  if (!control || !treatment || control.players < 2 || treatment.players < 2) return null;
+  if (control.mean === null || treatment.mean === null || control.sd === null || treatment.sd === null) return null;
+  const diff = treatment.mean - control.mean;
+  const half = 1.96 * Math.sqrt(control.sd ** 2 / control.players + treatment.sd ** 2 / treatment.players);
+  return { diff, low: diff - half, high: diff + half };
+}
+
+/** School days after `through`, up to and including `stop`. */
+export function schoolDaysLeft(through: string, stop: string): number {
+  let n = 0;
+  for (let d = addDays(through, 1); d <= stop; d = addDays(d, 1)) if (isSchoolDay(d)) n++;
+  return n;
+}
+
 // ------------------------------------------------------------------ the page's data
 
 /** What the queries return (aggregates only). */
@@ -287,6 +343,8 @@ export interface Raw {
   worldFirsts: { day: string; n: number; painted: number }[];
   /** Element reports of the last 7 days. */
   reports: { name: string; status: string; reason: string | null }[];
+  /** Never empty-handed by arm, over the complete local days since `from`; null while NEVER_EMPTY_FROM is. */
+  neverEmpty: { from: string; yield: ArmYield[]; day0: ArmDay0[] } | null;
   ga: GaDay[] | null;
   /** Why `ga` is null. */
   gaNote: string | null;
@@ -419,11 +477,23 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
 
   const inappropriate = raw.reports.filter((r) => r.reason === "inappropriate");
 
-  // Sort scoring (budget.jev) is left out: server/env.ts prices it only as a range.
+  // Sort scoring (budget.jev) is left out: server/env.ts prices it only as a range. A second ask
+  // of never empty-handed is a model call that budget.llm does not count.
   const costDays = Array.from({ length: 7 }, (_, i) => addDays(utcThrough, i - 6));
   const images = sum(costDays.map((d) => budgets.get(d)?.image ?? 0));
-  const modelCalls = sum(costDays.map((d) => budgets.get(d)?.llm ?? 0));
+  const modelCalls = sum(costDays.map((d) => (budgets.get(d)?.llm ?? 0) + (stats.get(d)?.get("neh:reask") ?? 0)));
   const usd = images * IMAGE_USD + modelCalls * LLM_CALL_USD;
+
+  // Lab keys, from the daily stats of the same seven days; null until either is counted.
+  const labKey = (name: string) => costDays.map((d) => stats.get(d)?.get(`labkey:${name}`)).filter(defined);
+  const keysIssued = labKey("issued");
+  const keysRedeemed = labKey("redeemed");
+
+  // Never empty-handed. Its counters are written only while it is on, so every day counts.
+  const neh = (name: string) => sum([...stats.values()].map((counters) => counters.get(`neh:${name}`) ?? 0));
+  const ofArm = <T extends { arm: string }>(rows: readonly T[] | undefined, arm: string): T | null => rows?.find((r) => r.arm === arm) ?? null;
+  const yields = { control: ofArm(raw.neverEmpty?.yield, "control"), treatment: ofArm(raw.neverEmpty?.yield, "treatment") };
+  const nextStop = NEVER_EMPTY_STOPS.find((stop) => stop > through) ?? null;
 
   // Function calls the database can count: bootstraps, answered combines, fizzled, failed and
   // refused calls, and art requests that started or were deferred. Polls for art in progress,
@@ -499,6 +569,26 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       monthly_allowance: FUNCTION_CALLS_PER_MONTH,
       /** window_calls at a 30-day rate, as a share of the allowance. */
       per_30_days_pct: windowDays > 0 ? pct((windowCalls * 30) / windowDays, FUNCTION_CALLS_PER_MONTH) : null,
+    },
+    /** Lab keys issued and redeemed (daily stats labkey:*) over the cost line's seven days; null when none is counted. */
+    lab_key: keysIssued.length + keysRedeemed.length === 0 ? null : { from: costDays[0]!, to: utcThrough, issued: sum(keysIssued), redeemed: sum(keysRedeemed) },
+    never_empty: {
+      enabled: NEVER_EMPTY.enabled,
+      /** NEVER_EMPTY_FROM: the arms are read over the complete local days since. */
+      from: raw.neverEmpty?.from ?? null,
+      stops: NEVER_EMPTY_STOPS,
+      /** The first stop date still ahead, and the school days left to it (those not yet complete). */
+      next_stop: nextStop,
+      school_days_left: nextStop === null ? null : schoolDaysLeft(through, nextStop),
+      /** Players with an answered combine: the mean over players of discoveries per answered combine. */
+      yield: { ...yields, difference: armDifference(yields.control, yields.treatment) },
+      /** Activated new players: discoveries and active minutes on day 0. */
+      day0: { control: ofArm(raw.neverEmpty?.day0, "control"), treatment: ofArm(raw.neverEmpty?.day0, "treatment") },
+      /**
+       * Daily stats neh:*, every day added up: second asks made, those whose answer was used, and
+       * owned first answers that were kept, `no_time` of them because there was no time to ask.
+       */
+      counters: { reask: neh("reask"), converted: neh("converted"), kept: neh("kept"), no_time: Math.max(0, neh("converted") + neh("kept") - neh("reask")) },
     },
     notes,
     cohorts_by_day: cohortTable(cells, through, (c) => ({ day0: c.day0 })),
@@ -604,6 +694,40 @@ const dayLines = (c: Checkin): Line<SchoolDay>[] => [
   { label: `    images used of ${int(c.image_daily_cap)}`, value: (d) => d.images_used, show: int },
 ];
 
+/** A count or a mean to one decimal, without a trailing ".0"; "-" for no data. */
+const num1 = (v: number | null | undefined): string => (v == null ? "-" : v.toFixed(1).replace(/\.0$/, ""));
+const ratio = (v: number | null | undefined): string => (v == null ? "-" : v.toFixed(3));
+const signed = (v: number): string => `${v < 0 ? "-" : "+"}${Math.abs(v).toFixed(3)}`;
+
+/** Never empty-handed: one line until it has run, then its reads by arm. */
+function neverEmptyLines(c: Checkin): string[] {
+  const e = c.never_empty;
+  const n = e.counters;
+  if (e.from === null) {
+    return [
+      e.enabled
+        ? "Experiment: never empty-handed is switched on, but NEVER_EMPTY_FROM in scripts/analytics/checkin.ts is not set."
+        : "Experiment: never empty-handed is built and switched off.",
+    ];
+  }
+  const y = e.yield;
+  const d = e.day0;
+  const gap = y.difference;
+  return [
+    `Experiment: never empty-handed (stop ${e.stops[0]}, then ${e.stops[1]})`,
+    `  Since ${md(e.from)}, on complete local days: ${y.control ? int(y.control.players) : "-"} control and ${y.treatment ? int(y.treatment.players) : "-"} treatment players combined.`,
+    `  Discoveries per answered combine, mean over players: ${ratio(y.control?.mean)} control, ${ratio(y.treatment?.mean)} treatment${gap ? `, difference ${signed(gap.diff)} (95% interval ${signed(gap.low)} to ${signed(gap.high)})` : ""}.`,
+    `  Day 0 of activated new players (${d.control ? int(d.control.players) : "-"} control, ${d.treatment ? int(d.treatment.players) : "-"} treatment): ` +
+      `discoveries median ${num1(d.control?.found_median)} and ${num1(d.treatment?.found_median)}, mean ${num1(d.control?.found_mean)} and ${num1(d.treatment?.found_mean)}; ` +
+      `active minutes median ${num1(d.control?.minutes_median)} and ${num1(d.treatment?.minutes_median)}, mean ${num1(d.control?.minutes_mean)} and ${num1(d.treatment?.minutes_mean)}.`,
+    n.reask + n.kept === 0
+      ? "  Second asks: none counted yet."
+      : `  Second asks: ${int(n.reask)} made, ${int(n.converted)} of them used${n.reask > 0 ? ` (${pc0((100 * n.converted) / n.reask)})` : ""}; ${count(n.kept, "first answer")} kept, ${int(n.no_time)} of them with no time to ask.`,
+    e.next_stop === null ? "  Both stop dates have passed." : `  ${count(e.school_days_left ?? 0, "school day")} left to ${md(e.next_stop)}.`,
+    ...(e.enabled ? [] : ["  It is switched off now (NEVER_EMPTY.enabled in server/game/arm.ts)."]),
+  ];
+}
+
 /** The page, as plain text. */
 export function render(c: Checkin): string {
   const out = [
@@ -665,13 +789,27 @@ export function render(c: Checkin): string {
       ? ""
       : `, ${int(f.window_calls)} in the last ${count(f.window_days, "day")} (${f.window_days < 30 ? "at that rate over 30 days, " : ""}${pc0(f.per_30_days_pct)} of the ${int(f.monthly_allowance)} a month allowed)`;
   out.push(`Function calls, a floor from database counts: ${int(f.month_to_date)} so far in ${monthName(f.month)}${recent}.`);
+  out.push(`Lab key, last 7 days: ${c.lab_key ? `${int(c.lab_key.issued)} issued, ${int(c.lab_key.redeemed)} redeemed` : "none yet"}.`);
+  // The experiment's reads are a block of their own; while it has not run, its one line joins the list.
+  const experiment = neverEmptyLines(c);
+  out.push(...(experiment.length > 1 ? ["", ...experiment] : experiment));
   if (c.notes.length > 0) out.push("", ...c.notes.map((n) => `Note: ${n}`));
   return out.join("\n");
 }
 
 // ------------------------------------------------------------------ queries
 
-export async function collect(db: pg.PoolClient, s: string, internal: string[]): Promise<Omit<Raw, "ga" | "gaNote">> {
+/**
+ * `through`: the last complete local day (lastLocalDay), the end of the never empty-handed reads.
+ * `neverEmptyFrom`: their first day; null skips those two queries.
+ */
+export async function collect(
+  db: pg.PoolClient,
+  s: string,
+  internal: string[],
+  through: string,
+  neverEmptyFrom: string | null = NEVER_EMPTY_FROM,
+): Promise<Omit<Raw, "ga" | "gaNote">> {
   const query = async <T extends pg.QueryResultRow>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   const real = "coalesce(p.acq_ua_class, '') <> 'bot' AND p.switched_away_at IS NULL AND NOT (p.public_id::STRING = ANY($1::STRING[]))";
   const params = [internal, LOCAL_DAYS_FROM];
@@ -741,7 +879,54 @@ export async function collect(db: pg.PoolClient, s: string, internal: string[]):
     `SELECT e.name, e.status, r.reason FROM ${s}.element_reports r JOIN ${s}.elements e ON e.id = r.element_id
       WHERE r.created_at >= now() - INTERVAL '7 days' ORDER BY r.created_at`,
   );
-  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, reports };
+
+  let neverEmpty: Raw["neverEmpty"] = null;
+  if (neverEmptyFrom !== null) {
+    const span = [internal, neverEmptyFrom, through];
+    // One row per arm. Each real player's discoveries per answered combine over the span (the
+    // discoveries between the first and the latest counted event of those days), then the mean
+    // and standard deviation across players: a pooled ratio would mostly follow the heaviest players.
+    const yields = await query<ArmYield>(
+      `WITH pd AS (
+         SELECT d.player_id, ${NEVER_EMPTY_ARM} AS arm, sum(d.combines)::FLOAT8 AS combines, min(d.first_at) AS first_at, max(d.last_at) AS last_at
+           FROM ${s}.player_days d JOIN ${s}.players p ON p.id = d.player_id
+          WHERE d.day >= $2::DATE AND d.day <= $3::DATE AND d.combines > 0 AND d.first_at IS NOT NULL AND ${real}
+          GROUP BY 1, 2
+       ), x AS (
+         SELECT pd.arm, count(v.element_id)::FLOAT8 / pd.combines AS r
+           FROM pd LEFT JOIN ${s}.discoveries v ON v.player_id = pd.player_id AND v.source = 'combine'
+                AND v.discovered_at >= pd.first_at - INTERVAL '2 minutes' AND v.discovered_at <= pd.last_at + INTERVAL '2 minutes'
+          GROUP BY pd.player_id, pd.arm, pd.combines
+       )
+       SELECT arm, count(*)::INT4 AS players, avg(r)::FLOAT8 AS mean, stddev(r)::FLOAT8 AS sd FROM x GROUP BY 1 ORDER BY 1`,
+      span,
+    );
+    // One row per arm: the real new players whose day 0 is in the span and who combined on it
+    // (the cohort rule above), with that day's discoveries and active minutes.
+    const day0 = await query<ArmDay0>(
+      `WITH c AS (
+         SELECT p.id, ${NEVER_EMPTY_ARM} AS arm, min(d.day) AS day0
+           FROM ${s}.players p JOIN ${s}.player_days d ON d.player_id = p.id
+          WHERE p.legacy_user_id IS NULL AND ${real}
+          GROUP BY p.id, p.public_id, p.created_at
+         HAVING min(d.day) >= $2::DATE AND min(d.day) <= $3::DATE AND p.created_at >= min(d.day)::TIMESTAMPTZ - INTERVAL '2 days'
+       ), a AS (
+         SELECT c.arm, d0.active_secs::FLOAT8 / 60 AS minutes, count(v.element_id)::FLOAT8 AS found
+           FROM c JOIN ${s}.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0
+           LEFT JOIN ${s}.discoveries v ON v.player_id = c.id AND v.source = 'combine'
+                AND v.discovered_at >= d0.first_at - INTERVAL '2 minutes' AND v.discovered_at <= d0.last_at + INTERVAL '2 minutes'
+          WHERE d0.combines > 0 AND d0.first_at IS NOT NULL
+          GROUP BY c.id, c.arm, d0.active_secs
+       )
+       SELECT arm, count(*)::INT4 AS players,
+              avg(found)::FLOAT8 AS found_mean, percentile_cont(0.5) WITHIN GROUP (ORDER BY found) AS found_median,
+              avg(minutes)::FLOAT8 AS minutes_mean, percentile_cont(0.5) WITHIN GROUP (ORDER BY minutes) AS minutes_median
+         FROM a GROUP BY 1 ORDER BY 1`,
+      span,
+    );
+    neverEmpty = { from: neverEmptyFrom, yield: yields, day0 };
+  }
+  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, reports, neverEmpty };
 }
 
 /** GA4, one request of three reports per day: combining users, users with a real error, users by limit. */
@@ -781,7 +966,7 @@ async function main(): Promise<void> {
   try {
     await db.query("SET default_transaction_read_only = on");
     await db.query("SET TIME ZONE 'UTC'"); // created_at::DATE is then a UTC day, as the counters are
-    fromDb = await collect(db, s, internal);
+    fromDb = await collect(db, s, internal, lastLocalDay(nowMs));
   } finally {
     db.release();
     await pool.end();
