@@ -29,6 +29,11 @@ and everyone's progress carried over.
 - **Sort by anything:** order your library in your own words ("spookiest", "things in a
   kitchen") or sort it into groups (Animals · Food · Weather). Pick **Custom…** in the sort menu,
   or press **S**.
+- **Lab key:** Stats shows four words you can write down. Type them on any other computer
+  ("Have a lab key?" on the welcome screen or in Settings) and your lab opens there.
+- **Your school today:** on a school network on a school day, a chip in the top bar shows how
+  many alchemists are mixing at your school today, and a sheet shows what they discovered.
+  Elements and counts only: no names, no chat.
 
 ## What's in v2
 
@@ -59,6 +64,10 @@ global budgets (custom sort has its own, `JEV_DAILY_CAP`; when it runs out only 
 stops), proof-of-work on new players, and ownership checks (you can only combine, or sort, what
 you've discovered).
 
+For classrooms: the places that show a player what others made (the "Fresh from the lab" feed,
+the "Your school today" wall and the daily challenge targets) only show names that pass a
+school-safety word list (`src/shared/schoolSafety.ts`), and none of them says who made an element.
+
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the data model, API, and design decisions.
 
 ## Development
@@ -82,6 +91,10 @@ AI_MODE=mock DB_SCHEMA=alchemy_e2e npm run db:seed-e2e # a small local world
 AI_MODE=mock DB_SCHEMA=alchemy_e2e npm run dev       # app + functions at http://localhost:8888
 ```
 
+New migrations (`db/migrations/`) are applied to production with `npm run db:migrate` before the
+code that uses them is deployed; a push to `main` deploys. The lab key columns (0011) have no
+fallback in the code, and without 0012 "Your school today" stays hidden.
+
 `AI_MODE=mock` swaps in a deterministic, offline AI (recipes, art and custom sorting) so local
 play and tests cost nothing. `npx tsx scripts/jev-smoke.ts` is a manual, live check of the Jev
 client (a fraction of a cent). Before changing any custom-sort question, the Jev model pin or
@@ -92,7 +105,7 @@ uncached run is about $0.08).
 |---|---|
 | `npm run typecheck` | TypeScript |
 | `npm test` | Unit tests (Vitest) |
-| `npm run e2e` | Playwright across desktop, Pixel, iPhone, iPad and WebKit, including a returning-player journey from the 2023 app ([e2e/README.md](e2e/README.md)) |
+| `npm run e2e` | Playwright across desktop, Pixel, iPhone, iPad and WebKit, including a returning-player journey from the 2023 app, the lab key and "Your school today" ([e2e/README.md](e2e/README.md)) |
 | `npm run build` | Production build |
 | `npm run eval:sort` | Custom-sort quality eval against live Jev (`--split tune\|holdout`, `--offline`, `--budget-usd`) |
 | `npm run checkin` | One page on how the game is doing, this school week against the last four, read-only from the database (`-- --json <file>` for the data) |

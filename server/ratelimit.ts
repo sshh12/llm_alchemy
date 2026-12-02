@@ -372,10 +372,14 @@ export async function enforce(hits: Hit[], nowMs = Date.now()): Promise<void> {
  * Add `n` to the daily stat `name`: counters key `stat:<name>:<UTC day index>` (days since the
  * epoch), kept until 90 days after that day. Names: "denied:<rule>" (every limit/budget
  * denial), "fizzle:<reason>", "llm:<event>" and "llm:fail:<kind>" (server/game/combine.ts),
- * "art:<lane>:<outcome>", "pow:issued|redeemed:<audience>", "school:shown" (a page load that
- * showed the "Your school today" chip) and "school:opened" (a wall request that passed the
- * rule). Best-effort and never throws, so callers can await it on any path without risking the
- * request.
+ * "art:<lane>:<outcome>", "pow:issued|redeemed:<audience>", "feed:hidden" (names the "Fresh from
+ * the lab" filter skipped, added on each 60 s cache refresh per instance: server/game/players.ts
+ * recentElements), "labkey:issued" (a lab key was created, server/game/labKey.ts) and
+ * "labkey:redeemed" (a key opened a lab, server/game/player.ts), "neh:reask|converted|kept"
+ * (server/game/combine.ts neverEmpty, only while that experiment is on), "school:shown" (a page
+ * load that showed the "Your school today" chip) and "school:opened" (a wall request that
+ * passed the rule). Best-effort and never throws, so callers can await it on any path without
+ * risking the request.
  */
 export async function bumpStat(name: string, n = 1, nowMs = Date.now()): Promise<void> {
   const day = windowOf(nowMs, DAY);

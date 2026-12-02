@@ -1,7 +1,8 @@
 # End-to-end tests (Playwright)
 
 The suite drives the real stack: `netlify dev` (Vite SPA + Functions) on port 8888 with
-`AI_MODE=mock`, `DB_SCHEMA=alchemy_e2e` and `POW_BITS=8`, against the small deterministic world
+`AI_MODE=mock`, `DB_SCHEMA=alchemy_e2e`, `POW_BITS=8`, `CREATE_IP_HOURLY=1000` and
+`SCHOOL_MIN_FLEET=1` (`E2E_ENV` in `e2e/support/env.ts`), against the small deterministic world
 that `scripts/seed-e2e.ts` writes into the `alchemy_e2e` schema. It never touches the production
 schema `alchemy` (see "Safety").
 
@@ -16,16 +17,22 @@ Environment knobs:
 
 | Var | Effect |
 |---|---|
-| `E2E_REUSE_SERVER=1` | Use a `netlify dev` already listening on 8888 instead of starting one. It must run the E2E env; the safety guard checks. |
-| `E2E_SKIP_SEED=1` | Skip the reseed (fast reruns of tests that don't need a pristine world; "first discovery" tests need a reseed). |
+| `E2E_REUSE_SERVER=1` | Use a `netlify dev` already listening on 8888 instead of starting one. It must run the E2E env; the safety guard checks the PoW bits and the world, not the other variables. |
+| `E2E_SKIP_SEED=1` | Skip the reseed (fast reruns of tests that don't need a pristine world; "first discovery" tests need a reseed). The seed also applies new migrations to `alchemy_e2e`, so skip it only on a schema that already has them: without 0011 `lab-key` and `reset-progress` get 500s, and without 0012 the school chip never shows. |
 | `E2E_WORKERS=n` | Parallel workers (default 3). |
 
-To run against a server you start yourself:
+To run against a server you start yourself, give it every variable of `E2E_ENV`:
 
 ```
-AI_MODE=mock DB_SCHEMA=alchemy_e2e POW_BITS=8 BROWSER=none npx -y netlify-cli@27.16.2 dev --port 8888
+AI_MODE=mock DB_SCHEMA=alchemy_e2e POW_BITS=8 CREATE_IP_HOURLY=1000 SCHOOL_MIN_FLEET=1 BROWSER=none npx -y netlify-cli@27.16.2 dev --port 8888
 E2E_REUSE_SERVER=1 npm run e2e
 ```
+
+`CREATE_IP_HOURLY=1000` lifts the hourly player-creation limit for the one address every test
+shares; without it the last tests of a run get `429` on bootstrap. `SCHOOL_MIN_FLEET=1` makes
+that address a school as soon as one player has combined today, on any weekday and device, with
+the school lookups uncached; without it `school-today` fails with a message that says so. It is
+a test-only variable: the server ignores it when `CONTEXT=production`.
 
 ## Projects
 
@@ -51,10 +58,12 @@ E2E_REUSE_SERVER=1 npm run e2e
 | `legacy-player` | the returning 2023 player (below) |
 | `legacy-claim` | (desktop-chrome only; its own seeded legacy user) adopt-once: browser A adopts the legacy player and keeps its claim token (`ia:legacyClaim`, sent before the response); browser B with the same id and inventory gets a new player with a copy of the elements only (no firsts, no history, one `legacy-claimed` notice, no onboarding, nothing dated `now()`); a purge-quarantined (`review`) inventory element stays hidden but is kept in the library (read-only DB check); A with its cookie cleared re-adopts the same player with its token |
 | `resilience` | injected `rate_limited` / `budget_exhausted` combines and a rate-limited bootstrap: friendly copy, nothing lost, game recovers |
-| `layout` | no horizontal scroll, finger-sized key controls (44 px touch, 24 px mouse), canvas tiles in bounds and uncovered after rotate/resize |
+| `layout` | no horizontal scroll, finger-sized key controls (44 px touch, 24 px mouse), canvas tiles in bounds and uncovered after rotate/resize; when the `school-chip` is showing (any player of the run has combined today) it meets the same size rule and `menu-button` stays on screen, which is the only check of the chip on real WebKit |
 | `custom-sort` | "Sort by anything" with the mock scorer (weather words score 850+): rank "weather" puts Cloud/Storm/Rain first, every tile weighed, the details line, and a reload restores the order from the session mirror with no `/api/sort`; a discovery (Water + Earth = Mud) is scored inside `/api/combine` (`sortScore`, no `/api/sort`), or, with `sortScore` stripped, by exactly one batched `/api/sort {ids:[Mud]}`; an injected 503 shows the calm error (after the silent retry) with the Recent order kept and Retry recovers, a 429 shows the countdown; groups Weather/Space: bucket chip counts, a chip filters, starters in Other, the Other switch is "Done" with no request; reverse/clear/re-select make no request (every tile keeps a numeric score, and the order really inverts); a search that finds nothing offers "Rank everything by …" (Matches bucket on, search cleared, the `library-empty` Matches state says so); `@layout`: the sheet and bar fit, 44 px targets, the ✦ peek button on phones |
 | `head-meta` | (desktop-chrome only) one title/description of search-friendly length, canonical, Open Graph/Twitter cards; the og:image exists at its advertised URL and size; manifest + every icon resolves as a real image of its declared size; font preloads; `robots.txt`, `llms.txt`, sitemap, `.well-known/ai-catalog.json`; every other sitemap page is a real, indexable, cookie-free page with its own canonical, a unique title/description and resolving og:image, stylesheet, fonts and icons; `/daily` names today's seeded targets; the 2023 `/manifest.json` and `/logo*.png` URLs 301 to the new files |
 | `transfer-qr` | (desktop-chrome + iphone-15) Settings shows the code as a QR `/#transfer=<code>` link (~200 px, whole-pixel modules) and Copy link copies it; a fresh device opening it bootstraps, sees the confirm (no onboarding), switches and has player A's library; the hash is gone at once; Cancel keeps the device's player; garbage gets the friendly error with no request; a forged code is refused after Switch; your own link only says you're already that player |
+| `lab-key` | (desktop-chrome + iphone-15) Stats shows "Your lab key" with no words until "Show my lab key": four words of 3 to 6 capital letters and the write-down line, never in a toast or the address bar; Hide, and closing and reopening the sheet, hide them again; Settings shows the same four words; a fresh device follows "Have a lab key?" on the welcome sheet, types the words (four letters and a tap on the one suggestion, or the whole word in small letters and Enter), confirms with the transfer confirm, reloads with player A's library and no onboarding; Reset progress on that lab then answers 403 with the paused toast and the library is kept. A second test: a word that is not on the list marks its box `unknown` and "Open my lab" stays disabled; four real words that are nobody's key (ZEBRA four times) get 400 and the friendly error with the boxes still filled; Cancel keeps the device's player, with one `/api/player` call in all; Settings offers the same entry, and Escape closes only the boxes |
+| `school-today` | (the four Chromium projects; needs `SCHOOL_MIN_FLEET=1` on the server and migration 0012) after a world-first combine and a reload, bootstrap carries `school.players` of at least 1 and the `school-chip` shows with the accessible name "Your school today: N alchemist(s)"; the chip, `challenge-chip`, `stats-chip` and `menu-button` meet the size rule inside the viewport with no horizontal scroll; tapping the chip gets 200 from `/api/player` action `school` with `players`, `discoveries` and `firsts` at least 1 and at most 36 elements; `school-summary` reads the count line; the player's own discovery is a `school-tile` with `data-owned="true"` named "<name>, in your library"; tapping it closes the sheet and opens the normal details |
 
 Every test also fails on any uncaught page error.
 
@@ -89,7 +98,7 @@ e2e/fixtures.json             written by scripts/seed-e2e.ts; consumed, never ed
 e2e/support/env.ts            ports, E2E env, project order
 e2e/support/fixtures.ts       zod-validated loader for fixtures.json + recipe-path / unknown-combo helpers
 e2e/support/gestures.ts       CDP touch drag / long-press, mouse drag, tap
-e2e/support/game.ts           page object: selectors + game flows (incl. custom sort: openSortControls, openCustomSort, applyCustomSort, nextSort, recordSorts)
+e2e/support/game.ts           page object: selectors + game flows (incl. custom sort: openSortControls, openCustomSort, applyCustomSort, nextSort, recordSorts; lab key: openStats, labKeyCard, showLabKey, openLabKeyEntry, labKeyBoxes, fillLabKey, submitLabKey)
 e2e/support/test.ts           `test` with game/fixtures/device fixtures, screenshots, page-error guard
 e2e/support/node-api.ts       Node API client (PoW + bootstrap) used by the guard
 e2e/legacy-fixture/           fake 2023 app (index.html, main.legacy.js, service-worker.js) + server/proxy
@@ -103,17 +112,29 @@ e2e/.artifacts/               screens/<project>/<test>--<step>.png (taken once s
   then calls the running server's `/api/bootstrap` without a cookie and **aborts the run** unless
   the PoW challenge asks for exactly 8 bits (the server got the E2E env) and the world it reports is
   the small seeded one (it reads `alchemy_e2e`, not the production world).
-- Each test is a fresh browser context, i.e. a fresh anonymous player (about 93 players per full
-  run). The E2E env raises the per-IP hourly creation limit (`CREATE_IP_HOURLY=1000`); the daily
+- Each test is a fresh browser context, i.e. a fresh anonymous player (about 103 players per full
+  run; `lab-key` makes three per project and `school-today` one). The E2E env raises the per-IP
+  hourly creation limit (`CREATE_IP_HOURLY=1000`); the daily
   one (`create.ip.day`, 300) still applies, and the reseed clears the e2e counters. A new suite
   that creates players must stay inside that budget: past it, the last tests to run get `429` on
   bootstrap ("Lots of alchemists right now").
 - Tests that need a "first discovery" claim a distinct `unknownCombos` entry per project, so projects
-  never race. Retries are off: a retried first discovery would no longer be first. The same goes
+  never race: the first-discovery specs take theirs from the start of the list (`unknownCombo`, two
+  per project) and `school-today` takes one from the end (index `length - 1 - project index`; it
+  needs at least 14 entries), so a new spec must not take from the tail as well. Retries are
+  off: a retried first discovery would no longer be first. The same goes
   for legacy players: one can be adopted once per reseed (adopt-once), so a rerun of
   `legacy-player` or `legacy-claim` needs a reseed. Adoption attempts are limited to 10/hour per IP
   (`adopt.ip`); a run uses 8 (one per project in `legacy-player`, four in `legacy-claim`, whose
   second browser also creates one player).
+- Every test shares one address, which `SCHOOL_MIN_FLEET=1` turns into a school as soon as any
+  player has combined today: from then on nearly every player gets the `school-chip`, and below
+  600 px the wordmark text gives way to the logo mark while it shows. `school-today` also
+  assumes its world-first stays among the newest 36 school finds between its combine and its
+  wall request (a few seconds).
+- Lab keys: a run makes 2 redeem tries per project (`labkey.redeem.ip` allows 150 an hour), and
+  a lab that a key opened cannot be reset for 24 hours, which `lab-key` asserts on its own
+  players only.
 - One run at a time per machine, even against different servers: every run reseeds the shared
   `alchemy_e2e` schema (deleting the other run's players, so their sessions answer `pow_required`),
   the per-IP creation limit is shared, and the legacy journey binds ports 8890-8893.
@@ -130,6 +151,7 @@ Implemented by the frontend; `e2e/support/game.ts` is the single place that uses
 | `legacy-claimed` | one-time notice: the legacy player is bound to another browser, elements were copied | non-blocking toast |
 | `toast` | each toast | `data-kind` = `new` \| `error` \| `undo` \| `info` \| `first` (a world-first shown inline instead of the card: one that is not the tab's first of the local day, not notable and not epic or legendary) \| `milestone`; actions are buttons ("Undo") |
 | `first-toast`, `milestone-toast` | the body of a `first` toast; of a `milestone` toast (`data-rung`) | |
+| `milestone-tip` | the extra line of the 50 goal toast: "Tip: your lab key in Stats opens this lab on any computer." | once per browser (localStorage `ia:labKeyTip`); no spec reaches 50 elements, so check it by hand or with the dev fake API |
 | `goal-next`, `stat-goal`, `firsts-count` | the stats chip's "/next goal" (in the DOM at every width, shown from 430 px) and world-firsts count (shown from 480 px, only with at least one); the Stats sheet's goal stat | `first-visit` asserts `goal-next` |
 | `quick-action-report`, `report-choices` | "Report this element" in the details menu and its reason choices | |
 | `discovery-card` | first-ever discovery card (dialog) | element name + "first" wording |
@@ -137,7 +159,18 @@ Implemented by the frontend; `e2e/support/game.ts` is the single place that uses
 | `challenge-chip`, `challenges-sheet` | top bar button and its sheet | |
 | `challenge-target` | today's target card | `data-tier`, `data-completed="true\|false"` |
 | `challenge-history`, `challenge-history-day` | full history (incl. legacy days) and its rows | `data-day`, `data-completed="easy,hard"` |
+| `school-chip` | top bar "Your school today" button, only while bootstrap carried `school` | accessible name "Your school today: n alchemist(s)"; opens `school-sheet` |
+| `school-sheet`, `school-wall` | the "Your school today" sheet and its body | `school-wall`: `data-state` = `loading` \| `ready` \| `quiet` (the network is not a school any more; the chip goes) \| `error`, `aria-busy` while loading |
+| `school-summary` | the count line: "14 alchemists are mixing at your school today. 212 discoveries, 9 world firsts." | "No discoveries yet." when there are none |
+| `school-tile` | an element on the wall (a button that closes the sheet and opens `quick-actions`) | `data-name`, `data-owned="true\|false"`; accessible name "<name>, in your library" when owned, else the name; unowned tiles come first |
 | `stats-chip`, `library-count` | top bar stats button; my element count | `data-count="<n>"`; the button's accessible name is "Your elements: n. Next goal: m." (plus " World firsts: k." with at least one) |
+| `stats-sheet` | the Stats sheet | holds a `lab-key` card |
+| `lab-key` | the "Your lab key" card, in Stats and in Settings | no word is in the DOM until `lab-key-show` is tapped |
+| `lab-key-show`, `lab-key-words`, `lab-key-word`, `lab-key-hide` | "Show my lab key"; the `<ol>` of the four words; each word; "Hide" | the first show posts `/api/player` action `lab-key`; closing the sheet hides the words again |
+| `lab-key-link` | "Have a lab key?" on the welcome sheet and in Settings (next to "Play on another device") | opens `lab-key-entry` |
+| `lab-key-entry`, `lab-key-box` | the dialog with the four word inputs | each box: `data-state` = `empty` \| `typing` \| `word` \| `unknown`, accessible name "Word n"; text is upper-cased; Enter or a space finishes a word and moves on |
+| `lab-key-suggestions`, `lab-key-suggestion` | the list words that start with what was typed in the focused box, up to 8 | each: `data-word`; a tap fills the box and moves to the next one, keeping the keyboard up |
+| `lab-key-open`, `lab-key-error` | "Open my lab" (disabled until all four boxes hold words of the list); the failure line | error: `role="alert"`; the confirm step reuses `transfer-confirm` |
 | `library`, `library-search` | library scroller, search input | `data-sort-state` = `idle` \| `scoring` \| `ready` \| `error` while a custom sort is on (absent otherwise). When a new custom order lands (epoch) while a tile has focus, focus moves to the first tile (`data-index="0"`) |
 | `library-empty` | the library's empty state (grid or phone peek row) | `data-state` = `matches` \| `group` (a custom-sort bucket emptied it) \| `search` \| `pinned` \| `new` \| `firsts` \| `empty`; in the peek row the bucket copy says "Open the library to see everything." |
 | `library-tile` | library element | `data-element-id`, `data-name`, `data-pinned`; with a custom sort on: `data-cs` = `pending` \| `rank` \| `group` \| `other`, `data-score` = `0..1000` \| `pending`, `data-group` = `0..7` \| `other` (absent while unscored) |
@@ -167,12 +200,13 @@ Implemented by the frontend; `e2e/support/game.ts` is the single place that uses
 | `canvas-undo`, `canvas-tidy`, `canvas-clear` | toolbar | |
 | `menu-button`, `settings-sheet`, `reset-progress`, `reset-confirm` | settings and the hold-to-confirm reset | |
 | `transfer-share`, `transfer-qr`, `transfer-code` | Settings transfer block once a code is shown: the QR card (an `<svg>`) and the code text | |
-| `transfer-confirm`, `transfer-switch`, `transfer-cancel` | confirm dialog after opening a `/#transfer=<code>` link | |
+| `transfer-confirm`, `transfer-switch`, `transfer-cancel` | confirm dialog after opening a `/#transfer=<code>` link, and before a typed lab key is redeemed (`SwitchConfirm.tsx`) | title "Continue as another player?" for a link, "Open this lab here?" for a lab key |
 
 ## Contract with the seed: `e2e/fixtures.json`
 
 Validated by `e2e/support/fixtures.ts` (the schema there is authoritative): `starters`, `recipes`
-(pairs, incl. Water + Fire = Steam), `unknownCombos` (no recipe yet, distinct mock answers),
+(pairs, incl. Water + Fire = Steam), `unknownCombos` (no recipe yet, distinct mock answers; the
+schema asks for 8, `school-today` for 14, and its mock answers must pass the school name filter),
 `challenge` (`easy`/`hard`/`expert` for local today ±3, `easyPath`), and `legacyUsers` (one per
 Chromium project: `userId`, legacy-shaped `elements`, `expectPresent`, `expectAbsent`,
 `firstDiscovery`, `history`; a sixth entry is the adopt-once user of `legacy-claim`), plus
