@@ -14,6 +14,7 @@ const loaders = {
   settings: () => import("../sheets/SettingsSheet.tsx"),
   about: () => import("../sheets/AboutSheet.tsx"),
   customSort: () => import("../sheets/CustomSortSheet.tsx"),
+  school: () => import("../sheets/SchoolSheet.tsx"),
 } satisfies Record<SheetName, () => Promise<{ default: React.ComponentType<{ open: boolean }> }>>;
 
 const SHEETS = Object.fromEntries(Object.entries(loaders).map(([k, l]) => [k, lazy(l)])) as Record<

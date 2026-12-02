@@ -4,6 +4,7 @@
 import "@fontsource-variable/instrument-sans/wdth.css";
 import "@fontsource-variable/fraunces/soft.css";
 import "./styles/app.css";
+import "./styles/school.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";

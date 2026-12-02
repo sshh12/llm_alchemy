@@ -216,3 +216,10 @@ export const playerAction = (action: PlayerAction) => post<PlayerResponse>("/api
 export function thumbUrl(img: string, size = 192): string {
   return `/.netlify/images?url=${encodeURIComponent(img)}&w=${size}&h=${size}&fit=contain`;
 }
+
+/**
+ * POST /api/player {action: "school"}: the "Your school today" wall for this network on the
+ * player's local day. Fails with not_found when the network is not a school right now.
+ */
+export const schoolWall = (clientDate: string) =>
+  post<Extract<PlayerResponse, { action: "school" }>>("/api/player", { action: "school", clientDate } satisfies PlayerAction, { timeoutMs: 15_000 });

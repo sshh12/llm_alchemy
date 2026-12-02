@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { latencyBand, type BootstrapResponse } from "../../shared/api.ts";
 import { localDay } from "../../shared/dates.ts";
 import { ApiFailure, setTransport } from "../lib/api.ts";
-import { bootGame, classifyEntry, refreshIfNewDay, retryDelayMs, shouldRetryBoot, useGame } from "./game.ts";
+import { applySchoolWall, bootGame, classifyEntry, refreshIfNewDay, retryDelayMs, shouldRetryBoot, useGame } from "./game.ts";
 
 const PLAYER = { id: "0b3e5a1c-7d2f-4c8e-9a6b-1f2e3d4c5a01", createdAt: "2026-11-30T00:00:00.000Z", legacy: false };
 
@@ -200,5 +200,64 @@ describe("resumed tab on a new day", () => {
     useGame.setState({ day: localDay() });
     await refreshIfNewDay();
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("your school today", () => {
+  const el = (id: string, name: string, owned: boolean) => ({
+    id,
+    name,
+    emoji: "✨",
+    img: null,
+    art: "missing" as const,
+    description: null,
+    notable: false,
+    depth: 2,
+    rarity: "common" as const,
+    starter: false,
+    owned,
+  });
+
+  it("takes `school` from bootstrap, and has none when the server sends none", async () => {
+    for (const [school, expected] of [
+      [{ players: 14 }, { players: 14 }],
+      [undefined, null],
+    ] as const) {
+      vi.resetModules(); // bootstrap runs once per page load: a fresh page each time
+      const api = await import("../lib/api.ts");
+      const game = await import("./game.ts");
+      api.setTransport(async () => jsonResponse(bootResponse(school ? { school } : {})));
+      await game.bootGame();
+      expect(game.useGame.getState()).toMatchObject({ status: "ready", school: expected });
+    }
+  });
+
+  it("follows a new day's refresh (a school yesterday is not one today)", async () => {
+    const refresh = async (res: BootstrapResponse) => {
+      useGame.setState({ status: "ready", player: PLAYER, day: "2000-01-01", challenge: null, owned: {}, elements: {} });
+      setTransport(async () => jsonResponse(res));
+      await refreshIfNewDay();
+    };
+    useGame.setState({ school: null });
+    await refresh(bootResponse({ school: { players: 9 } }));
+    expect(useGame.getState().school).toEqual({ players: 9 });
+    await refresh(bootResponse());
+    expect(useGame.getState().school).toBeNull();
+  });
+
+  it("a wall updates the count and adds its elements to the catalog, without the marks", () => {
+    useGame.setState({ school: { players: 5 }, elements: {} });
+    applySchoolWall({ players: 14, discoveries: 212, firsts: 9, elements: [el("30", "Geyser", false), el("20", "Cloud", true)] });
+    const s = useGame.getState();
+    expect(s.school).toEqual({ players: 14 });
+    expect(Object.keys(s.elements).sort()).toEqual(["20", "30"]);
+    expect(s.elements["20"]).not.toHaveProperty("owned");
+    expect(s.owned).toEqual({}); // seeing an element on the wall does not add it to the library
+  });
+
+  it("the chip goes when the network stops being a school", () => {
+    useGame.setState({ school: { players: 5 } });
+    applySchoolWall(null);
+    expect(useGame.getState().school).toBeNull();
   });
 });

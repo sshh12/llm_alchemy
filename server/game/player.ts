@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { PlayerResponse } from "../../src/shared/api.ts";
 import { q, t, withTx } from "../db.ts";
 import { BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
-import { LIMITS, enforce } from "../ratelimit.ts";
+import { LIMITS, bumpStat, enforce } from "../ratelimit.ts";
 import {
   decodeTransferCode,
   encodeSession,
@@ -14,11 +14,14 @@ import {
   sessionClaims,
   sessionCookie,
 } from "../session.ts";
+import { resolveDay } from "./challenges.ts";
+import { ownedAmong, schoolWall, sweepOldNets } from "./school.ts";
 
 export const PlayerActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reset") }),
   z.object({ action: z.literal("transfer-code") }),
   z.object({ action: z.literal("redeem"), code: z.string().max(200) }),
+  z.object({ action: z.literal("school"), clientDate: z.string().max(32) }),
 ]);
 
 /** Library back to the starters. Firsts (elements.discovered_by) and challenge history are untouched. */
@@ -85,6 +88,30 @@ export async function playerAction(req: Request, context: Context): Promise<Resp
       return json({ ok: true, action: "redeem" } satisfies PlayerResponse, {
         headers: { "set-cookie": sessionCookie(req, encodeSession(player.id, player.session_version)) },
       });
+    }
+    case "school": {
+      // "Your school today": the wall for the request's network and the player's local day. An
+      // action here rather than a function of its own: the site has two platform rate rules
+      // and a function-call allowance. The rule is checked again (server/game/school.ts); the
+      // wall is shared by the network and cached a minute, only the "owned" marks are this
+      // player's.
+      const player = await requirePlayer(req);
+      await enforce([{ limit: LIMITS.schoolPlayer, subject: player.id }]);
+      const wall = await schoolWall(resolveDay(body.clientDate), ipHash(clientIp(req, context)));
+      if (!wall) throw errors.notFound("This network is not a school lab today.");
+      // The lazy sweep of old networks (about 1 request in 50 runs it; never throws) finishes
+      // after the response.
+      const sweep = sweepOldNets();
+      if (typeof context.waitUntil === "function") context.waitUntil(sweep);
+      const [owned] = await Promise.all([ownedAmong(player.id, wall.elements.map((e) => e.id)), bumpStat("school:opened")]);
+      return json({
+        ok: true,
+        action: "school",
+        players: wall.players,
+        discoveries: wall.discoveries,
+        firsts: wall.firsts,
+        elements: wall.elements.map((e) => ({ ...e, owned: owned.has(e.id) })),
+      } satisfies PlayerResponse);
     }
   }
 }

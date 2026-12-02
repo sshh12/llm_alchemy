@@ -12,6 +12,8 @@ const m = vi.hoisted(() => ({
   legacyPlayerExists: vi.fn(),
   touchPlayer: vi.fn(),
   bumpStat: vi.fn(),
+  schoolFor: vi.fn(),
+  sweepOldNets: vi.fn(),
   calls: [] as string[],
 }));
 
@@ -40,8 +42,14 @@ vi.mock("./players.ts", async (orig) => ({
   recentElements: async () => [],
   touchPlayer: m.touchPlayer,
 }));
+vi.mock("./school.ts", async (orig) => ({
+  ...(await orig<typeof import("./school.ts")>()),
+  schoolFor: m.schoolFor,
+  sweepOldNets: m.sweepOldNets,
+}));
 
 const { bootstrap } = await import("./bootstrap.ts");
+const { ipHash } = await import("../http.ts");
 
 const LEGACY_ID = "alchemy:00000000-0000-4000-8000-0000000000aa";
 const row = (id: string, legacyUserId: string | null = null): PlayerRow => ({
@@ -54,6 +62,8 @@ const row = (id: string, legacyUserId: string | null = null): PlayerRow => ({
 });
 const legacyRow = row("10", LEGACY_ID);
 const freshRow = row("20");
+/** Every load passes the request's network hash on (player_days.net, "Your school today"). */
+const NET = expect.any(String);
 
 const call = (body: Record<string, unknown>, headers: Record<string, string> = {}) =>
   bootstrap(
@@ -84,6 +94,8 @@ beforeEach(() => {
   m.createPlayer.mockResolvedValue(freshRow);
   m.touchPlayer.mockResolvedValue(undefined);
   m.bumpStat.mockResolvedValue(undefined);
+  m.schoolFor.mockResolvedValue(null);
+  m.sweepOldNets.mockResolvedValue(undefined);
   m.importLegacy.mockResolvedValue({ imported: 2, skipped: 0 });
   m.legacyPlayerExists.mockResolvedValue(false);
 });
@@ -192,25 +204,25 @@ describe("client hints", () => {
     const res = await call({ hint: { touch: false, standalone: true, wide: true, prior: false, persisted: false, entry: "direct" } });
     expect(res.status).toBe(200);
     expect(m.createPlayer.mock.calls[0]![1]).toStrictEqual({ acq: undefined, uaClass: "unknown", touch: false });
-    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { standalone: true, entry: "direct" });
+    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { net: NET, standalone: true, entry: "direct" });
   });
 
   it("drops each malformed field on its own, and a malformed hint entirely, never a 400", async () => {
     let res = await call({ hint: { touch: "yes", standalone: true, entry: "bookmark" } });
     expect(res.status).toBe(200);
     expect(m.createPlayer.mock.calls[0]![1]).toStrictEqual({ acq: undefined, uaClass: "unknown", touch: undefined });
-    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { standalone: true, entry: undefined });
+    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { net: NET, standalone: true, entry: undefined });
     res = await call({ hint: "garbage" });
     expect(res.status).toBe(200);
     expect(m.createPlayer.mock.calls[1]![1]).toStrictEqual({ acq: undefined, uaClass: "unknown", touch: undefined });
-    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { standalone: undefined, entry: undefined });
+    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { net: NET, standalone: undefined, entry: undefined });
   });
 
   it("passes standalone and entry to the load count for every player", async () => {
     m.sessionPlayer.mockResolvedValue(freshRow);
     await call({ hint: { standalone: true, entry: "standalone" } });
     expect(m.createPlayer).not.toHaveBeenCalled();
-    expect(m.touchPlayer).toHaveBeenCalledWith("20", "2026-11-07", { standalone: true, entry: "standalone" });
+    expect(m.touchPlayer).toHaveBeenCalledWith("20", "2026-11-07", { net: NET, standalone: true, entry: "standalone" });
   });
 });
 
@@ -257,9 +269,9 @@ describe("resumed-tab refresh", () => {
     m.sessionPlayer.mockResolvedValue(freshRow);
     const res = await call({ pow: undefined, refresh: true });
     expect(res.status).toBe(200);
-    expect(m.touchPlayer).toHaveBeenCalledWith("20", "2026-11-07", { standalone: undefined, entry: undefined, refresh: true });
+    expect(m.touchPlayer).toHaveBeenCalledWith("20", "2026-11-07", { net: NET, standalone: undefined, entry: undefined, refresh: true });
     await call({ pow: undefined });
-    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { standalone: undefined, entry: undefined });
+    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { net: NET, standalone: undefined, entry: undefined });
   });
 
   it("never creates a player or issues a challenge without a session", async () => {
@@ -273,6 +285,72 @@ describe("resumed-tab refresh", () => {
     m.sessionPlayer.mockResolvedValue(freshRow);
     const res = await call({ refresh: "yes" });
     expect(res.status).toBe(200);
-    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { standalone: undefined, entry: undefined });
+    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { net: NET, standalone: undefined, entry: undefined });
+  });
+});
+
+describe("your school today", () => {
+  const schoolOf = async (res: Response) => ((await res.json()) as { school?: unknown }).school;
+  const stats = () => m.bumpStat.mock.calls.map((c) => c[0] as string);
+
+  beforeEach(() => m.sessionPlayer.mockResolvedValue(freshRow));
+
+  it("sends `school` only when the request's network is a school today", async () => {
+    let res = await call({});
+    expect(Object.keys((await res.json()) as object)).not.toContain("school");
+    m.schoolFor.mockResolvedValue({ players: 14 });
+    res = await call({});
+    expect(await schoolOf(res)).toEqual({ players: 14 });
+  });
+
+  it("asks for the request's network on the player's day, and keeps the same hash on the day's row", async () => {
+    await call({});
+    const hash = ipHash("203.0.113.7");
+    expect(m.schoolFor).toHaveBeenCalledWith("2026-11-07", hash);
+    expect(m.touchPlayer).toHaveBeenCalledWith("20", "2026-11-07", { standalone: undefined, entry: undefined, net: hash });
+  });
+
+  it("never sends the hash to the client", async () => {
+    m.schoolFor.mockResolvedValue({ players: 14 });
+    const res = await call({});
+    expect(await res.text()).not.toContain(ipHash("203.0.113.7"));
+  });
+
+  it("shows it to a brand-new player too (they have not combined yet)", async () => {
+    m.sessionPlayer.mockResolvedValue(null);
+    m.schoolFor.mockResolvedValue({ players: 6 });
+    const res = await call({});
+    expect(m.createPlayer).toHaveBeenCalled();
+    expect(await schoolOf(res)).toEqual({ players: 6 });
+  });
+
+  it("counts school:shown for a load that showed the chip, and for nothing else", async () => {
+    await call({});
+    expect(stats()).toEqual([]);
+    m.schoolFor.mockResolvedValue({ players: 14 });
+    await call({});
+    expect(stats()).toEqual(["school:shown"]);
+  });
+
+  it("a resumed-tab refresh carries it too, uncounted", async () => {
+    m.schoolFor.mockResolvedValue({ players: 14 });
+    const res = await call({ pow: undefined, refresh: true });
+    expect(await schoolOf(res)).toEqual({ players: 14 });
+    expect(stats()).toEqual([]);
+    expect(m.sweepOldNets).not.toHaveBeenCalled();
+  });
+
+  it("gives the lazy sweep of old networks a chance on every load, after the response", async () => {
+    const waitUntil = vi.fn();
+    m.sweepOldNets.mockReturnValue(new Promise(() => {})); // a sweep that never finishes
+    const req = new Request("https://alchemy.test/api/bootstrap", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ia-client": "1" },
+      body: JSON.stringify({ clientDate: "2026-11-07" }),
+    });
+    const res = await bootstrap(req, { ip: "203.0.113.7", waitUntil } as unknown as Context);
+    expect(res.status).toBe(200);
+    expect(m.sweepOldNets).toHaveBeenCalledTimes(1);
+    expect(waitUntil).toHaveBeenCalledWith(expect.any(Promise));
   });
 });

@@ -20,8 +20,11 @@ type EventName =
   | "onboarding"
   // First tile placed on the workbench this session: via = tap | drag.
   | "first_tile"
-  // A sheet opened: sheet = challenges | stats | settings | about | customSort.
-  | "sheet_open";
+  // A sheet opened: sheet = challenges | stats | settings | about | customSort | school.
+  | "sheet_open"
+  // "Your school today": action = open (the top-bar chip was tapped). The chip shows only on
+  // school networks, so this counts players who looked at their school's wall.
+  | "school";
 
 export type EventParams = Record<string, string | number | boolean>;
 

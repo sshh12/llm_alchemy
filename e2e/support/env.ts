@@ -19,6 +19,10 @@ export const E2E_ENV = {
   POW_BITS: String(E2E_POW_BITS),
   // A full run creates ~60 players from one IP; production keeps the default of 60/hour.
   CREATE_IP_HOURLY: "1000",
+  // "Your school today": every e2e player shares one address, with assorted device user agents,
+  // on any day of the week. This makes that address a school as soon as one player has combined
+  // today (production needs five Chromebooks or five Apple devices, Monday to Friday), uncached.
+  SCHOOL_MIN_FLEET: "1",
 } as const;
 
 /**

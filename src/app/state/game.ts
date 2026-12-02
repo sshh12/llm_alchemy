@@ -16,6 +16,7 @@ import {
   type DailyChallengeDTO,
   type ElementDTO,
   type ElementId,
+  type SchoolWall,
   type Stats,
   type Tier,
 } from "../../shared/api.ts";
@@ -50,6 +51,11 @@ export interface GameState {
    * `claimedElsewhere`: the legacy player is bound to another browser; this one got a copy of the elements.
    */
   legacyWelcome: { restored: number; claimedElsewhere?: boolean } | null;
+  /**
+   * "Your school today": set while this network counts as a school on the player's local day
+   * (from bootstrap, then from each wall the sheet loads). `players` = alchemists mixing there.
+   */
+  school: { players: number } | null;
 }
 
 const EMPTY_STATS: Stats = { known: 0, mine: 0, firsts: 0, challengesCompleted: 0, streak: { current: 0, best: 0 } };
@@ -67,6 +73,7 @@ export const useGame = create<GameState>(() => ({
   recent: [],
   day: localDay(),
   legacyWelcome: null,
+  school: null,
 }));
 
 const ART_RANK: Record<ElementDTO["art"], number> = { missing: 0, blocked: 1, ready: 2 };
@@ -286,6 +293,7 @@ function applyBootstrap(res: BootstrapResponse, legacy: LegacyState | null, day:
     recent: res.recent.map((e) => e.id),
     day,
     legacyWelcome,
+    school: res.school ?? null,
   });
   identify(res.player.id, { legacy: res.player.legacy });
   return legacyWelcome;
@@ -333,6 +341,7 @@ export async function refreshIfNewDay(): Promise<void> {
         history: res.history,
         recent: res.recent.map((e) => e.id),
         day,
+        school: res.school ?? null,
       };
     });
   } catch {
@@ -407,4 +416,15 @@ export function resetLibraryLocal(): void {
 /** Open (not yet completed) challenge targets by element id. */
 export function openTargetIds(s: GameState = useGame.getState()): Set<ElementId> {
   return new Set(s.challenge?.targets.filter((t) => !t.completed).map((t) => t.element.id) ?? []);
+}
+
+/**
+ * Fold a "Your school today" wall into state: its elements join the catalog (so their details
+ * can open) and the chip follows its count. `null`: this network is not a school right now, so
+ * the chip goes.
+ */
+export function applySchoolWall(wall: SchoolWall | null): void {
+  if (!wall) return useGame.setState({ school: null });
+  const list = wall.elements.map(({ owned: _owned, ...el }) => el); // the mark is not part of the catalog
+  useGame.setState((s) => ({ elements: withElements(s.elements, list), school: { players: wall.players } }));
 }

@@ -84,4 +84,16 @@ export const env = {
   get playerDailyCap() {
     return int("PLAYER_DAILY_CAP", 20_000);
   },
+  /**
+   * E2E only, ignored in production (SCHOOL_MIN_FLEET). The suite runs every player from one
+   * address with assorted device user agents, on any day of the week, so no network there could
+   * pass the real school rule. When set, a network counts as a school once this many players
+   * have combined on it today, whatever their devices and the weekday, and the school lookups
+   * are not cached (server/game/school.ts). Unset (null) = the real rule.
+   */
+  get schoolTestFleet(): number | null {
+    if (process.env.CONTEXT === "production") return null;
+    const n = int("SCHOOL_MIN_FLEET", 0);
+    return n > 0 ? n : null;
+  },
 };

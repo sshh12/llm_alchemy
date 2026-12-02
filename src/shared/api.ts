@@ -156,6 +156,11 @@ export interface BootstrapResponse {
    * bound to another browser, so this one got a new player with a copy of the elements only.
    */
   legacyImport?: { imported: number; skipped: number; adopted: boolean; claimed?: boolean };
+  /**
+   * "Your school today": present only when the request's network counts as a school on the
+   * player's local day (server/game/school.ts). `players`: alchemists who combined on it today.
+   */
+  school?: { players: number };
 }
 
 /**
@@ -254,12 +259,35 @@ export type ImageResponse =
 export type PlayerAction =
   | { action: "reset" } // reset library to the starters (keeps firsts & challenge history)
   | { action: "transfer-code" } // get a code to continue on another device
-  | { action: "redeem"; code: string }; // switch this browser to the player in `code`
+  | { action: "redeem"; code: string } // switch this browser to the player in `code`
+  | { action: "school"; clientDate: string }; // the "Your school today" wall for this network and local day
 
 export type PlayerResponse =
   | { ok: true; action: "reset" }
   | { ok: true; action: "transfer-code"; code: string }
-  | { ok: true; action: "redeem" };
+  | { ok: true; action: "redeem" }
+  | ({ ok: true; action: "school" } & SchoolWall);
+
+/** An element on the school wall, and whether the requesting player already has it. */
+export interface SchoolElement extends ElementDTO {
+  owned: boolean;
+}
+
+/**
+ * "Your school today" (action "school"). Answered only while the request's network counts as a
+ * school on the player's local day, else 404 not_found. Counts and elements cover every player
+ * who combined on that network today; no player is ever named.
+ */
+export interface SchoolWall {
+  /** Alchemists who combined on this network today. */
+  players: number;
+  /** Elements they added to their libraries by combining today (each player's count, summed). */
+  discoveries: number;
+  /** Of those, elements nobody in the world had made before. */
+  firsts: number;
+  /** Up to 36 distinct elements, newest first by when the school first found them today. */
+  elements: SchoolElement[];
+}
 
 // ---------------------------------------------------------------- POST /api/sort
 

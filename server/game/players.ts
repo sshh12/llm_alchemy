@@ -6,6 +6,7 @@ import { q, q1, t, withTx } from "../db.ts";
 import { bumpStat } from "../ratelimit.ts";
 import { PLAYER_COLS, type PlayerRow } from "../session.ts";
 import { ELEMENT_COLS, isElementId, type ElementRow, type LibraryRow } from "./dto.ts";
+import { netForDay } from "./school.ts";
 
 /** Imports allowed per player (the client imports once; this tolerates a couple of retries). */
 export const MAX_LEGACY_IMPORTS = 3;
@@ -132,13 +133,15 @@ export interface LoadSignals {
    * would count as a return day). The day is counted by the next combine or real load.
    */
   refresh?: boolean;
+  /** The request's network (server/http.ts ipHash): player_days.net, for "Your school today". */
+  net?: string;
 }
 
 /** `day`: the player's local calendar day (resolveDay of the client date), for player_days. */
 export async function touchPlayer(playerId: string, day: string, signals: LoadSignals = {}): Promise<void> {
   await Promise.all([
     markSeen(playerId, signals.standalone === true),
-    ...(signals.refresh ? [] : [countActivity(playerId, "loads", day, signals.entry)]),
+    ...(signals.refresh ? [] : [countActivity(playerId, "loads", day, signals.entry, signals.net)]),
   ]);
 }
 
@@ -171,15 +174,17 @@ export const ACTIVE_GAP = "5 minutes";
  * the gap to active_secs when it is at most ACTIVE_GAP, and keeps the first entry it was given
  * (only bootstraps know one). A row begun before 0009 has no first_at or last_at: it gets a
  * last_at but no sessions or active time, and analyses skip rows without first_at.
+ * `withNet` (migration 0012, timed only) also sets net to the network this event came from
+ * ($4), so the row always names the player's latest network of the day.
  * Exported for tests.
  */
-export function activitySql(what: "loads" | "combines", timed: boolean): string {
+export function activitySql(what: "loads" | "combines", timed: boolean, withNet = false): string {
   if (!timed) {
     return `INSERT INTO ${t("player_days")} AS pd (player_id, day, ${what}) VALUES ($1, $2::DATE, 1)
        ON CONFLICT (player_id, day) DO UPDATE SET ${what} = pd.${what} + 1`;
   }
-  return `INSERT INTO ${t("player_days")} AS pd (player_id, day, ${what}, first_at, last_at, sessions, entry)
-       VALUES ($1, $2::DATE, 1, now(), now(), 1, $3::STRING)
+  return `INSERT INTO ${t("player_days")} AS pd (player_id, day, ${what}, first_at, last_at, sessions, entry${withNet ? ", net" : ""})
+       VALUES ($1, $2::DATE, 1, now(), now(), 1, $3::STRING${withNet ? ", $4::STRING" : ""})
        ON CONFLICT (player_id, day) DO UPDATE SET
          ${what} = pd.${what} + 1,
          sessions = pd.sessions + CASE WHEN now() - pd.last_at > INTERVAL '${SESSION_GAP}' THEN 1 ELSE 0 END,
@@ -187,23 +192,47 @@ export function activitySql(what: "loads" | "combines", timed: boolean): string 
            WHEN now() - pd.last_at BETWEEN INTERVAL '0 seconds' AND INTERVAL '${ACTIVE_GAP}'
            THEN extract(epoch FROM now() - pd.last_at)::INT4 ELSE 0 END,
          last_at = greatest(pd.last_at, now()),
-         entry = COALESCE(pd.entry, excluded.entry)`;
+         entry = COALESCE(pd.entry, excluded.entry)${withNet ? ",\n         net = excluded.net" : ""}`;
 }
+
+/** While the statement with player_days.net last hit undefined_column: leave net out until then. */
+let netColumnMissingUntil = 0;
 
 /**
  * Count one load or combine in the player's player_days row for `day`, their LOCAL calendar day
  * (the validated client date, as daily challenges use): a US evening session is one day, not
  * split at UTC midnight, with the day's timing (activitySql). Cohort day = a player's first
  * player_days.day; D1/D7 = activity on that day + 1 / + 7. One statement, no extra round trip.
+ * `net` (the request's network hash) is kept on the row only on days it can be used
+ * (server/game/school.ts netForDay). Each migration the statement needs (0012, then 0009) is
+ * dropped in turn on undefined_column, so a late migration never loses the count; after such a
+ * miss this instance leaves net out for a minute, so combines do not pay for a failed statement
+ * each.
  * Analytics must never affect gameplay: a failure is logged, not thrown.
  */
-export async function countActivity(playerId: string, what: "loads" | "combines", day: string, entry?: BootEntry): Promise<void> {
+export async function countActivity(
+  playerId: string,
+  what: "loads" | "combines",
+  day: string,
+  entry?: BootEntry,
+  net?: string,
+): Promise<void> {
+  const timed = [playerId, day, entry ?? null];
+  const attempts: [sql: string, params: unknown[]][] = [
+    [activitySql(what, true), timed],
+    [activitySql(what, false), [playerId, day]], // 0009 not applied yet: count, untimed
+  ];
+  const stored = Date.now() >= netColumnMissingUntil ? netForDay(day, net) : null;
+  if (stored) attempts.unshift([activitySql(what, true, true), [...timed, stored]]);
   try {
-    try {
-      await q(activitySql(what, true), [playerId, day, entry ?? null]);
-    } catch (e) {
-      if (!isUndefinedColumn(e)) throw e;
-      await q(activitySql(what, false), [playerId, day]); // 0009 not applied yet: count, untimed
+    for (const [i, [sql, params]] of attempts.entries()) {
+      try {
+        await q(sql, params);
+        return;
+      } catch (e) {
+        if (!isUndefinedColumn(e) || i === attempts.length - 1) throw e;
+        if (stored && i === 0) netColumnMissingUntil = Date.now() + 60_000; // 0012 not applied yet
+      }
     }
   } catch (e) {
     console.error(`[activity] ${what} not counted`, e instanceof Error ? e.message : e);

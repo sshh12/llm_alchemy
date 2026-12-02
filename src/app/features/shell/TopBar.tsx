@@ -1,11 +1,14 @@
-// Top bar: wordmark (→ About), daily-challenge chip, stats chip, settings.
+// Top bar: wordmark (→ About), the school chip (school networks only), daily-challenge chip,
+// stats chip, settings.
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import type { Tier } from "../../../shared/api.ts";
+import { track } from "../../lib/analytics.ts";
 import { formatCount, goalProgress, nextMilestone } from "../../lib/format.ts";
 import { useGame } from "../../state/game.ts";
 import { openSheet } from "../../state/ui.ts";
-import { FlameIcon, LogoMark, SettingsIcon, SparkleIcon } from "../../components/Icons.tsx";
+import { FlameIcon, LogoMark, SchoolIcon, SettingsIcon, SparkleIcon } from "../../components/Icons.tsx";
+import { schoolChipLabel } from "../sheets/schoolCopy.ts";
 
 const TIERS: Tier[] = ["easy", "hard", "expert"];
 export const TIER_COLOR: Record<Tier, string> = { easy: "var(--easy)", hard: "var(--hard)", expert: "var(--expert)" };
@@ -141,19 +144,47 @@ function StatsChip() {
   );
 }
 
-export function TopBar() {
+/**
+ * "Your school today": shown only while the server says this network is a school today
+ * (game.school). A school icon and the number of alchemists; opens the school sheet.
+ */
+function SchoolChip() {
+  const players = useGame((s) => s.school?.players);
+  if (players == null) return null;
   return (
-    <header className="topbar">
+    <button
+      type="button"
+      className="pill-hit school-chip"
+      aria-label={schoolChipLabel(players)}
+      data-testid="school-chip"
+      onClick={() => {
+        track("school", { action: "open" });
+        openSheet("school");
+      }}
+    >
+      <span className="pill">
+        <SchoolIcon size={16} />
+        <Rolling value={formatCount(players)} />
+      </span>
+    </button>
+  );
+}
+
+export function TopBar() {
+  const school = useGame((s) => s.school !== null);
+  return (
+    // data-school: on phones the wordmark gives way to the logo mark while the school chip shows (styles/school.css).
+    <header className="topbar" data-school={school ? "" : undefined}>
       {/* The wordmark is the page's main heading (search engines and screen readers). */}
       <h1 className="m-0 flex min-w-0">
         <button
           type="button"
-          className="-ml-1 flex min-h-11 min-w-0 items-center gap-1.5 rounded-xl px-1"
+          className="topbar-brand -ml-1 flex min-h-11 min-w-0 items-center gap-1.5 rounded-xl px-1"
           aria-label="Infinite Alchemy: about and how to play"
           onClick={() => openSheet("about")}
         >
           <LogoMark size={28} />
-          <span className="flex min-w-0 flex-col items-start leading-none">
+          <span className="topbar-wordmark flex min-w-0 flex-col items-start leading-none">
             {/* Below 380px there is only room for "Alchemy" next to the chips. */}
             <span className="whitespace-nowrap text-[10px] font-semibold uppercase tracking-[0.16em] text-accent max-[339px]:hidden">The original</span>
             <span
@@ -166,6 +197,7 @@ export function TopBar() {
         </button>
       </h1>
       <span className="flex-1" />
+      <SchoolChip />
       <ChallengeChip />
       <StatsChip />
       <button type="button" className="icon-btn" aria-label="Settings" data-testid="menu-button" onClick={() => openSheet("settings")}>

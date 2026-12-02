@@ -6,7 +6,7 @@ import { z } from "zod";
 import { ACQ_MAX, BOOT_ENTRIES, type BootstrapResponse, type PowSolution } from "../../src/shared/api.ts";
 import { BODY_LIMIT_BOOTSTRAP, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
 import { checkPowSolution, issuePow, recordPowIssued, recordPowRedeemed, verifyPow, type PowCheck } from "../pow.ts";
-import { BUDGETS, LIMITS, enforce } from "../ratelimit.ts";
+import { BUDGETS, LIMITS, bumpStat, enforce } from "../ratelimit.ts";
 import { encodeSession, sessionCookie, sessionPlayer, type PlayerRow } from "../session.ts";
 import { classifyUserAgent } from "../ua.ts";
 import { challengeStats, dailyChallenge, resolveDay } from "./challenges.ts";
@@ -26,6 +26,7 @@ import {
   touchPlayer,
   type PlayerOrigin,
 } from "./players.ts";
+import { schoolFor, sweepOldNets } from "./school.ts";
 
 export const BootstrapSchema = z.object({
   clientDate: z.string().max(32),
@@ -168,14 +169,17 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     await ensureStarters(playerId);
     return library(playerId);
   };
-  const [lib, firsts, known, challenge, chStats, recent] = await Promise.all([
+  // "Your school today" (server/game/school.ts): the day's row keeps the request's network, and
+  // `school` is set when that network counts as a school today (cached a minute; never throws).
+  const [lib, firsts, known, challenge, chStats, recent, school] = await Promise.all([
     libraryWithStarters(),
     countFirsts(playerId),
     knownCount(),
     dailyChallenge(playerId, today),
     challengeStats(playerId, today),
     recentElements(),
-    touchPlayer(playerId, today, { standalone: body.hint?.standalone, entry: body.hint?.entry, ...(body.refresh ? { refresh: true } : {}) }),
+    schoolFor(today, ip),
+    touchPlayer(playerId, today, { standalone: body.hint?.standalone, entry: body.hint?.entry, net: ip, ...(body.refresh ? { refresh: true } : {}) }),
   ]);
 
   const response: BootstrapResponse = {
@@ -192,6 +196,13 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     history: chStats.history,
     recent: recent.map(toElementDTO),
     ...(legacyImport ? { legacyImport } : {}),
+    ...(school ? { school } : {}),
   };
+  if (!body.refresh) {
+    // After the response: the daily stat for a load that showed the chip, and the lazy sweep of
+    // old networks (about 1 load in 50 runs it). Neither ever throws.
+    if (school) afterResponse(context, bumpStat("school:shown"));
+    afterResponse(context, sweepOldNets());
+  }
   return json(response, { headers: { "set-cookie": sessionCookie(req, encodeSession(playerId, player.session_version)) } });
 }

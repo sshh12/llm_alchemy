@@ -60,6 +60,15 @@ test("layout: no horizontal scroll, finger-sized targets, tiles stay in bounds o
     expect(box, `${id} is rendered`).not.toBeNull();
     expect.soft(Math.min(box!.width, box!.height), `${id} is at least ${MIN_TARGET}px`).toBeGreaterThanOrEqual(MIN_TARGET);
   }
+  // "Your school today" shows once any e2e player has combined today (SCHOOL_MIN_FLEET=1; see
+  // school-today.spec.ts): the same size rule, and it must push nothing off the bar.
+  const schoolChip = page.getByTestId("school-chip");
+  if (await schoolChip.isVisible()) {
+    const box = (await schoolChip.boundingBox())!;
+    expect.soft(Math.min(box.width, box.height), `school-chip is at least ${MIN_TARGET}px`).toBeGreaterThanOrEqual(MIN_TARGET);
+    const menu = (await page.getByTestId("menu-button").boundingBox())!;
+    expect.soft(menu.x + menu.width, "settings stays on screen beside the school chip").toBeLessThanOrEqual(page.viewportSize()!.width);
+  }
   for (const tile of await game.libraryTiles().all()) {
     const box = await tile.boundingBox();
     if (box) expect.soft(Math.min(box.width, box.height), "library tile size").toBeGreaterThanOrEqual(MIN_TARGET);

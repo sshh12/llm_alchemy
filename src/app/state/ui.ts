@@ -6,7 +6,7 @@ import { track } from "../lib/analytics.ts";
 import { readStoredSort, type BuiltInSort } from "../lib/customSort.ts";
 import { KEYS, readJSON, writeJSON } from "../lib/storage.ts";
 
-export type SheetName = "challenges" | "stats" | "settings" | "about" | "customSort";
+export type SheetName = "challenges" | "stats" | "settings" | "about" | "customSort" | "school";
 export type ShelfSnap = "peek" | "half" | "full";
 export type LibraryFilter = "all" | "pinned" | "new" | "firsts";
 /** "custom" = the player's own AI-weighed order (state/customSort.ts). */

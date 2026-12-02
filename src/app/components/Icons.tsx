@@ -170,3 +170,14 @@ export function LogoMark({ size = 26 }: { size?: number }) {
     </svg>
   );
 }
+
+/** A schoolhouse with a flag ("Your school today"). */
+export const SchoolIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M3 20.5h18" />
+    <path d="M5 20.5V11l7-4.5 7 4.5v9.5" />
+    <path d="M12 6.5V3h3.5v2H12" />
+    <path d="M10 20.5V16h4v4.5" />
+    <circle cx="12" cy="11.8" r="1.2" />
+  </Svg>
+);

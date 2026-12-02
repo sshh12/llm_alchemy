@@ -1,0 +1,80 @@
+/* ==========================================================================
+   "Your school today": the top-bar chip and the sheet's wall.
+   Plain rules outside the cascade layers of app.css, so they also win over the utility classes
+   on the same elements. Colours come from the tokens in app.css (light and dark). Nothing here
+   animates on its own; the global reduced-motion rules in app.css cover the shared pieces
+   (the rolling count, the skeleton shimmer, the sheet).
+   ========================================================================== */
+
+/* The chip: a school icon and the number of alchemists, in the same pill as its neighbours.
+   .pill-hit gives the 44px-tall touch box; min-width keeps it 44px wide at any count. */
+.school-chip {
+  min-width: 44px;
+  justify-content: center;
+}
+.school-chip .pill {
+  gap: 5px;
+}
+.school-chip svg {
+  flex: none;
+  color: var(--accent);
+}
+
+/* Phones. The wordmark, two chips and settings already fill the bar at 360px, so while the
+   school chip shows, the wordmark gives way to the logo mark (still the About button, 44px). */
+@media (max-width: 599px) {
+  .topbar[data-school] .topbar-wordmark {
+    display: none;
+  }
+  .topbar[data-school] .topbar-brand {
+    min-width: 44px;
+    justify-content: center;
+  }
+}
+/* Narrow phones: a little tighter, so a streak and a four-figure library still fit beside it. */
+@media (max-width: 399px) {
+  .topbar[data-school] {
+    gap: 4px;
+  }
+  .school-chip .pill {
+    padding: 0 9px;
+  }
+}
+
+/* The wall: tiles in even columns, centred in their cells. */
+.school-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: 10px 8px;
+  justify-items: center;
+}
+.school-tile {
+  display: block;
+  border-radius: 22px;
+}
+
+/* "You already have this": a small check in the tile's top right corner (where a seal would sit;
+   wall tiles never show one). */
+.school-have {
+  position: absolute;
+  top: calc(var(--t) * 0.05);
+  right: calc(var(--t) * 0.05);
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--success);
+  color: var(--surface);
+  box-shadow: 0 0 0 1.5px var(--surface);
+}
+
+/* Empty, quiet and error states. */
+.school-note {
+  border: 1px dashed var(--border-strong);
+  border-radius: 18px;
+  padding: 20px 16px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--ink-muted);
+}

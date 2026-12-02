@@ -52,6 +52,8 @@
 // | sort.items.ip.hour      | ip      | 400,000   | 1 h    |                                                            |
 // | sort.items.ip.day       | ip      | 1,000,000 | 1 d    |                                                            |
 // | report.player           | player  | 20        | 1 d    | "Report this element"; duplicates are already ignored      |
+// | school.player           | player  | 60        | 1 h    | "Your school today" wall opens (POST /api/player action    |
+// |                         |         |           |        | "school"); the answer is cached a minute per network       |
 //
 // Global budgets (all players): new recipes LLM_DAILY_CAP (200,000/UTC day ≈ $20 at one model
 // call each, more when calls are hedged, in theory four times that; see server/env.ts), images
@@ -123,6 +125,7 @@ export const LIMITS = {
   sortItemsIpHour: rule("sort.items.ip.hour", 400_000, HOUR),
   sortItemsIpDay: rule("sort.items.ip.day", 1_000_000, DAY),
   reportPlayer: rule("report.player", 20, DAY),
+  schoolPlayer: rule("school.player", 60, HOUR),
 } satisfies Record<string, Limit>;
 
 /** Global budgets, read lazily so env overrides apply. Subject is always "all". */
@@ -363,8 +366,10 @@ export async function enforce(hits: Hit[], nowMs = Date.now()): Promise<void> {
  * Add `n` to the daily stat `name`: counters key `stat:<name>:<UTC day index>` (days since the
  * epoch), kept until 90 days after that day. Names: "denied:<rule>" (every limit/budget
  * denial), "fizzle:<reason>", "llm:<event>" and "llm:fail:<kind>" (server/game/combine.ts),
- * "art:<lane>:<outcome>", "pow:issued|redeemed:<audience>". Best-effort and never throws, so
- * callers can await it on any path without risking the request.
+ * "art:<lane>:<outcome>", "pow:issued|redeemed:<audience>", "school:shown" (a page load that
+ * showed the "Your school today" chip) and "school:opened" (a wall request that passed the
+ * rule). Best-effort and never throws, so callers can await it on any path without risking the
+ * request.
  */
 export async function bumpStat(name: string, n = 1, nowMs = Date.now()): Promise<void> {
   const day = windowOf(nowMs, DAY);

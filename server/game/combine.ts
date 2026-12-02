@@ -531,7 +531,7 @@ export async function combineElements(req: Request, context: Context): Promise<R
   const [completed, sortScore] = await Promise.all([
     completeTiers(player.id, day, outcome.result.id),
     scoring,
-    countActivity(player.id, "combines", day),
+    countActivity(player.id, "combines", day, undefined, ip),
   ]);
   const result = toElementDTO(outcome.result);
   const response: CombineResponse = {

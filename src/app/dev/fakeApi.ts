@@ -3,7 +3,8 @@
 // (main.tsx guards the import with import.meta.env.DEV, so it is stripped from production).
 //
 //   ?fake          brand-new player (onboarding, starters only)
-//   ?fake=rich     seeded mid-game player (library, firsts, pins, history, streak)
+//   ?fake=rich     seeded mid-game player (library, firsts, pins, history, streak) on a school
+//                  network ("Your school today" chip and sheet)
 //   ?fake=huge     ~4,000 elements (virtualization / perf)
 //   ?fake=pow      bootstrap demands proof-of-work first (exercises the worker)
 //   ?fake=slow     combines and custom sorts take ~2.5 s (pending crucible, "Weighing…")
@@ -272,6 +273,7 @@ function bootstrap(_req: BootstrapRequest): Response {
     },
     history: history(),
     recent,
+    ...(SCHOOL ? { school: SCHOOL } : {}),
   };
   return json(res);
 }
@@ -385,8 +387,21 @@ function player(action: PlayerAction): Response {
   }
   // Same shape as real codes (server/session.ts): <playerId>.<version>.<22-char signature>.
   if (action.action === "transfer-code") return json({ ok: true, action: "transfer-code", code: FAKE_CODE } satisfies PlayerResponse);
+  if (action.action === "school") {
+    // "Your school today" (?fake=rich shows the chip): a wall of every non-starter element, newest ids first.
+    if (!SCHOOL) return fail("not_found", 404);
+    const elements = [...els.values()]
+      .filter((e) => !e.starter)
+      .reverse()
+      .slice(0, 36)
+      .map((e) => ({ ...dto(e), owned: owned.has(e.id) }));
+    return json({ ok: true, action: "school", players: SCHOOL.players, discoveries: 212, firsts: 9, elements } satisfies PlayerResponse);
+  }
   return /^\d+\.\d+\.[A-Za-z0-9_-]{22}$/.test(action.code) ? json({ ok: true, action: "redeem" } satisfies PlayerResponse) : fail("bad_request", 400);
 }
+
+/** ?fake=rich plays on a "school network": bootstrap carries `school`, so the chip and its sheet show. */
+const SCHOOL = mode === "rich" ? { players: 14 } : null;
 
 export function installFakeApi(): void {
   console.info(`[fake api] enabled (mode: ${mode || "new player"})`);

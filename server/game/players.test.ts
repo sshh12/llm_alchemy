@@ -189,3 +189,72 @@ describe("fresh feed", () => {
     expect(await names()).toEqual(["Geyser"]);
   });
 });
+
+describe("player_days.net (the day's network, for \"Your school today\")", () => {
+  const NET = "net-hash-A";
+  // 2026-11-30 is a Monday; 2026-11-29 a Sunday.
+
+  it("is set to the request's network in the same upsert, on every load and combine", async () => {
+    await countActivity("7", "combines", "2026-11-30", undefined, NET);
+    await touchPlayer("7", "2026-11-30", { entry: "direct", net: NET });
+    const days = m.db.mock.calls.filter((c) => String(c[0]).includes("player_days"));
+    expect(days).toHaveLength(2); // one statement each: no extra round trip
+    for (const [sql] of days) {
+      expect(String(sql)).toContain("sessions, entry, net)");
+      expect(String(sql)).toContain("$3::STRING, $4::STRING)");
+      expect(String(sql)).toContain("net = excluded.net");
+    }
+    expect(days.map((c) => c[1])).toEqual([
+      ["7", "2026-11-30", null, NET],
+      ["7", "2026-11-30", "direct", NET],
+    ]);
+  });
+
+  it("is not written on a weekend, or without a network", async () => {
+    await countActivity("7", "combines", "2026-11-29", undefined, NET);
+    await countActivity("7", "loads", "2026-11-30", "search");
+    expect(sqls().some((s) => /\bnet\b/.test(s))).toBe(false);
+    expect(m.db.mock.calls.map((c) => c[1])).toEqual([
+      ["7", "2026-11-29", null],
+      ["7", "2026-11-30", "search"],
+    ]);
+  });
+
+  it("still counts the event before migration 0012 (and before 0009 too), then leaves the column out for a minute", async () => {
+    // A clock in the past, so the minute this test starts never reaches the other tests.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2020-01-01T00:00:00Z"));
+    try {
+      m.db.mockRejectedValueOnce(undefinedColumn());
+      await countActivity("7", "combines", "2026-11-30", undefined, NET);
+      expect(sqls()).toHaveLength(2);
+      expect(sqls()[1]).toContain("first_at");
+      expect(sqls()[1]).not.toMatch(/\bnet\b/);
+      expect(m.db.mock.calls[1]![1]).toEqual(["7", "2026-11-30", null]);
+
+      // The next events on this instance do not pay for the failing statement again...
+      m.db.mockClear();
+      vi.setSystemTime(new Date("2020-01-01T00:00:59Z"));
+      await countActivity("7", "combines", "2026-11-30", undefined, NET);
+      expect(sqls()).toHaveLength(1);
+      expect(sqls()[0]).not.toMatch(/\bnet\b/);
+
+      // ...until a minute later, when it is tried again (here with 0009 missing as well).
+      m.db.mockClear();
+      vi.setSystemTime(new Date("2020-01-01T00:01:01Z"));
+      m.db.mockRejectedValueOnce(undefinedColumn()).mockRejectedValueOnce(undefinedColumn());
+      await countActivity("7", "combines", "2026-11-30", undefined, NET);
+      expect(sqls()).toHaveLength(3);
+      expect(sqls()[0]).toContain("net = excluded.net");
+      expect(sqls()[2]).not.toContain("first_at");
+      expect(m.db.mock.calls[2]![1]).toEqual(["7", "2026-11-30"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a resumed-tab refresh writes no network (it writes no row)", async () => {
+    await touchPlayer("7", "2026-11-30", { refresh: true, net: NET });
+    expect(sqls().some((s) => s.includes("player_days"))).toBe(false);
+  });
+});
