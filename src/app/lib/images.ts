@@ -18,6 +18,8 @@ import { ApiFailure, requestImage } from "./api.ts";
 const MAX_IN_FLIGHT = 2;
 /** Safety net: after this many deferred replies in a session, stop asking for art. */
 const MAX_DEFERRED = 300;
+/** Safety net: after this many failed replies (network, timeout, 5xx) in a session, stop asking for backlog art. */
+const MAX_FAILED = 150;
 /** Polls and transient-error retries per element per session. */
 const MAX_ATTEMPTS = 8;
 const BACKOFF_MS = [1_500, 3_000, 5_000, 8_000, 13_000];
@@ -61,6 +63,7 @@ const refusedUntil = new Map<ElementId, number>();
 const waiters = new Map<ElementId, Set<() => void>>();
 const settled = new Set<ElementId>();
 let deferredReplies = 0;
+let failedReplies = 0;
 let pausedUntil = 0;
 let backlogHeldUntil = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -114,10 +117,11 @@ function pump(): void {
     timer = setTimeout(pump, pausedUntil - now);
     return;
   }
+  const freshOnly = failedReplies >= MAX_FAILED;
   let nextWake = Infinity;
   for (let i = 0; i < queue.length && inFlight.size < MAX_IN_FLIGHT; ) {
     const id = queue[i]!;
-    if (!wanted(id) || inFlight.has(id)) {
+    if (!wanted(id) || inFlight.has(id) || (freshOnly && !isFresh(id, now))) {
       queue.splice(i, 1);
       continue;
     }
@@ -205,7 +209,8 @@ async function fetchArt(id: ElementId): Promise<void> {
       settled.add(id);
       stopWaiting(id);
     } else {
-      scheduleRetry(id, undefined); // network, timeout, 5xx
+      failedReplies++; // network, timeout, 5xx
+      scheduleRetry(id, undefined);
     }
   } finally {
     inFlight.delete(id);

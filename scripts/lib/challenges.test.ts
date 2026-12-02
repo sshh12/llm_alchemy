@@ -308,10 +308,24 @@ describe("planDays", () => {
   });
 
   it("stored days outside the plan are fixed neighbours (repeats both ways)", () => {
-    const later = plan.rows[30]!; // stored 30 days after the re-picked day
-    const stored = asStored(plan.rows.filter((r) => r.day !== plan.rows[0]!.day));
-    const again = planDays(P.ctx, P.cands, P.pools, { days: [plan.rows[0]!.day], stored, ...PROV });
-    for (const t of ["hard", "expert"] as const) expect(Object.values(later.targets)).not.toContain(again.rows[0]!.targets[t]);
+    const day = plan.rows[30]!.day;
+    const pick = (stored: StoredRow[]) => planDays(P.ctx, P.cands, P.pools, { days: [day], stored, ...PROV }).rows[0]!.targets;
+    const alone = pick([]);
+    // A stored row that holds the day's own hard pick; its easy and expert targets are not the day's picks.
+    const other = (tier: "easy" | "expert") => P.pools[dayType(day)][tier].ids.find((id) => id !== alone[tier])!;
+    const neighbour = (offset: number): StoredRow => ({
+      day: addDays(day, offset),
+      source: "generated",
+      generator: GENERATOR,
+      targets: { easy: other("easy"), hard: alone.hard, expert: other("expert") },
+    });
+    for (const offset of [-30, 30]) {
+      const again = pick([neighbour(offset)]);
+      expect(again.easy, `${offset} days`).toBe(alone.easy);
+      expect(again.hard, `${offset} days`).not.toBe(alone.hard);
+    }
+    // At the 120-day horizon the same row changes nothing.
+    for (const offset of [-NO_REPEAT_DAYS, NO_REPEAT_DAYS]) expect(pick([neighbour(offset)]), `${offset} days`).toEqual(alone);
   });
 
   it("is stable when an unrelated candidate leaves the pool", () => {
@@ -380,6 +394,7 @@ describe("checkDays", () => {
     { id: "7003", name: "Midhard", steps: 3, reach: 0.05 },
     { id: "7004", name: "Lowexpert", steps: 9, reach: 0.002 },
     { id: "7005", name: "Notknown", steps: 2, reach: 0.4, recognizable: false },
+    { id: "7006", name: "Genesis", steps: 9, reach: 0.002 },
   ]);
   const row = (day: string, targets: DayTargets, steps?: StoredRow["steps"]): StoredRow => ({ day, source: "generated", generator: GENERATOR, targets, steps });
   const check = (rows: StoredRow[]) => checkDays(rows, P.ctx, { today: "2027-01-01" });
@@ -391,6 +406,12 @@ describe("checkDays", () => {
     expect(problems([row("2027-07-13", { easy: "7005", hard: "7003", expert: "7004" })])).toContain("easy:not-recognizable:broken");
     expect(problems([row("2027-07-13", { easy: "7002", hard: "7003", expert: "7004" })])).toContain("easy:out-of-season:broken");
     expect(problems([row("2027-01-13", { easy: "7002", hard: "7003", expert: "7004" })])).not.toContain("easy:out-of-season:broken");
+  });
+
+  it("a CHALLENGE_DENY name breaks a day however far out it is stored", () => {
+    const issues = check([row("2031-02-19", { easy: "7002", hard: "7003", expert: "7006" })]);
+    expect(issues.map((i) => `${i.tier}:${i.problem}:${i.severity}`)).toContain("expert:challenge-deny:broken");
+    expect(brokenDays(issues)).toEqual(["2031-02-19"]);
   });
 
   it("tier-order and score-order are warnings: a day that only drifted is never re-picked", () => {

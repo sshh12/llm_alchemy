@@ -1,7 +1,7 @@
 // Wide screens (≥1280 px): today's challenge, stats, and "fresh from the lab": elements
 // other alchemists discovered recently.
 import type { Tier } from "../../../shared/api.ts";
-import { formatCount, formatCountdown, formatGoal, msUntilLocalMidnight } from "../../lib/format.ts";
+import { formatCount, formatCountdown, msUntilLocalMidnight, nextMilestone } from "../../lib/format.ts";
 import { useNow } from "../../lib/hooks.ts";
 import { useGame } from "../../state/game.ts";
 import { openDetails, openSheet } from "../../state/ui.ts";
@@ -77,13 +77,13 @@ function StatsCard() {
       <dl className="grid grid-cols-3 gap-2 text-center">
         {[
           [formatCount(stats.mine), "elements"],
-          [formatGoal(stats.mine), "next goal"],
+          [formatCount(nextMilestone(stats.mine)), "next goal"],
           [formatCount(stats.firsts), "firsts"],
         ].map(([v, l]) => (
           <div key={l} className="rounded-2xl bg-surface-2 px-1 py-2.5">
             <dt className="sr-only">{l}</dt>
-            {/* "1,247/1,250" needs a smaller size to fit a third of the panel. */}
-            <dd className={`font-display tabular font-semibold leading-none ${v!.length > 7 ? "text-[15px]" : "text-[20px]"}`}>{v}</dd>
+            {/* Six figures need a smaller size to fit a third of the panel. */}
+            <dd className={`font-display tabular font-semibold leading-none ${v!.length > 6 ? "text-[15px]" : "text-[20px]"}`}>{v}</dd>
             <dd className="mt-1 text-[11.5px] font-medium text-ink-muted">{l}</dd>
           </div>
         ))}

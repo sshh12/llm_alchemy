@@ -144,6 +144,10 @@ describe("prepare + makePlan", () => {
     expect(revalidate(plan, prep.ctx)).toEqual([]);
     const bad = { ...plan, rows: [{ ...plan.rows[0]!, targets: { ...plan.rows[0]!.targets, hard: "999999" } }] };
     expect(revalidate(bad, prep.ctx)[0]).toMatch(/inactive/);
+    // A ladder rung: not classified and no emoji, which the checker would call broken.
+    const rung = { ...plan, rows: [{ ...plan.rows[0]!, targets: { ...plan.rows[0]!.targets, hard: "50" } }] };
+    expect(revalidate(rung, prep.ctx)).toHaveLength(1);
+    expect(revalidate(rung, prep.ctx)[0]).toMatch(/hard .*not-recognizable.*no-emoji/);
   });
 
   describe("applyPlan (against a fake client)", () => {

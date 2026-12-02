@@ -26,8 +26,8 @@
 // made. --allow-frozen overrides only the frozen check, and only for a safety failure (an unsafe
 // target players would otherwise see; never because a pick is merely dull): it re-picks the WHOLE
 // row. Nothing overrides completions.
-// --apply-plan re-validates C1, C2, C4, C5, C5b and C8 for every planned target against the
-// current world and refuses (it never re-picks): re-run the dry run.
+// --apply-plan re-validates C1-C5, C5b and C8 for every planned target against the current
+// world and refuses (it never re-picks): re-run the dry run.
 //
 // Inputs are read in ONE read-only transaction: active elements, every active recipe (steps are
 // recomputed: min(stored, live graph), as `npm run db:depth -- --run` would leave them), the stored
@@ -372,7 +372,7 @@ export async function insertRows(db: pg.Pool | pg.PoolClient, schema: string, ro
   return inserted;
 }
 
-/** The plan's targets that fail C1, C2, C4, C5, C5b or C8 in `ctx` (apply re-validation). */
+/** The plan's targets that fail C1-C5, C5b or C8 in `ctx` (apply re-validation). */
 export function revalidate(plan: PlanFile, ctx: Ctx): string[] {
   const out: string[] = [];
   for (const r of plan.rows) {
@@ -523,7 +523,7 @@ if (isMain(import.meta.url)) {
       const pool = createPool(2);
       try {
         const failures = revalidate(plan, prepareContext(await readSnapshot(pool, schema, now)).ctx);
-        if (failures.length) throw new Error(`refused: ${failures.length} planned target(s) fail C1/C2/C4/C5/C5b/C8 now; nothing written. Re-run the dry run.\n  ${failures.join("\n  ")}`);
+        if (failures.length) throw new Error(`refused: ${failures.length} planned target(s) fail C1-C5, C5b or C8 now; nothing written. Re-run the dry run.\n  ${failures.join("\n  ")}`);
         const { deleted, inserted } = await applyPlan(pool, schema, plan, { reason, allowFrozen });
         console.log(`Applied: deleted ${fmt(deleted)} generated day(s), inserted ${fmt(inserted)} (one transaction; reason ${reason}).`);
         console.log(`Next: npm run db:check-challenges -- --days=${Math.max(9, daysBetween(utcDay(now), days.at(-1)!) + 1)}`);

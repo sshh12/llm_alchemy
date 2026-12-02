@@ -10,9 +10,9 @@ import { Sheet } from "./Sheet.tsx";
 function Stat({ value, label, accent, testId }: { value: string; label: string; accent?: string; testId?: string }) {
   return (
     <div className="rounded-[18px] bg-surface-2 px-4 py-3" data-testid={testId}>
-      {/* Long goal values ("1,247/1,250") step down a size to fit half a phone sheet. */}
+      {/* Long goal values ("1,247/1,250") step down a size, five-figure goals ("12,000/12,250") another, to fit half a phone sheet. */}
       <p
-        className={`font-display tabular font-semibold leading-none tracking-[-0.02em] ${value.length > 8 ? "text-[21px]" : "text-[28px]"}`}
+        className={`font-display tabular font-semibold leading-none tracking-[-0.02em] ${value.length > 11 ? "text-[17px]" : value.length > 8 ? "text-[21px]" : "text-[28px]"}`}
         style={{ color: accent }}
       >
         {value}

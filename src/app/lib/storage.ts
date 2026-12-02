@@ -71,6 +71,6 @@ export const KEYS = {
   customSortScores: "ia:customSortScores",
   /** First-touch acquisition; written only by the inline page-head script (index.html, src/shared/pages.ts). */
   acq: "ia:acq",
-  /** sessionStorage: this tab session has had its first world-first, which gets the full card. */
+  /** sessionStorage: the local day this tab last had its first world-first of the day, which gets the full card. */
   wfSeen: "ia:wfSeen",
 } as const;

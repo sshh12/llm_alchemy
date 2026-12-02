@@ -128,7 +128,7 @@ Implemented by the frontend; `e2e/support/game.ts` is the single place that uses
 | `onboarding` | first-run onboarding | dismiss button `onboarding-dismiss`; never again after dismissal |
 | `welcome-back` | one-time notice after a legacy import | non-blocking |
 | `legacy-claimed` | one-time notice: the legacy player is bound to another browser, elements were copied | non-blocking toast |
-| `toast` | each toast | `data-kind` = `new` \| `error` \| `undo` \| `info` \| `first` (a world-first shown inline instead of the card: one that is not the tab session's first, not notable and not epic or legendary) \| `milestone`; actions are buttons ("Undo") |
+| `toast` | each toast | `data-kind` = `new` \| `error` \| `undo` \| `info` \| `first` (a world-first shown inline instead of the card: one that is not the tab's first of the local day, not notable and not epic or legendary) \| `milestone`; actions are buttons ("Undo") |
 | `first-toast`, `milestone-toast` | the body of a `first` toast; of a `milestone` toast (`data-rung`) | |
 | `goal-next`, `stat-goal`, `firsts-count` | the stats chip's "/next goal" (in the DOM at every width, shown from 430 px) and world-firsts count (shown from 480 px, only with at least one); the Stats sheet's goal stat | `first-visit` asserts `goal-next` |
 | `quick-action-report`, `report-choices` | "Report this element" in the details menu and its reason choices | |

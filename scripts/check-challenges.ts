@@ -12,15 +12,17 @@
 //     as the world grows; such a day is still fine to play.
 //
 // No routine run is needed: run it after a purge or a denylist edit.
-//   npm run db:check-challenges                     # read-only report, every stored day from today
-//   npm run db:check-challenges -- --days=120       # only days before today (UTC) + 120
-//   npm run db:check-challenges -- --days=120 --fix # also re-pick broken days after the frozen window
-//   npm run db:check-challenges -- --days=120 --fix --fix-from=2026-12-01
+//   npm run db:check-challenges                  # read-only report, every stored day from today
+//   npm run db:check-challenges -- --fix         # also re-pick broken days after the frozen window
+//   npm run db:check-challenges -- --fix --fix-from=2026-12-01
+//   npm run db:check-challenges -- --days=120    # optional: only days before today (UTC) + 120
+// The report, --fix and the exit code cover every stored day from today on (a denylist edit can
+// break a day years out). --days=N narrows all three and prints how many later days it skipped.
 //
 // The report reads ONE read-only snapshot (the same inputs as generate-challenges: active world,
 // fresh steps, reach as of now). It never needs a planning-sized cohort or full pools
 // (prepareContext): on a fresh schema it still lists broken days, with a warning.
-// --fix requires --days, and re-picks only the broken days strictly after the write-frozen day
+// --fix re-picks only the broken days strictly after the write-frozen day
 // (generate-challenges APPLY_FREEZE_MARGIN_MS), in ONE generate-challenges --replace-generated
 // --only=... run (one plan + one transaction: it refuses frozen days and days with completions,
 // and records the old row in meta.replaced). It re-picks the WHOLE row, so good tiers on a broken
@@ -44,7 +46,6 @@ const today = utcDay(now);
 const { firstLive, lastLive, frozenThrough } = liveWindow(now);
 const days = values.days === undefined ? null : Number.parseInt(values.days, 10);
 if (days !== null && !(days > 0)) throw new Error("--days must be a positive integer");
-if (values.fix && days === null) throw new Error("--fix needs --days (e.g. --days=120): it re-picks broken days in that range only");
 const until = days === null ? null : addDays(today, days); // exclusive
 const fixFrom = values["fix-from"];
 if (fixFrom !== undefined && !isDay(fixFrom)) throw new Error("--fix-from must be YYYY-MM-DD");
@@ -55,6 +56,7 @@ try {
   const prep = prepareContext(snap);
   if (prep.smallCohort) console.warn(`WARNING: ${prep.smallCohort} The checks below still run; reach-based ones are noise.`);
   const rows = snap.stored.filter((r) => r.day >= firstLive && (until === null || r.day < until));
+  const unchecked = until === null ? 0 : snap.stored.filter((r) => r.day >= until).length;
   const name = (id: string) => prep.names.get(id) ?? `#${id}`;
 
   const missing: string[] = [];
@@ -69,7 +71,7 @@ try {
   for (const r of rows) gens.set(r.generator ?? r.source, (gens.get(r.generator ?? r.source) ?? 0) + 1);
 
   console.log(
-    `[${schema}] ${rows.length} challenge days from ${firstLive} to ${last}${until ? ` (--days=${days}: before ${until})` : ""}; ` +
+    `[${schema}] ${rows.length} challenge days from ${firstLive} to ${last}${until ? ` (--days=${days}: before ${until}; ${unchecked} later stored day(s) NOT checked)` : ""}; ` +
       `live window ${firstLive}..${lastLive}, frozen through ${frozenThrough}; generators: ${[...gens].map(([g, n]) => `${g} ${n}`).join(", ")}`,
   );
   console.log(`  missing days: ${missing.length}${missing.length ? ` (${missing.slice(0, 10).join(", ")}${missing.length > 10 ? ", ..." : ""})` : ""}`);

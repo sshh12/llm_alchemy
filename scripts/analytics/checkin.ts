@@ -70,8 +70,11 @@ const NORMAL = {
   schoolsDrop: 3,
   /** Row 7: failed model calls ran 0.2-1.0% of calls on ordinary days, 4.0% on 12-01. */
   failedCalls: { max: 1 },
-  /** Combining users who saw a real error: 17-34% on the school days before 12-01, 56% on 12-01. */
-  gaErrorUsers: { max: 25 },
+  /**
+   * Combining users who saw a real error: 17-35% on the school days before 12-01, 55% on 12-01.
+   * The limit is the top of the ordinary band.
+   */
+  gaErrorUsers: { max: 35 },
   /** Classrooms behind one address: 17-52 users a school day before the rule went to 300 a minute. */
   platformLimitedUsers: { max: 9 },
   /** Row 8: 44-57%. */
@@ -94,7 +97,7 @@ export const weekOf = (day: string): string => addDays(day, -((weekday(day) + 6)
  * list each summer; the page notes any weekday that looks closed and is not listed.
  */
 const CLOSURES: readonly (readonly [from: string, to: string])[] = [
-  ["2026-11-26", "2026-11-27"], // Thanksgiving
+  ["2026-11-25", "2026-11-27"], // Thanksgiving; most districts close on the Wednesday too
   ["2026-12-21", "2027-01-01"], // winter break
   ["2027-01-18", "2027-01-18"], // Martin Luther King Jr. Day
   ["2027-02-15", "2027-02-15"], // Presidents' Day
@@ -166,15 +169,12 @@ export interface CohortCell {
   activated: number;
   /** Active on any of days 1-7. */
   ret7: number;
-  /** Active on any of days 7-13. */
-  week2: number;
 }
 
 /** New players, day-0 activation and returns of `cells`. A return counts once its days are over on `through`. */
 export function cohortStats(cells: readonly CohortCell[], through: string) {
   const total = (xs: readonly CohortCell[], f: (c: CohortCell) => number) => sum(xs.map(f));
   const r7 = cells.filter((c) => addDays(c.day0, 7) <= through);
-  const w2 = cells.filter((c) => addDays(c.day0, 13) <= through);
   const n = total(cells, (c) => c.n);
   const activated = total(cells, (c) => c.activated);
   return {
@@ -186,9 +186,6 @@ export function cohortStats(cells: readonly CohortCell[], through: string) {
     any7_pct: pct(total(r7, (c) => c.ret7), total(r7, (c) => c.n)),
     /** Days 1-7 are over for every player. */
     any7_complete: n > 0 && total(r7, (c) => c.n) === n,
-    week2_n: total(w2, (c) => c.n),
-    week2_y: total(w2, (c) => c.week2),
-    week2_pct: pct(total(w2, (c) => c.week2), total(w2, (c) => c.n)),
   };
 }
 
@@ -228,7 +225,8 @@ export function parseDayCounter(key: string): { kind: "stat" | "budget"; name: s
  * One UTC day of model calls. `calls` are the charges to budget.llm: one per new combination,
  * made before the model call and kept when it fails. `llm` holds the day's stat:llm:* counters
  * without the prefix; `counted` says they cover the whole day (they began part-way through their
- * first day). Until then the failures are derived: calls minus new recipes minus fizzles.
+ * first day, and a later day with none was not counted). Otherwise the failures are derived:
+ * calls minus new recipes minus fizzles.
  */
 export function llmDay(day: string, calls: number, newRecipes: number, fizzles: number, llm: ReadonlyMap<string, number>, counted: boolean) {
   const failed = counted ? sum([...llm].filter(([name]) => name.startsWith("fail:")).map(([, n]) => n)) : Math.max(0, calls - newRecipes - fizzles);
@@ -327,7 +325,9 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     .map(([day, b]) => {
       // A protected recipe that fizzles never reaches the model.
       const fizzles = sum([...family(day, "fizzle:")].filter(([reason]) => reason !== "protected_unusable").map(([, n]) => n));
-      return llmDay(day, b.llm!, recipes.get(day) ?? 0, fizzles, family(day, "llm:"), firstLlmStat !== undefined && day > firstLlmStat);
+      // A day of real traffic always has some hedged or late calls: none means nothing was counting.
+      const counters = family(day, "llm:");
+      return llmDay(day, b.llm!, recipes.get(day) ?? 0, fizzles, counters, firstLlmStat !== undefined && day > firstLlmStat && counters.size > 0);
     });
   const llmOn = new Map(llm.map((x) => [x.day, x]));
   const art = raw.worldFirsts.map((x) => ({ day: x.day, world_firsts: x.n, painted_1h: x.painted, painted_1h_pct: pct(x.painted, x.n) }));
@@ -388,9 +388,9 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     };
   });
 
-  // Hedging on the same school days, from the day the stat:llm:* counters begin. That day misses
-  // the hours before the deploy that added them, so its shares read a little low.
-  const hedgeDays = days.map((d) => llmOn.get(d.day)).filter(defined).filter((x) => firstLlmStat !== undefined && x.day >= firstLlmStat);
+  // Hedging on the same school days, those with stat:llm:* counters. Their first day misses the
+  // hours before the deploy that added them, so its shares read a little low.
+  const hedgeDays = days.map((d) => llmOn.get(d.day)).filter(defined).filter((x) => family(x.day, "llm:").size > 0);
   const hedgeCalls = sum(hedgeDays.map((x) => x.calls));
   const hedged = sum(hedgeDays.map((x) => x.hedged));
   const hedging =
@@ -419,6 +419,7 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
 
   const inappropriate = raw.reports.filter((r) => r.reason === "inappropriate");
 
+  // Sort scoring (budget.jev) is left out: server/env.ts prices it only as a range.
   const costDays = Array.from({ length: 7 }, (_, i) => addDays(utcThrough, i - 6));
   const images = sum(costDays.map((d) => budgets.get(d)?.image ?? 0));
   const modelCalls = sum(costDays.map((d) => budgets.get(d)?.llm ?? 0));
@@ -439,15 +440,22 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     }
     return n;
   };
-  const last30 = functionCalls(addDays(today, -30), utcThrough);
+  // The last 30 finished UTC days, or as many as the queries reach back (they start at LOCAL_DAYS_FROM).
+  const windowFrom = addDays(today, -30) > LOCAL_DAYS_FROM ? addDays(today, -30) : LOCAL_DAYS_FROM;
+  const windowDays = Math.max(0, (Date.parse(today) - Date.parse(windowFrom)) / DAY);
+  const windowCalls = functionCalls(windowFrom, utcThrough);
 
   const firstWeek = plan.reference[0] ?? plan.current ?? plan.so_far ?? through;
   const firstShown = days[0] && days[0].day < firstWeek ? days[0].day : firstWeek;
   const notes = quietDays(lastSchoolDays(through, Infinity).map((day) => ({ day, active: activityOn.get(day)?.active ?? 0 })))
     .filter((q) => q.day >= firstShown)
     .map((q) => `${named(q.day)} had ${int(q.active)} active players, ${Math.round((100 * q.active) / q.around)}% of the school days around it. If schools were closed, add it to CLOSURES in scripts/analytics/checkin.ts.`);
-  const derived = llm.filter((x) => x.source === "derived" && x.day <= utcThrough).at(-1);
-  if (derived && derived.day >= firstShown) notes.push(`Failed model calls through ${md(derived.day)} are derived: calls minus new recipes minus fizzles.`);
+  // Derived days: those through the first day of the counters, and any later day they missed.
+  const derived = llm.filter((x) => x.source === "derived" && x.day <= utcThrough && x.day >= firstShown);
+  const early = derived.filter((x) => firstLlmStat === undefined || x.day <= firstLlmStat).at(-1);
+  const missed = derived.filter((x) => firstLlmStat !== undefined && x.day > firstLlmStat).map((x) => md(x.day));
+  if (early) notes.push(`Failed model calls through ${md(early.day)} are derived: calls minus new recipes minus fizzles.`);
+  if (missed.length > 0) notes.push(`No stat:llm counters on ${missed.length > 3 ? `${missed.length} days from ${missed[0]} to ${missed.at(-1)}` : missed.join(", ")}, so failed model calls there are derived.`);
   if (raw.gaNote) notes.push(raw.gaNote);
 
   const statRows: Record<string, { day: string; name: string; n: number }[]> = {};
@@ -464,6 +472,8 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     weeks,
     days,
     hedging,
+    /** The first UTC day with a stat:llm:* counter. */
+    llm_counters_from: firstLlmStat ?? null,
     denials: [...denied.values()].sort((a, b) => (b.ga_users ?? 0) - (a.ga_users ?? 0) || b.events - a.events).slice(0, 4),
     reports: {
       reports: raw.reports.length,
@@ -483,9 +493,12 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     function_calls: {
       month: today.slice(0, 7),
       month_to_date: functionCalls(`${today.slice(0, 7)}-01`, today),
-      last_30_days: last30,
+      /** The last 30 finished UTC days, fewer until the data reaches back that far. */
+      window_days: windowDays,
+      window_calls: windowCalls,
       monthly_allowance: FUNCTION_CALLS_PER_MONTH,
-      last_30_days_pct: pct(last30, FUNCTION_CALLS_PER_MONTH),
+      /** window_calls at a 30-day rate, as a share of the allowance. */
+      per_30_days_pct: windowDays > 0 ? pct((windowCalls * 30) / windowDays, FUNCTION_CALLS_PER_MONTH) : null,
     },
     notes,
     cohorts_by_day: cohortTable(cells, through, (c) => ({ day0: c.day0 })),
@@ -534,13 +547,17 @@ function rangeText(r: NormalRange, show: (v: number) => string): string {
   return r.min !== undefined && r.max !== undefined ? `${end(r.min)} to ${end(r.max)}` : r.min !== undefined ? `at least ${end(r.min)}` : `up to ${end(r.max!)}`;
 }
 
+/** The number a cell prints: marks compare it, so a mark agrees with what the page shows. */
+const printed = (text: string): number => Number(text.replace(/[,%]/g, ""));
+
 /** A line's cells: its label, one value per column (marked when `fresh` and outside the range) and the range. */
 function cellsOf<T>(line: Line<T>, columns: readonly T[], reference: readonly T[], fresh: (x: T) => boolean): Cell[] {
   const range = line.normal?.(median(reference.slice(-4).map(line.value).filter((v) => v !== null))) ?? null;
   const values = columns.map((x): Cell => {
     const v = line.value(x);
     if (v === null) return { text: "-" };
-    return { text: line.show(v) + (line.partial?.(x) ? "~" : ""), mark: range !== null && fresh(x) && (line.marks?.(x) ?? true) && outside(v, range) };
+    const text = line.show(v);
+    return { text: text + (line.partial?.(x) ? "~" : ""), mark: range !== null && fresh(x) && (line.marks?.(x) ?? true) && outside(printed(text), range) };
   });
   return [{ text: line.label }, ...values, { text: range ? rangeText(range, line.show) : line.normal ? "no reference yet" : "" }];
 }
@@ -561,14 +578,14 @@ const againstReference = (range: (ref: number) => NormalRange) => (ref: number |
 const fullWeek = (w: Week): boolean => w.complete && w.school_days === 5;
 const threeDays = (w: Week): boolean => w.school_days_done >= 3;
 const WEEK_LINES: readonly Line<Week>[] = [
-  { label: "1 Active players per school day", value: (w) => w.active_per_school_day, show: int, normal: againstReference((ref) => ({ min: NORMAL.playersFloor * ref })), marks: threeDays },
-  { label: "2 New activated players", value: (w) => w.activated, show: int, normal: againstReference((ref) => ({ min: (1 - NORMAL.newPlayersBand) * ref, max: (1 + NORMAL.newPlayersBand) * ref })), marks: fullWeek },
+  { label: "1 Active players per school day", value: (w) => w.active_per_school_day, show: int, normal: againstReference((ref) => ({ min: Math.round(NORMAL.playersFloor * ref) })), marks: threeDays },
+  { label: "2 New activated players", value: (w) => w.activated, show: int, normal: againstReference((ref) => ({ min: Math.round((1 - NORMAL.newPlayersBand) * ref), max: Math.round((1 + NORMAL.newPlayersBand) * ref) })), marks: fullWeek },
   { label: "    all new players", value: (w) => w.new_players, show: int },
   { label: "    Google-referred share", value: (w) => w.google_share_pct, show: pc0 },
   { label: "3 Day-0 activation, Google-referred", value: (w) => w.google_activated_pct, show: pc0, normal: () => NORMAL.activationGoogle, marks: (w) => w.google_new >= MIN_RATE_N },
   { label: "    direct", value: (w) => w.direct_activated_pct, show: pc0, normal: () => NORMAL.activationDirect, marks: (w) => w.direct_new >= MIN_RATE_N },
   { label: "4 Any return in days 1-7", value: (w) => w.any7_pct, show: pc1, normal: () => NORMAL.anyReturn, marks: (w) => w.any7_n >= MIN_RATE_N, partial: (w) => !w.any7_complete },
-  { label: "5 Returning players per school day", value: (w) => w.returning_per_school_day, show: int, normal: againstReference((ref) => ({ min: NORMAL.playersFloor * ref })), marks: threeDays },
+  { label: "5 Returning players per school day", value: (w) => w.returning_per_school_day, show: int, normal: againstReference((ref) => ({ min: Math.round(NORMAL.playersFloor * ref) })), marks: threeDays },
   { label: "6 Schools active (10+ combining)", value: (w) => w.schools, show: int, normal: againstReference((ref) => ({ min: Math.floor(ref - NORMAL.schoolsDrop) + 1 })), marks: fullWeek },
   { label: "7 Failed model calls", value: (w) => w.llm_failed_pct, show: pc1, normal: () => NORMAL.failedCalls },
   { label: "8 World-firsts painted within 1 h", value: (w) => w.painted_1h_pct, show: pc0, normal: () => NORMAL.paintedInHour },
@@ -601,12 +618,18 @@ export function render(c: Checkin): string {
   const columns = [...reference, ...fresh];
   if (columns.length > 0) {
     const role = (w: Week) => (w.week === c.plan.so_far ? "so far" : w.week === c.plan.current ? "latest" : "reference");
+    // A row that fills in after its week ends (row 4) is also marked in its newest filled-in
+    // week, which by then is a reference column.
+    const judged = ({ partial }: Line<Week>) => {
+      const filled = partial && columns.filter((w) => !partial(w)).at(-1);
+      return (w: Week) => fresh.includes(w) || w === filled;
+    };
     out.push(
       ...align([
         [{ text: "Week of" }, ...columns.map((w) => ({ text: md(w.week) })), { text: "Normal" }],
         [{ text: "" }, ...columns.map((w) => ({ text: role(w) })), { text: "" }],
         [{ text: "School days" }, ...columns.map((w) => ({ text: w.complete ? String(w.school_days) : `${w.school_days_done} of ${w.school_days}` })), { text: "" }],
-        ...WEEK_LINES.map((line) => cellsOf(line, columns, reference, (w) => fresh.includes(w))),
+        ...WEEK_LINES.map((line) => cellsOf(line, columns, reference, judged(line))),
       ]),
       "",
     );
@@ -615,10 +638,15 @@ export function render(c: Checkin): string {
   if (span) out.push(...align([[{ text: "School day (UTC)" }, ...c.days.map((d) => ({ text: md(d.day) })), { text: "Normal" }], ...dayLines(c).map((line) => cellsOf(line, c.days, [], () => true))]), "");
 
   const h = c.hedging;
+  const began = c.llm_counters_from;
   out.push(
     h
       ? `Model hedging, ${md(h.from)} to ${md(h.to)}: ${pc1(h.hedged_pct ?? 0)} of calls hedged, the hedge won ${pc0(h.hedge_won_pct ?? 0)} of those, ${pc1(h.late_pct ?? 0)} answered after 5 s.`
-      : "Model hedging: no stat:llm counters yet.",
+      : began !== null && began > c.utc_days_through
+        ? `Model hedging: counters began ${md(began)}; that UTC day is not over yet.`
+        : began !== null && span
+          ? `Model hedging, ${span}: no stat:llm counters (they began ${md(began)}).`
+          : "Model hedging: no stat:llm counters yet.",
   );
   const rules = c.denials.map((r) => `${r.rule} ${count(r.events, "event")}${r.ga_users === null ? "" : `, ${count(r.ga_users, "user")}`}`);
   const users = c.ga_by_day ? " (users from GA, added up over the days)" : "";
@@ -628,19 +656,22 @@ export function render(c: Checkin): string {
   out.push(`Element reports, last 7 days: ${r.reports === 0 ? "none" : r.inappropriate === 0 ? `${r.reports}, none marked inappropriate` : `${r.reports}, ${r.inappropriate} marked inappropriate: ${names}`}.`);
   const k = c.cost;
   out.push(
-    `Cost, ${md(k.from)} to ${md(k.to)}: ${int(k.images)} images at $${k.image_usd} and ${int(k.model_calls)} model calls at about $${k.model_call_usd} come to $${k.total_usd.toFixed(2)}, about $${int(k.per_30_days_usd)} per 30 days.`,
+    `Cost, ${md(k.from)} to ${md(k.to)}: ${int(k.images)} images at $${k.image_usd} and ${int(k.model_calls)} model calls at about $${k.model_call_usd} come to $${k.total_usd.toFixed(2)}, about $${int(k.per_30_days_usd)} per 30 days, excluding sort scoring.`,
   );
   const f = c.function_calls;
-  out.push(
-    `Function calls, a floor from database counts: ${int(f.month_to_date)} so far in ${monthName(f.month)}, ${int(f.last_30_days)} in the last 30 days (${pc0(f.last_30_days_pct ?? 0)} of the ${int(f.monthly_allowance)} a month allowed).`,
-  );
+  // Until the data reaches back 30 days, the share of the allowance is the rate of the days it has.
+  const recent =
+    f.per_30_days_pct === null
+      ? ""
+      : `, ${int(f.window_calls)} in the last ${count(f.window_days, "day")} (${f.window_days < 30 ? "at that rate over 30 days, " : ""}${pc0(f.per_30_days_pct)} of the ${int(f.monthly_allowance)} a month allowed)`;
+  out.push(`Function calls, a floor from database counts: ${int(f.month_to_date)} so far in ${monthName(f.month)}${recent}.`);
   if (c.notes.length > 0) out.push("", ...c.notes.map((n) => `Note: ${n}`));
   return out.join("\n");
 }
 
 // ------------------------------------------------------------------ queries
 
-async function collect(db: pg.PoolClient, s: string, internal: string[]): Promise<Omit<Raw, "ga" | "gaNote">> {
+export async function collect(db: pg.PoolClient, s: string, internal: string[]): Promise<Omit<Raw, "ga" | "gaNote">> {
   const query = async <T extends pg.QueryResultRow>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   const real = "coalesce(p.acq_ua_class, '') <> 'bot' AND p.switched_away_at IS NULL AND NOT (p.public_id::STRING = ANY($1::STRING[]))";
   const params = [internal, LOCAL_DAYS_FROM];
@@ -660,12 +691,11 @@ async function collect(db: pg.PoolClient, s: string, internal: string[]): Promis
               -- iPadOS reports itself as a Mac; the touch hint tells them apart.
               CASE WHEN c.acq_ua_class = 'mac' AND c.acq_touch THEN 'ipad' ELSE coalesce(c.acq_ua_class, 'unknown') END AS device,
               d0.combines > 0 AS activated,
-              EXISTS (SELECT 1 FROM ${s}.player_days x WHERE x.player_id = c.id AND x.day > c.day0 AND x.day <= c.day0 + 7) AS ret7,
-              EXISTS (SELECT 1 FROM ${s}.player_days x WHERE x.player_id = c.id AND x.day >= c.day0 + 7 AND x.day <= c.day0 + 13) AS week2
+              EXISTS (SELECT 1 FROM ${s}.player_days x WHERE x.player_id = c.id AND x.day > c.day0 AND x.day <= c.day0 + 7) AS ret7
          FROM c JOIN ${s}.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0
      )
      SELECT day0::STRING AS day0, ref, device, count(*)::INT4 AS n, count(*) FILTER (WHERE activated)::INT4 AS activated,
-            count(*) FILTER (WHERE ret7)::INT4 AS ret7, count(*) FILTER (WHERE week2)::INT4 AS week2
+            count(*) FILTER (WHERE ret7)::INT4 AS ret7
        FROM k GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
     params,
   );

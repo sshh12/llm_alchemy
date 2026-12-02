@@ -178,8 +178,8 @@ export const isSchoolSafe = (name: string): boolean => schoolSafety(name).ok;
 
 /**
  * Exact target names a human reviewer rejected, compared by foldKey(nameKey(name)). The fast fix
- * for a teacher-visible miss: add the name, then npm run db:check-challenges -- --days=N --fix
- * (it reports stored days that use one as broken, "challenge-deny", and re-picks them).
+ * for a teacher-visible miss: add the name, then npm run db:check-challenges -- --fix
+ * (it reports every stored day that uses one as broken, "challenge-deny", and re-picks them).
  * Elements stay fully playable; they are only never challenge targets.
  */
 export const CHALLENGE_DENY: ReadonlySet<string> = new Set(

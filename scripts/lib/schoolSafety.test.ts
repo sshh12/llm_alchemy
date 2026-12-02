@@ -102,7 +102,7 @@ describe("schoolSafety", () => {
   });
 
   it("CHALLENGE_DENY: the teacher list, drinks, memorials and franchise names (exact names)", () => {
-    for (const name of ["Bar", "Cider", "Mocktail", "Memorial Park", "Marriage", "Date", "Cover-Up", "Cover Up", "social media", "Nirvana", "Bunker", "Amazon", "Jedi", "Sith", "Jacuzzi", "Bureaucracy"]) {
+    for (const name of ["Bar", "Cider", "Mocktail", "Memorial Park", "Marriage", "Date", "Cover-Up", "Cover Up", "social media", "Nirvana", "Bunker", "Amazon", "Jedi", "Sith", "Jacuzzi", "Bureaucracy", "Genesis"]) {
       expect(isChallengeDenied(name), name).toBe(true);
     }
     for (const name of ["Chocolate Bar", "Apple Cider", "Amazon Rainforest", "Date Palm", "Army", "Witch", "Ghost", "Skeleton", "Park", "Media"]) expect(isChallengeDenied(name), name).toBe(false);

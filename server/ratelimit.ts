@@ -53,7 +53,8 @@
 // | sort.items.ip.day       | ip      | 1,000,000 | 1 d    |                                                            |
 // | report.player           | player  | 20        | 1 d    | "Report this element"; duplicates are already ignored      |
 //
-// Global budgets (all players): new recipes LLM_DAILY_CAP (200,000/UTC day ≈ $20), images
+// Global budgets (all players): new recipes LLM_DAILY_CAP (200,000/UTC day ≈ $20 at one model
+// call each, more when calls are hedged, in theory four times that; see server/env.ts), images
 // IMAGE_DAILY_CAP (2,000/UTC day ≈ $10.60, the only art money setting; see server/env.ts), new
 // players PLAYER_DAILY_CAP (20,000/UTC day), and custom-sort scoring JEV_DAILY_CAP (2,500,000 Jev
 // questions/UTC day ≈ $10-13), charged by /api/sort and by the sort score /api/combine

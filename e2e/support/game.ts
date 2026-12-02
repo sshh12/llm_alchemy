@@ -450,11 +450,17 @@ export class Game {
 
   /**
    * Close the celebration cards a combine produced (first-ever and/or challenge, queued one
-   * after another), then wait until no modal is left on top of the board.
+   * after another), then wait until no modal is left on top of the board. A first-ever gets
+   * either the card or the inline gold toast (celebrate.ts); the toast is left to time out.
    */
   async dismissCelebrations(res?: CombineResponse): Promise<void> {
-    const expected = (res?.firstEver ? 1 : 0) + (res?.completed.length ? 1 : 0);
+    let expected = (res?.firstEver ? 1 : 0) + (res?.completed.length ? 1 : 0);
     const cards = this.discoveryCard.or(this.challengeComplete);
+    if (res?.firstEver) {
+      const toast = this.page.getByTestId("first-toast").filter({ hasText: res.result.name });
+      await expect(cards.or(toast).first()).toBeVisible();
+      if (await toast.first().isVisible()) expected--;
+    }
     for (let shown = 0; shown < expected; shown++) {
       await expect(cards).toBeVisible();
       await this.page.keyboard.press("Escape");

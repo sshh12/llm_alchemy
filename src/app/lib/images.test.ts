@@ -158,6 +158,26 @@ describe("art queue", () => {
     expect(asked()).toEqual(["1", "1", "2"]); // the limited element is retried too
   });
 
+  it("stops asking for backlog art after 150 failed replies, while fresh art keeps going", async () => {
+    const ids = Array.from({ length: 20 }, (_, i) => String(i + 1));
+    own(...ids, "50", "99");
+    m.requestImage.mockRejectedValue(new Error("Failed to fetch"));
+    for (const id of ids) view(id);
+    await tick(10 * MIN); // 8 attempts each would be 160 requests
+    const sent = asked().length;
+    expect(sent).toBeGreaterThanOrEqual(150);
+    expect(sent).toBeLessThanOrEqual(151); // one more was already in flight at the 150th failure
+    view("50"); // a library scroll after the limit
+    await tick(10 * MIN);
+    expect(asked()).toHaveLength(sent);
+    m.requestImage.mockResolvedValue({ state: "ready", img: "/img/99/a.webp" });
+    q.noteFresh("99");
+    view("99");
+    await tick();
+    expect(asked().slice(sent)).toEqual(["99"]);
+    expect(game.useGame.getState().elements["99"]!.art).toBe("ready");
+  });
+
   it("waits for a share card's art even with no tile on screen", async () => {
     own("5");
     m.requestImage.mockImplementation(async () => {

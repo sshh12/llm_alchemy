@@ -275,21 +275,22 @@ export type HardFailure =
   | "unsafe-path"
   | "challenge-deny"
   | "twin-trap"
-  | "no-emoji"
-  | "no-steps";
+  | "no-emoji";
 
-/** C1, C2, C4, C5, C5b, C8: what --apply-plan re-validates. */
+/** C1-C5, C5b, C8 (every hardFailures code): what --apply-plan re-validates. */
 export const APPLY_CHECKS: ReadonlySet<HardFailure> = new Set<HardFailure>([
   "inactive",
   "starter",
   "bad-name",
   "demo",
   "unreachable",
+  "not-recognizable",
   "art-blocked",
   "unsafe",
   "unsafe-path",
   "challenge-deny",
   "twin-trap",
+  "no-emoji",
 ]);
 
 const DEMO_KEY = foldKey(nameKey(DEMO_RECIPE.result));
@@ -320,7 +321,6 @@ export function hardFailures(ctx: Ctx, id: string): { code: HardFailure; detail:
   const twin = isTwinTrap(e, ctx.twins, ctx.reach);
   if (twin) out.push({ code: "twin-trap", detail: `twin "${ctx.byId.get(twin)?.name ?? twin}" reach ${fmtPct(ctx.reach(twin))} >= ${fmtPct(ctx.reach(id))}` });
   if (!e.emoji) out.push({ code: "no-emoji", detail: "no emoji (the tile would show the fallback)" });
-  if (e.steps == null) out.push({ code: "no-steps", detail: "steps unknown" });
   return out;
 }
 

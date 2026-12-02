@@ -25,8 +25,8 @@
 //   pool membership moved) are re-picked with the same pools and picker as db:challenges
 //   (zero-completions check, one transaction, meta.replaced). The frozen window and the past are
 //   never touched. After an apply: npm run db:depth -- --run, then
-//   npm run db:check-challenges -- --days=120 --fix. A purge raises steps: the check lists the
-//   days whose stored steps are now too low ("steps-raised").
+//   npm run db:check-challenges -- --fix (every stored day). A purge raises steps: the check
+//   lists the days whose stored steps are now too low ("steps-raised").
 // - Each apply run gets an id (purge-YYYYMMDD-HHMMSS) in elements/recipes.purge_run and a summary
 //   in meta 'purge:<id>'. `restore --run <id>` reverses it (re-picked challenge days stay).
 //   If apply fails midway, `restore --run <id>` and then plan/apply again.

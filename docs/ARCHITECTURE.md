@@ -404,7 +404,7 @@ The days from the cutover are stored through 2031 and need no routine run. Gener
   inactive, unreachable, unsafe or on an unsafe route, art-blocked, denied, a twin trap, not
   recognizable or out of season) and warnings, which are never re-picked. One warning is
   `steps-raised`: the target now needs more steps than the row stores, and the stored number is
-  what players see (a purge can do that). `npm run db:check-challenges -- --days=120 --fix`
+  what players see (a purge can do that). `npm run db:check-challenges -- --fix`
   re-picks the whole row of every broken day after the frozen window. Run it only after a purge
   or a `CHALLENGE_DENY` edit.
 
@@ -431,7 +431,7 @@ two review passes of small models and never by the script itself:
    re-picks the generated days after the frozen window (`liveWindow().frozenThrough`, taken 2 h
    ahead) that the purge breaks, in `db:check-challenges`' sense of broken, with the generator's
    pools and picker. A purge also raises steps: afterwards run `npm run db:depth -- --run` and
-   `npm run db:check-challenges -- --days=120 --fix`, which lists the days whose stored steps
+   `npm run db:check-challenges -- --fix`, which lists the days whose stored steps
    are now too low as `steps-raised`.
    `restore --run <id>` reverses a run (re-picked days stay).
 
@@ -596,7 +596,7 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   takes the library across a rung shows an inline `milestone` toast ("Goal reached: 50 elements!
   Next goal: 100."), never a modal.
 - **World-firsts** (`chooseCelebration`, `features/workbench/celebrate.ts`). A fixed rule: the
-  full-screen "First discovery" card for the tab session's first world-first (sessionStorage
+  full-screen "First discovery" card for the tab's first world-first of each local day (sessionStorage
   `ia:wfSeen`), for notable names and for epic and legendary finds; an inline gold `first` toast
   for every other world-first. Either way the tile keeps its gold seal and Share stays in its
   menu.

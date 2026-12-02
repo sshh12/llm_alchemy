@@ -12,7 +12,7 @@ import { noteFresh } from "../../lib/images.ts";
 import { recipeCache } from "../../lib/recipes.ts";
 import { playSound } from "../../lib/sound.ts";
 import { SPRING } from "../../lib/spring.ts";
-import { KEYS, readString, writeString } from "../../lib/storage.ts";
+import { KEYS, writeString } from "../../lib/storage.ts";
 import {
   addTile,
   isSettled,
@@ -34,7 +34,7 @@ import {
 import { customSortForCombine, ingestSortScore } from "../../state/customSort.ts";
 import { applyCombine, openTargetIds, useGame } from "../../state/game.ts";
 import { announce, celebrate, dismissToast, showToast, useUi } from "../../state/ui.ts";
-import { chooseCelebration } from "./celebrate.ts";
+import { chooseCelebration, takeDayFirst } from "./celebrate.ts";
 import { combineFailedParams, rateLimitCopy } from "./limitCopy.ts";
 import { canvasRect, layoutEls, libraryEdge } from "./layout.ts";
 import { nextMove } from "./poses.ts";
@@ -375,23 +375,12 @@ function succeedMerge(pendingUid: string, ids: ElementId[], res: CombineResponse
 
 // ------------------------------------------------------------------ world-firsts and goals
 
-/** In memory too, so a browser that can't store anything still gets the toast after its first card. */
-let sessionFirstSeen = false;
-
-/** True once per tab session (KEYS.wfSeen), for its first world-first. */
-function takeSessionFirst(): boolean {
-  if (sessionFirstSeen || readString(KEYS.wfSeen, "session") === "1") return false;
-  sessionFirstSeen = true;
-  writeString(KEYS.wfSeen, "1", "session");
-  return true;
-}
-
 /**
  * The full card or an inline gold toast (celebrate.ts). Either way the tile keeps its gold seal
  * and Share stays in its menu.
  */
 function celebrateFirst(result: ElementDTO, ids: ElementId[]): void {
-  if (chooseCelebration({ sessionFirst: takeSessionFirst(), notable: result.notable, rarity: result.rarity }) === "card") {
+  if (chooseCelebration({ dayFirst: takeDayFirst(), notable: result.notable, rarity: result.rarity }) === "card") {
     celebrate({ kind: "first", elementId: result.id, ingredients: ids, at: new Date().toISOString() });
   } else {
     showToast({ kind: "first", text: `First discovery! You're the first to make ${result.name}`, elementId: result.id, notable: result.notable, duration: 5_000 });
