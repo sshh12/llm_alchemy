@@ -54,10 +54,10 @@ and everyone's progress carried over.
 | Art storage | Netlify Blobs, resized by Netlify Image CDN |
 
 Abuse and cost controls: Netlify platform rate limits in front of the combine and image
-endpoints, per-player and per-IP limits (custom sort counts every element it weighs), daily and
-monthly global budgets (custom sort has its own, `JEV_DAILY_CAP`; when it runs out only custom
-sorting stops), proof-of-work on new players, and ownership checks (you can only combine, or
-sort, what you've discovered).
+endpoints, per-player and per-IP limits (custom sort counts every element it weighs), daily
+global budgets (custom sort has its own, `JEV_DAILY_CAP`; when it runs out only custom sorting
+stops), proof-of-work on new players, and ownership checks (you can only combine, or sort, what
+you've discovered).
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the data model, API, and design decisions.
 
@@ -95,6 +95,7 @@ uncached run is about $0.08).
 | `npm run e2e` | Playwright across desktop, Pixel, iPhone, iPad and WebKit, including a returning-player journey from the 2023 app ([e2e/README.md](e2e/README.md)) |
 | `npm run build` | Production build |
 | `npm run eval:sort` | Custom-sort quality eval against live Jev (`--split tune\|holdout`, `--offline`, `--budget-usd`) |
+| `npm run checkin` | One page on how the game is doing, this school week against the last four, read-only from the database (`-- --json <file>` for the data) |
 
 ### Migrating from the 2023 version
 
@@ -104,7 +105,7 @@ backfill is idempotent, so it is safe to re-run:
 ```bash
 npm run db:migrate      # schema
 npm run db:backfill     # legacy elements, recipes, players, completions, challenge history
-npm run db:challenges   # daily challenges from 2026-11-06 for five years
+npm run db:challenges   # missing daily challenges, through 2031 (needs 100+ recent players)
 npm run db:enrich       # emoji + display casing for legacy elements
 ```
 
