@@ -1,0 +1,781 @@
+// The check-in: one page on how the game is doing, the latest school week against the four before.
+//
+//   npm run checkin [-- --json .analytics/checkin.json] [--weeks 8] [--schema alchemy]
+//
+// By week (Monday to Sunday, by the player's local day), with "!" on a value outside its normal
+// range (NORMAL below):
+//   1 active players per school day (the median of the week's school days)
+//   2 new players who combined on day 0 ("activated"), all new players, the Google-referred share
+//   3 day-0 activation of Google-referred and of direct new players
+//   4 new players active again on any of days 1-7, once those days are over
+//   5 active players first seen 7 or more days earlier, per school day
+//   6 schools: networks with 10 or more players who combined on a weekday
+//   7 failed model calls as a share of model calls
+//   8 world-firsts painted within an hour
+// then rows 7 and 8 for the last school days (with GA's users who saw a real combine error and
+// users refused by the platform rate limit, when the Google key in .env exists), and one line
+// each for model hedging, server denials, element reports, cost and function calls.
+// --json also writes what the page is built from: every week, cohorts by day, referrer class and
+// device, daily activity, budgets and the server's stat counters. --weeks shows more reference
+// weeks; marks always compare with the last four.
+//
+// Read-only: one database session with default_transaction_read_only = on, plus GA4's Data API.
+// Aggregates only: no player id, public id or IP hash is ever output (the IP hash groups players
+// by network inside SQL). Player metrics exclude crawlers (acq_ua_class = 'bot'), throwaway
+// players left through a transfer code (switched_away_at) and internal players:
+// ANALYTICS_INTERNAL_PLAYERS in .env, a comma-separated list of players.public_id values. New
+// players also exclude the legacy backfill. The image cap printed is IMAGE_DAILY_CAP from .env
+// (default 2,000): keep it equal to the Netlify setting.
+import "../lib/env.ts";
+import fs from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import type pg from "pg";
+import { env } from "../../server/env.ts";
+import { isMain, runMain } from "../lib/cli.ts";
+import { createPool, resolveSchema } from "../lib/db.ts";
+import { type GaReport, gaRows, googleClient, hasGoogleKey } from "./google.ts";
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+/** First day player_days is keyed by the player's local day (migration 0007); earlier rows are UTC. */
+const LOCAL_DAYS_FROM = "2026-11-09";
+/** First full UTC day with elements.image_ready_at (migration 0008). */
+const ART_TIMES_FROM = "2026-11-23";
+/** OpenAI unit prices: server/ai/image.ts (816x816, low quality) and server/ai/llm.ts (cached prompt). */
+const IMAGE_USD = 0.0053;
+const LLM_CALL_USD = 0.0001;
+/** Netlify Functions Level 1: function calls per site per month (docs/ARCHITECTURE.md "Stack"). */
+const FUNCTION_CALLS_PER_MONTH = 2_000_000;
+/** School days in the "last school days" block. */
+const LAST_DAYS = 5;
+
+/**
+ * Normal ranges; a value outside its range gets a "!". Rates are percentages. From the weeks of
+ * 2026-11-09 to 11-23 (the 2026-12-02 review); a week's rate moves about 5-9 points either way by
+ * chance, because players arrive a classroom at a time.
+ */
+const NORMAL = {
+  /** Rows 1 and 5: at least this share of the reference weeks' median. */
+  playersFloor: 0.75,
+  /** Row 2: within this share of the reference weeks' median, either way. */
+  newPlayersBand: 0.2,
+  /** Row 3: weekly values were 82-89% (Google) and 66-67% (direct). */
+  activationGoogle: { min: 78, max: 93 },
+  activationDirect: { min: 57, max: 76 },
+  /** Row 4: 28.2% and 27.7%. */
+  anyReturn: { min: 21, max: 35 },
+  /** Row 6: a fall of this many schools from the reference weeks' median. */
+  schoolsDrop: 3,
+  /** Row 7: failed model calls ran 0.2-1.0% of calls on ordinary days, 4.0% on 12-01. */
+  failedCalls: { max: 1 },
+  /** Combining users who saw a real error: 17-34% on the school days before 12-01, 56% on 12-01. */
+  gaErrorUsers: { max: 25 },
+  /** Classrooms behind one address: 17-52 users a school day before the rule went to 300 a minute. */
+  platformLimitedUsers: { max: 9 },
+  /** Row 8: 44-57%. */
+  paintedInHour: { min: 35 },
+};
+/** A rate over fewer players than this is shown but never marked. */
+const MIN_RATE_N = 100;
+
+// ------------------------------------------------------------------ days and weeks
+
+const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+export const addDays = (day: string, n: number): string => dayOf(Date.parse(`${day}T00:00:00Z`) + n * DAY);
+const weekday = (day: string): number => new Date(`${day}T00:00:00Z`).getUTCDay();
+/** Monday of the week containing `day`. */
+export const weekOf = (day: string): string => addDays(day, -((weekday(day) + 6) % 7));
+
+/**
+ * US school closures in 2026-27. They only label days: a closed weekday is left out of the
+ * per-school-day figures, and a week missing a school day is never a reference week. Extend the
+ * list each summer; the page notes any weekday that looks closed and is not listed.
+ */
+const CLOSURES: readonly (readonly [from: string, to: string])[] = [
+  ["2026-11-26", "2026-11-27"], // Thanksgiving
+  ["2026-12-21", "2027-01-01"], // winter break
+  ["2027-01-18", "2027-01-18"], // Martin Luther King Jr. Day
+  ["2027-02-15", "2027-02-15"], // Presidents' Day
+];
+export const isSchoolDay = (day: string): boolean => weekday(day) >= 1 && weekday(day) <= 5 && !CLOSURES.some(([from, to]) => day >= from && day <= to);
+/** The school days of the week that starts on Monday `week`. */
+export const schoolDays = (week: string): string[] => [0, 1, 2, 3, 4].map((i) => addDays(week, i)).filter(isSchoolDay);
+
+/** The last local day that is over in every time zone: a day ends by 12:00 UTC the next day. */
+export const lastLocalDay = (nowMs: number): string => dayOf(nowMs - 36 * HOUR);
+
+/** The last `n` school days up to `through`, oldest first. */
+export function lastSchoolDays(through: string, n: number): string[] {
+  const out: string[] = [];
+  for (let d = through; out.length < n && d >= LOCAL_DAYS_FROM; d = addDays(d, -1)) if (isSchoolDay(d)) out.unshift(d);
+  return out;
+}
+
+/** The school days of the "last school days" block: the latest finished UTC days. */
+export const reportDays = (nowMs: number): string[] => lastSchoolDays(addDays(dayOf(nowMs), -1), LAST_DAYS);
+
+/**
+ * The weeks the page shows, given the last complete local day. Weeks run Monday to Sunday.
+ *   current    the latest complete week with a school day
+ *   reference  the `shown` full school weeks (five school days) before it, oldest first
+ *   so_far     the week in progress, once one of its school days is complete
+ */
+export function planWeeks(through: string, shown: number) {
+  const done: string[] = [];
+  let soFar: string | null = null;
+  for (let w = LOCAL_DAYS_FROM; w <= through; w = addDays(w, 7)) {
+    const days = schoolDays(w);
+    if (days.length === 0) continue;
+    if (addDays(w, 6) <= through) done.push(w);
+    else if (days[0]! <= through) soFar = w;
+  }
+  const current = done.pop() ?? null;
+  return { reference: done.filter((w) => schoolDays(w).length === 5).slice(-shown), current, so_far: soFar };
+}
+
+// ------------------------------------------------------------------ arithmetic
+
+const pct = (y: number, n: number): number | null => (n > 0 ? Math.round((1000 * y) / n) / 10 : null);
+const sum = (xs: readonly number[]): number => xs.reduce((a, b) => a + b, 0);
+const defined = <T>(x: T | undefined): x is T => x !== undefined;
+const byKey = ([a]: readonly [string, unknown], [b]: readonly [string, unknown]): number => (a < b ? -1 : 1);
+
+export function median(xs: readonly number[]): number | null {
+  if (xs.length === 0) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+}
+
+interface Range {
+  min?: number;
+  max?: number;
+}
+export const outside = (v: number, r: Range): boolean => (r.min !== undefined && v < r.min) || (r.max !== undefined && v > r.max);
+
+/** Real new players who share a first day, referrer class and device. */
+export interface CohortCell {
+  day0: string;
+  /** google | direct | other, from the referrer host stored when the player was created. */
+  ref: string;
+  device: string;
+  n: number;
+  /** Combined on day 0. */
+  activated: number;
+  /** Active on any of days 1-7. */
+  ret7: number;
+  /** Active on any of days 7-13. */
+  week2: number;
+}
+
+/** New players, day-0 activation and returns of `cells`. A return counts once its days are over on `through`. */
+export function cohortStats(cells: readonly CohortCell[], through: string) {
+  const total = (xs: readonly CohortCell[], f: (c: CohortCell) => number) => sum(xs.map(f));
+  const r7 = cells.filter((c) => addDays(c.day0, 7) <= through);
+  const w2 = cells.filter((c) => addDays(c.day0, 13) <= through);
+  const n = total(cells, (c) => c.n);
+  const activated = total(cells, (c) => c.activated);
+  return {
+    new_players: n,
+    activated,
+    activated_pct: pct(activated, n),
+    any7_n: total(r7, (c) => c.n),
+    any7_y: total(r7, (c) => c.ret7),
+    any7_pct: pct(total(r7, (c) => c.ret7), total(r7, (c) => c.n)),
+    /** Days 1-7 are over for every player. */
+    any7_complete: n > 0 && total(r7, (c) => c.n) === n,
+    week2_n: total(w2, (c) => c.n),
+    week2_y: total(w2, (c) => c.week2),
+    week2_pct: pct(total(w2, (c) => c.week2), total(w2, (c) => c.n)),
+  };
+}
+
+/** `cohortStats` per group, in key order. */
+function cohortTable<K extends Record<string, string>>(cells: readonly CohortCell[], through: string, keysOf: (c: CohortCell) => K) {
+  const groups = new Map<string, { keys: K; cells: CohortCell[] }>();
+  for (const c of cells) {
+    const keys = keysOf(c);
+    const id = Object.values(keys).join("|");
+    (groups.get(id) ?? groups.set(id, { keys, cells: [] }).get(id)!).cells.push(c);
+  }
+  return [...groups].sort(byKey).map(([, g]) => ({ ...g.keys, ...cohortStats(g.cells, through) }));
+}
+
+/** School days with under 60% of the active players of the school days around them (two each side). */
+export function quietDays(days: readonly { day: string; active: number }[]): { day: string; active: number; around: number }[] {
+  const out: { day: string; active: number; around: number }[] = [];
+  days.forEach((d, i) => {
+    const near = [days[i - 2], days[i - 1], days[i + 1], days[i + 2]].filter(defined).map((x) => x.active);
+    const around = median(near);
+    if (near.length >= 2 && around !== null && d.active < 0.6 * around) out.push({ ...d, around });
+  });
+  return out;
+}
+
+/** `stat:<name>:<UTC day index>` or `rl:budget.<name>:all:<UTC day index>`; null for any other key. */
+export function parseDayCounter(key: string): { kind: "stat" | "budget"; name: string; day: string } | null {
+  const m = /^(?:stat:(.+)|rl:budget\.([^:]+):all):(\d+)$/.exec(key);
+  if (!m) return null;
+  const day = dayOf(Number(m[3]) * DAY);
+  // The index of a window longer than a day is far smaller: it would read as a day decades ago.
+  if (day < "2026-01-01") return null;
+  return m[1] !== undefined ? { kind: "stat", name: m[1], day } : { kind: "budget", name: m[2]!, day };
+}
+
+/**
+ * One UTC day of model calls. `calls` are the charges to budget.llm: one per new combination,
+ * made before the model call and kept when it fails. `llm` holds the day's stat:llm:* counters
+ * without the prefix; `counted` says they cover the whole day (they began part-way through their
+ * first day). Until then the failures are derived: calls minus new recipes minus fizzles.
+ */
+export function llmDay(day: string, calls: number, newRecipes: number, fizzles: number, llm: ReadonlyMap<string, number>, counted: boolean) {
+  const failed = counted ? sum([...llm].filter(([name]) => name.startsWith("fail:")).map(([, n]) => n)) : Math.max(0, calls - newRecipes - fizzles);
+  return {
+    day,
+    calls,
+    new_recipes: newRecipes,
+    fizzles,
+    failed,
+    failed_pct: pct(failed, calls),
+    source: counted ? "counters" : "derived",
+    hedged: llm.get("hedged") ?? 0,
+    hedge_won: llm.get("hedge_won") ?? 0,
+    late: llm.get("late") ?? 0,
+  };
+}
+
+interface GaDay {
+  day: string;
+  combining_users: number;
+  /** Users with a combine_failed whose code is not "fizzled". */
+  error_users: number;
+  error_events: number;
+  /** Users a limit refused, by rule; "platform" is Netlify's per-address rule. */
+  limits: { limit: string; users: number; events: number }[];
+}
+
+/** One GA day from its three reports: combining users, users with a real error, users by limit. */
+export function gaDay(day: string, reports: readonly GaReport[]): GaDay {
+  const [combine, errors, limits] = reports.map((r) => gaRows(r).rows);
+  return {
+    day,
+    combining_users: Number(combine?.[0]?.totalUsers ?? 0),
+    error_users: Number(errors?.[0]?.totalUsers ?? 0),
+    error_events: Number(errors?.[0]?.eventCount ?? 0),
+    limits: (limits ?? [])
+      .map((r) => ({ limit: String(r["customEvent:limit"] ?? ""), users: Number(r.totalUsers), events: Number(r.eventCount) }))
+      .filter((r) => r.limit !== "" && r.limit !== "(not set)"),
+  };
+}
+
+// ------------------------------------------------------------------ the page's data
+
+/** What the queries return (aggregates only). */
+export interface Raw {
+  cohort: CohortCell[];
+  /**
+   * Per local day: active players, those first seen 7 or more days earlier (legacy players always
+   * are), and the bootstraps and server-answered combines of every player row, crawlers included.
+   */
+  activity: { day: string; active: number; returning: number; loads: number; combines: number }[];
+  /** Networks with 10 or more players who combined on a weekday of the week, and those players. */
+  schools: { week: string; schools: number; players: number }[];
+  counters: { key: string; count: number }[];
+  /** New llm recipes per UTC day. */
+  recipes: { day: string; n: number }[];
+  /** World-firsts per UTC day, and those painted within an hour. */
+  worldFirsts: { day: string; n: number; painted: number }[];
+  /** Element reports of the last 7 days. */
+  reports: { name: string; status: string; reason: string | null }[];
+  ga: GaDay[] | null;
+  /** Why `ga` is null. */
+  gaNote: string | null;
+}
+
+type Checkin = ReturnType<typeof build>;
+type Week = Checkin["weeks"][number];
+type SchoolDay = Checkin["days"][number];
+
+const ART_RULE = /^(image\.|budget\.image)/;
+
+/** Everything the page and --json hold, as of `nowMs`. */
+export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: number }) {
+  const today = dayOf(nowMs);
+  const through = lastLocalDay(nowMs);
+  const utcThrough = addDays(today, -1);
+  const plan = planWeeks(through, opts.weeks);
+
+  const budgets = new Map<string, Record<string, number>>();
+  const stats = new Map<string, Map<string, number>>();
+  for (const c of raw.counters) {
+    const p = parseDayCounter(c.key);
+    if (!p) continue;
+    if (p.kind === "budget") (budgets.get(p.day) ?? budgets.set(p.day, {}).get(p.day)!)[p.name] = c.count;
+    else (stats.get(p.day) ?? stats.set(p.day, new Map()).get(p.day)!).set(p.name, c.count);
+  }
+  /** The day's counters of one family, keyed by the rest of the name. */
+  const family = (day: string, prefix: string) =>
+    new Map([...(stats.get(day) ?? [])].filter(([name]) => name.startsWith(prefix)).map(([name, n]) => [name.slice(prefix.length), n]));
+
+  const firstLlmStat = [...stats].filter(([, m]) => [...m.keys()].some((name) => name.startsWith("llm:"))).map(([day]) => day).sort()[0];
+  const recipes = new Map(raw.recipes.map((r) => [r.day, r.n]));
+  const llm = [...budgets]
+    .filter(([, b]) => b.llm !== undefined)
+    .sort(byKey)
+    .map(([day, b]) => {
+      // A protected recipe that fizzles never reaches the model.
+      const fizzles = sum([...family(day, "fizzle:")].filter(([reason]) => reason !== "protected_unusable").map(([, n]) => n));
+      return llmDay(day, b.llm!, recipes.get(day) ?? 0, fizzles, family(day, "llm:"), firstLlmStat !== undefined && day > firstLlmStat);
+    });
+  const llmOn = new Map(llm.map((x) => [x.day, x]));
+  const art = raw.worldFirsts.map((x) => ({ day: x.day, world_firsts: x.n, painted_1h: x.painted, painted_1h_pct: pct(x.painted, x.n) }));
+  const artOn = new Map(art.map((x) => [x.day, x]));
+  const activityOn = new Map(raw.activity.map((a) => [a.day, a]));
+  const schoolsOn = new Map(raw.schools.map((x) => [x.week, x.schools]));
+  const cells = raw.cohort.filter((c) => c.day0 <= through);
+
+  const mondays: string[] = [];
+  for (let w = LOCAL_DAYS_FROM; w <= through; w = addDays(w, 7)) mondays.push(w);
+  const weeks = mondays.map((week) => {
+    // The per-school-day and per-call figures cover the school days that are complete.
+    const done = schoolDays(week).filter((d) => d <= through);
+    const complete = addDays(week, 6) <= through;
+    const mine = cells.filter((c) => weekOf(c.day0) === week);
+    const all = cohortStats(mine, through);
+    const google = cohortStats(mine.filter((c) => c.ref === "google"), through);
+    const direct = cohortStats(mine.filter((c) => c.ref === "direct"), through);
+    const calls = done.map((d) => llmOn.get(d)).filter(defined);
+    const painted = done.map((d) => artOn.get(d)).filter(defined);
+    return {
+      week,
+      school_days: schoolDays(week).length,
+      school_days_done: done.length,
+      complete,
+      active_per_school_day: median(done.map((d) => activityOn.get(d)?.active ?? 0)),
+      returning_per_school_day: median(done.map((d) => activityOn.get(d)?.returning ?? 0)),
+      ...all,
+      /** Share of the new activated players who came from Google. */
+      google_share_pct: pct(google.activated, all.activated),
+      google_new: google.new_players,
+      google_activated_pct: google.activated_pct,
+      direct_new: direct.new_players,
+      direct_activated_pct: direct.activated_pct,
+      schools: complete ? (schoolsOn.get(week) ?? 0) : null,
+      llm_calls: sum(calls.map((x) => x.calls)),
+      llm_failed: sum(calls.map((x) => x.failed)),
+      llm_failed_pct: pct(sum(calls.map((x) => x.failed)), sum(calls.map((x) => x.calls))),
+      world_firsts: sum(painted.map((x) => x.world_firsts)),
+      painted_1h_pct: pct(sum(painted.map((x) => x.painted_1h)), sum(painted.map((x) => x.world_firsts))),
+    };
+  });
+
+  const gaOn = new Map((raw.ga ?? []).map((g) => [g.day, g]));
+  const days = reportDays(nowMs).map((day) => {
+    const g = gaOn.get(day);
+    return {
+      day,
+      llm_calls: llmOn.get(day)?.calls ?? null,
+      llm_failed_pct: llmOn.get(day)?.failed_pct ?? null,
+      ga_error_users_pct: g ? pct(g.error_users, g.combining_users) : null,
+      ga_platform_users: g ? (g.limits.find((l) => l.limit === "platform")?.users ?? 0) : null,
+      /** GA keeps processing a day for about 48 hours. */
+      ga_processing: day > addDays(today, -3),
+      world_firsts: artOn.get(day)?.world_firsts ?? null,
+      painted_1h_pct: artOn.get(day)?.painted_1h_pct ?? null,
+      images_used: budgets.get(day)?.image ?? null,
+    };
+  });
+
+  // Hedging on the same school days, from the day the stat:llm:* counters begin. That day misses
+  // the hours before the deploy that added them, so its shares read a little low.
+  const hedgeDays = days.map((d) => llmOn.get(d.day)).filter(defined).filter((x) => firstLlmStat !== undefined && x.day >= firstLlmStat);
+  const hedgeCalls = sum(hedgeDays.map((x) => x.calls));
+  const hedged = sum(hedgeDays.map((x) => x.hedged));
+  const hedging =
+    hedgeDays.length === 0
+      ? null
+      : {
+          from: hedgeDays[0]!.day,
+          to: hedgeDays.at(-1)!.day,
+          hedged_pct: pct(hedged, hedgeCalls),
+          hedge_won_pct: pct(sum(hedgeDays.map((x) => x.hedge_won)), hedged),
+          late_pct: pct(sum(hedgeDays.map((x) => x.late)), hedgeCalls),
+        };
+
+  // Denials on the same school days, art rules aside (row 8 covers art). The counters count
+  // events; players per rule exist only in GA, so the order is by GA users when there are any.
+  const denied = new Map<string, { rule: string; events: number; ga_users: number | null }>();
+  for (const d of days) {
+    for (const [rule, n] of family(d.day, "denied:")) {
+      if (ART_RULE.test(rule)) continue;
+      const row = denied.get(rule) ?? { rule, events: 0, ga_users: raw.ga ? 0 : null };
+      row.events += n;
+      if (row.ga_users !== null) row.ga_users += gaOn.get(d.day)?.limits.find((l) => l.limit === rule)?.users ?? 0;
+      denied.set(rule, row);
+    }
+  }
+
+  const inappropriate = raw.reports.filter((r) => r.reason === "inappropriate");
+
+  const costDays = Array.from({ length: 7 }, (_, i) => addDays(utcThrough, i - 6));
+  const images = sum(costDays.map((d) => budgets.get(d)?.image ?? 0));
+  const modelCalls = sum(costDays.map((d) => budgets.get(d)?.llm ?? 0));
+  const usd = images * IMAGE_USD + modelCalls * LLM_CALL_USD;
+
+  // Function calls the database can count: bootstraps, answered combines, fizzled, failed and
+  // refused calls, and art requests that started or were deferred. Polls for art in progress,
+  // image files, /daily and sorting are not counted, so this is a floor.
+  const functionCalls = (from: string, to: string): number => {
+    const within = (day: string) => day >= from && day <= to;
+    let n = sum(raw.activity.filter((a) => within(a.day)).map((a) => a.loads + a.combines));
+    n += sum(llm.filter((x) => within(x.day)).map((x) => x.failed));
+    for (const [day, counters] of stats) {
+      if (!within(day)) continue;
+      for (const [name, count] of counters) {
+        if (name.startsWith("fizzle:") || name.startsWith("art:") || (name.startsWith("denied:") && !ART_RULE.test(name.slice("denied:".length)))) n += count;
+      }
+    }
+    return n;
+  };
+  const last30 = functionCalls(addDays(today, -30), utcThrough);
+
+  const firstWeek = plan.reference[0] ?? plan.current ?? plan.so_far ?? through;
+  const firstShown = days[0] && days[0].day < firstWeek ? days[0].day : firstWeek;
+  const notes = quietDays(lastSchoolDays(through, Infinity).map((day) => ({ day, active: activityOn.get(day)?.active ?? 0 })))
+    .filter((q) => q.day >= firstShown)
+    .map((q) => `${named(q.day)} had ${int(q.active)} active players, ${Math.round((100 * q.active) / q.around)}% of the school days around it. If schools were closed, add it to CLOSURES in scripts/analytics/checkin.ts.`);
+  const derived = llm.filter((x) => x.source === "derived" && x.day <= utcThrough).at(-1);
+  if (derived && derived.day >= firstShown) notes.push(`Failed model calls through ${md(derived.day)} are derived: calls minus new recipes minus fizzles.`);
+  if (raw.gaNote) notes.push(raw.gaNote);
+
+  const statRows: Record<string, { day: string; name: string; n: number }[]> = {};
+  for (const [day, counters] of [...stats].sort(byKey)) {
+    for (const [name, n] of [...counters].sort(byKey)) (statRows[name.split(":")[0]!] ??= []).push({ day, name, n });
+  }
+
+  return {
+    generated_at: new Date(nowMs).toISOString(),
+    local_days_through: through,
+    utc_days_through: utcThrough,
+    image_daily_cap: opts.imageCap,
+    plan,
+    weeks,
+    days,
+    hedging,
+    denials: [...denied.values()].sort((a, b) => (b.ga_users ?? 0) - (a.ga_users ?? 0) || b.events - a.events).slice(0, 4),
+    reports: {
+      reports: raw.reports.length,
+      inappropriate: inappropriate.length,
+      inappropriate_elements: [...new Map(inappropriate.map((r) => [r.name, r.status]))].map(([name, status]) => ({ name, status })),
+    },
+    cost: {
+      from: costDays[0]!,
+      to: utcThrough,
+      images,
+      image_usd: IMAGE_USD,
+      model_calls: modelCalls,
+      model_call_usd: LLM_CALL_USD,
+      total_usd: Math.round(100 * usd) / 100,
+      per_30_days_usd: Math.round((usd * 30) / 7),
+    },
+    function_calls: {
+      month: today.slice(0, 7),
+      month_to_date: functionCalls(`${today.slice(0, 7)}-01`, today),
+      last_30_days: last30,
+      monthly_allowance: FUNCTION_CALLS_PER_MONTH,
+      last_30_days_pct: pct(last30, FUNCTION_CALLS_PER_MONTH),
+    },
+    notes,
+    cohorts_by_day: cohortTable(cells, through, (c) => ({ day0: c.day0 })),
+    cohorts_by_ref_class: cohortTable(cells, through, (c) => ({ week: weekOf(c.day0), ref: c.ref })),
+    cohorts_by_device: cohortTable(cells, through, (c) => ({ week: weekOf(c.day0), device: c.device })),
+    daily_activity: raw.activity.map((a) => ({ ...a, complete: a.day <= through })),
+    schools_by_week: raw.schools.filter((x) => addDays(x.week, 6) <= through),
+    llm_by_day: llm,
+    art_by_day: art,
+    budgets_by_day: [...budgets].sort(byKey).map(([day, used]) => ({ day, ...used })),
+    /** The server's stat counters by family (the name's first part): denied, fizzle, art, pow, llm. */
+    stats: statRows,
+    ga_by_day: raw.ga,
+  };
+}
+
+// ------------------------------------------------------------------ the page
+
+const int = (v: number): string => Math.round(v).toLocaleString("en-US");
+const pc0 = (v: number): string => `${Math.round(v)}%`;
+const pc1 = (v: number): string => `${v.toFixed(1)}%`;
+const count = (n: number, noun: string): string => `${int(n)} ${noun}${n === 1 ? "" : "s"}`;
+const md = (day: string): string => day.slice(5);
+const named = (day: string): string => `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][weekday(day)]} ${md(day)}`;
+const monthName = (month: string): string => new Date(`${month}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
+
+/** One printed row over columns of `T` (weeks or school days). */
+interface Line<T> {
+  label: string;
+  value: (x: T) => number | null;
+  show: (v: number) => string;
+  /** The normal range, given the median of the reference columns (null when there are none). */
+  normal?: (reference: number | null) => Range | null;
+  /** Columns whose value may be marked; every column when absent. */
+  marks?: (x: T) => boolean;
+  /** Columns shown with "~". */
+  partial?: (x: T) => boolean;
+}
+interface Cell {
+  text: string;
+  mark?: boolean;
+}
+
+function rangeText(r: Range, show: (v: number) => string): string {
+  const end = (v: number) => show(v).replace(".0%", "%");
+  return r.min !== undefined && r.max !== undefined ? `${end(r.min)} to ${end(r.max)}` : r.min !== undefined ? `at least ${end(r.min)}` : `up to ${end(r.max!)}`;
+}
+
+/** A line's cells: its label, one value per column (marked when `fresh` and outside the range) and the range. */
+function cellsOf<T>(line: Line<T>, columns: readonly T[], reference: readonly T[], fresh: (x: T) => boolean): Cell[] {
+  const range = line.normal?.(median(reference.slice(-4).map(line.value).filter((v) => v !== null))) ?? null;
+  const values = columns.map((x): Cell => {
+    const v = line.value(x);
+    if (v === null) return { text: "-" };
+    return { text: line.show(v) + (line.partial?.(x) ? "~" : ""), mark: range !== null && fresh(x) && (line.marks?.(x) ?? true) && outside(v, range) };
+  });
+  return [{ text: line.label }, ...values, { text: range ? rangeText(range, line.show) : line.normal ? "no reference yet" : "" }];
+}
+
+/** Align rows of cells: the first and last columns to the left, the values to the right with a slot for "!". */
+function align(rows: readonly Cell[][]): string[] {
+  const label = Math.max(...rows.map((r) => r[0]!.text.length));
+  const value = Math.max(...rows.flatMap((r) => r.slice(1, -1).map((c) => c.text.length)));
+  return rows.map((r) =>
+    r
+      .map((c, i) => (i === 0 ? c.text.padEnd(label) : i === r.length - 1 ? `  ${c.text}` : `  ${c.text.padStart(value)}${c.mark ? " !" : "  "}`))
+      .join("")
+      .trimEnd(),
+  );
+}
+
+const againstReference = (range: (ref: number) => Range) => (ref: number | null) => (ref === null ? null : range(ref));
+const fullWeek = (w: Week): boolean => w.complete && w.school_days === 5;
+const threeDays = (w: Week): boolean => w.school_days_done >= 3;
+const WEEK_LINES: readonly Line<Week>[] = [
+  { label: "1 Active players per school day", value: (w) => w.active_per_school_day, show: int, normal: againstReference((ref) => ({ min: NORMAL.playersFloor * ref })), marks: threeDays },
+  { label: "2 New activated players", value: (w) => w.activated, show: int, normal: againstReference((ref) => ({ min: (1 - NORMAL.newPlayersBand) * ref, max: (1 + NORMAL.newPlayersBand) * ref })), marks: fullWeek },
+  { label: "    all new players", value: (w) => w.new_players, show: int },
+  { label: "    Google-referred share", value: (w) => w.google_share_pct, show: pc0 },
+  { label: "3 Day-0 activation, Google-referred", value: (w) => w.google_activated_pct, show: pc0, normal: () => NORMAL.activationGoogle, marks: (w) => w.google_new >= MIN_RATE_N },
+  { label: "    direct", value: (w) => w.direct_activated_pct, show: pc0, normal: () => NORMAL.activationDirect, marks: (w) => w.direct_new >= MIN_RATE_N },
+  { label: "4 Any return in days 1-7", value: (w) => w.any7_pct, show: pc1, normal: () => NORMAL.anyReturn, marks: (w) => w.any7_n >= MIN_RATE_N, partial: (w) => !w.any7_complete },
+  { label: "5 Returning players per school day", value: (w) => w.returning_per_school_day, show: int, normal: againstReference((ref) => ({ min: NORMAL.playersFloor * ref })), marks: threeDays },
+  { label: "6 Schools active (10+ combining)", value: (w) => w.schools, show: int, normal: againstReference((ref) => ({ min: Math.floor(ref - NORMAL.schoolsDrop) + 1 })), marks: fullWeek },
+  { label: "7 Failed model calls", value: (w) => w.llm_failed_pct, show: pc1, normal: () => NORMAL.failedCalls },
+  { label: "8 World-firsts painted within 1 h", value: (w) => w.painted_1h_pct, show: pc0, normal: () => NORMAL.paintedInHour },
+];
+
+const dayLines = (c: Checkin): Line<SchoolDay>[] => [
+  { label: "7 Model calls", value: (d) => d.llm_calls, show: int },
+  { label: "    failed", value: (d) => d.llm_failed_pct, show: pc1, normal: () => NORMAL.failedCalls },
+  ...(c.ga_by_day
+    ? [
+        { label: "    GA users with a real error", value: (d: SchoolDay) => d.ga_error_users_pct, show: pc0, normal: () => NORMAL.gaErrorUsers, partial: (d: SchoolDay) => d.ga_processing },
+        { label: "    GA platform-limited users", value: (d: SchoolDay) => d.ga_platform_users, show: int, normal: () => NORMAL.platformLimitedUsers, partial: (d: SchoolDay) => d.ga_processing },
+      ]
+    : []),
+  { label: "8 World-firsts painted within 1 h", value: (d) => d.painted_1h_pct, show: pc0, normal: () => NORMAL.paintedInHour },
+  { label: `    images used of ${int(c.image_daily_cap)}`, value: (d) => d.images_used, show: int },
+];
+
+/** The page, as plain text. */
+export function render(c: Checkin): string {
+  const out = [
+    `Infinite Alchemy check-in, ${c.generated_at.slice(0, 16).replace("T", " ")} UTC`,
+    `Local days are complete through ${named(c.local_days_through)}, UTC days through ${named(c.utc_days_through)}.`,
+    `"!" is outside the normal range, "~" is still filling in, "-" is no data.`,
+    "",
+  ];
+  const week = (w: string) => c.weeks.find((x) => x.week === w)!;
+  const reference = c.plan.reference.map(week);
+  const fresh = [c.plan.current, c.plan.so_far].filter((w) => w !== null).map(week);
+  const columns = [...reference, ...fresh];
+  if (columns.length > 0) {
+    const role = (w: Week) => (w.week === c.plan.so_far ? "so far" : w.week === c.plan.current ? "latest" : "reference");
+    out.push(
+      ...align([
+        [{ text: "Week of" }, ...columns.map((w) => ({ text: md(w.week) })), { text: "Normal" }],
+        [{ text: "" }, ...columns.map((w) => ({ text: role(w) })), { text: "" }],
+        [{ text: "School days" }, ...columns.map((w) => ({ text: w.complete ? String(w.school_days) : `${w.school_days_done} of ${w.school_days}` })), { text: "" }],
+        ...WEEK_LINES.map((line) => cellsOf(line, columns, reference, (w) => fresh.includes(w))),
+      ]),
+      "",
+    );
+  }
+  const span = c.days.length > 0 ? `${md(c.days[0]!.day)} to ${md(c.days.at(-1)!.day)}` : null;
+  if (span) out.push(...align([[{ text: "School day (UTC)" }, ...c.days.map((d) => ({ text: md(d.day) })), { text: "Normal" }], ...dayLines(c).map((line) => cellsOf(line, c.days, [], () => true))]), "");
+
+  const h = c.hedging;
+  out.push(
+    h
+      ? `Model hedging, ${md(h.from)} to ${md(h.to)}: ${pc1(h.hedged_pct ?? 0)} of calls hedged, the hedge won ${pc0(h.hedge_won_pct ?? 0)} of those, ${pc1(h.late_pct ?? 0)} answered after 5 s.`
+      : "Model hedging: no stat:llm counters yet.",
+  );
+  const rules = c.denials.map((r) => `${r.rule} ${count(r.events, "event")}${r.ga_users === null ? "" : `, ${count(r.ga_users, "user")}`}`);
+  const users = c.ga_by_day ? " (users from GA, added up over the days)" : "";
+  out.push(span ? `Server denials, ${span}${users}: ${rules.join("; ") || "none"}. Art rules are in row 8.` : "Server denials: no school day yet.");
+  const r = c.reports;
+  const names = r.inappropriate_elements.map((e) => (e.status === "active" ? e.name : `${e.name} (${e.status})`)).join(", ");
+  out.push(`Element reports, last 7 days: ${r.reports === 0 ? "none" : r.inappropriate === 0 ? `${r.reports}, none marked inappropriate` : `${r.reports}, ${r.inappropriate} marked inappropriate: ${names}`}.`);
+  const k = c.cost;
+  out.push(
+    `Cost, ${md(k.from)} to ${md(k.to)}: ${int(k.images)} images at $${k.image_usd} and ${int(k.model_calls)} model calls at about $${k.model_call_usd} come to $${k.total_usd.toFixed(2)}, about $${int(k.per_30_days_usd)} per 30 days.`,
+  );
+  const f = c.function_calls;
+  out.push(
+    `Function calls, a floor from database counts: ${int(f.month_to_date)} so far in ${monthName(f.month)}, ${int(f.last_30_days)} in the last 30 days (${pc0(f.last_30_days_pct ?? 0)} of the ${int(f.monthly_allowance)} a month allowed).`,
+  );
+  if (c.notes.length > 0) out.push("", ...c.notes.map((n) => `Note: ${n}`));
+  return out.join("\n");
+}
+
+// ------------------------------------------------------------------ queries
+
+async function collect(db: pg.PoolClient, s: string, internal: string[]): Promise<Omit<Raw, "ga" | "gaNote">> {
+  const query = async <T extends pg.QueryResultRow>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
+  const real = "coalesce(p.acq_ua_class, '') <> 'bot' AND p.switched_away_at IS NULL AND NOT (p.public_id::STRING = ANY($1::STRING[]))";
+  const params = [internal, LOCAL_DAYS_FROM];
+
+  // One row per real new player: the first player_days day is day 0. A player whose first row
+  // comes long after creation is an old player returning, not a new one.
+  const cohort = await query<CohortCell>(
+    `WITH c AS (
+       SELECT p.id, p.acq_referrer, p.acq_ua_class, p.acq_touch, min(d.day) AS day0
+         FROM ${s}.players p JOIN ${s}.player_days d ON d.player_id = p.id
+        WHERE p.legacy_user_id IS NULL AND ${real}
+        GROUP BY p.id, p.created_at, p.acq_referrer, p.acq_ua_class, p.acq_touch
+       HAVING min(d.day) >= $2::DATE AND p.created_at >= min(d.day)::TIMESTAMPTZ - INTERVAL '2 days'
+     ), k AS (
+       SELECT c.day0,
+              CASE WHEN c.acq_referrer IS NULL THEN 'direct' WHEN c.acq_referrer LIKE '%google.%' THEN 'google' ELSE 'other' END AS ref,
+              -- iPadOS reports itself as a Mac; the touch hint tells them apart.
+              CASE WHEN c.acq_ua_class = 'mac' AND c.acq_touch THEN 'ipad' ELSE coalesce(c.acq_ua_class, 'unknown') END AS device,
+              d0.combines > 0 AS activated,
+              EXISTS (SELECT 1 FROM ${s}.player_days x WHERE x.player_id = c.id AND x.day > c.day0 AND x.day <= c.day0 + 7) AS ret7,
+              EXISTS (SELECT 1 FROM ${s}.player_days x WHERE x.player_id = c.id AND x.day >= c.day0 + 7 AND x.day <= c.day0 + 13) AS week2
+         FROM c JOIN ${s}.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0
+     )
+     SELECT day0::STRING AS day0, ref, device, count(*)::INT4 AS n, count(*) FILTER (WHERE activated)::INT4 AS activated,
+            count(*) FILTER (WHERE ret7)::INT4 AS ret7, count(*) FILTER (WHERE week2)::INT4 AS week2
+       FROM k GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
+    params,
+  );
+  const activity = await query<Raw["activity"][number]>(
+    `SELECT d.day::STRING AS day,
+            count(*) FILTER (WHERE ${real})::INT4 AS active,
+            count(*) FILTER (WHERE ${real} AND (p.legacy_user_id IS NOT NULL OR f.day0 <= d.day - 7))::INT4 AS "returning",
+            sum(d.loads)::INT4 AS loads, sum(d.combines)::INT4 AS combines
+       FROM ${s}.player_days d JOIN ${s}.players p ON p.id = d.player_id
+       JOIN (SELECT player_id, min(day) AS day0 FROM ${s}.player_days GROUP BY 1) f ON f.player_id = d.player_id
+      WHERE d.day >= $2::DATE GROUP BY 1 ORDER BY 1`,
+    params,
+  );
+  const schools = await query<Raw["schools"][number]>(
+    `SELECT week, count(*) FILTER (WHERE players >= 10)::INT4 AS schools, coalesce(sum(players) FILTER (WHERE players >= 10), 0)::INT4 AS players
+       FROM (
+         SELECT (d.day - ((extract(dow FROM d.day)::INT4 + 6) % 7))::STRING AS week, count(DISTINCT d.player_id) AS players
+           FROM ${s}.player_days d JOIN ${s}.players p ON p.id = d.player_id
+          WHERE d.day >= $2::DATE AND d.combines > 0 AND extract(dow FROM d.day) BETWEEN 1 AND 5
+            AND p.created_ip_hash IS NOT NULL AND ${real}
+          GROUP BY 1, p.created_ip_hash
+       ) GROUP BY 1 ORDER BY 1`,
+    params,
+  );
+  // Budget rows and daily stats are kept 90 days past their day.
+  const counters = await query<{ key: string; count: string }>(`SELECT key, count FROM ${s}.counters WHERE key LIKE 'stat:%' OR key LIKE 'rl:budget.%'`);
+  const recipes = await query<Raw["recipes"][number]>(
+    `SELECT created_at::DATE::STRING AS day, count(*)::INT4 AS n FROM ${s}.recipes
+      WHERE source = 'llm' AND created_at >= now() - INTERVAL '91 days' GROUP BY 1`,
+  );
+  // Every new element is a world-first. The last hour is left out: it has not had its hour yet.
+  const worldFirsts = await query<Raw["worldFirsts"][number]>(
+    `SELECT created_at::DATE::STRING AS day, count(*)::INT4 AS n,
+            count(*) FILTER (WHERE image_ready_at <= created_at + INTERVAL '1 hour')::INT4 AS painted
+       FROM ${s}.elements
+      WHERE source = 'llm' AND discovered_by IS NOT NULL AND created_at >= greatest($1::TIMESTAMPTZ, now() - INTERVAL '91 days')
+        AND created_at < now() - INTERVAL '1 hour'
+      GROUP BY 1 ORDER BY 1`,
+    [ART_TIMES_FROM],
+  );
+  // Element names only, never who reported.
+  const reports = await query<Raw["reports"][number]>(
+    `SELECT e.name, e.status, r.reason FROM ${s}.element_reports r JOIN ${s}.elements e ON e.id = r.element_id
+      WHERE r.created_at >= now() - INTERVAL '7 days' ORDER BY r.created_at`,
+  );
+  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, reports };
+}
+
+/** GA4, one request of three reports per day: combining users, users with a real error, users by limit. */
+async function gaDays(days: readonly string[]): Promise<GaDay[]> {
+  const post = await googleClient();
+  const url = `https://analyticsdata.googleapis.com/v1beta/properties/${process.env.GA4_PROPERTY_ID}:batchRunReports`;
+  const metrics = [{ name: "totalUsers" }, { name: "eventCount" }];
+  const event = (name: string) => ({ filter: { fieldName: "eventName", stringFilter: { value: name } } });
+  const notFizzled = { notExpression: { filter: { fieldName: "customEvent:code", stringFilter: { value: "fizzled" } } } };
+  const out: GaDay[] = [];
+  for (const day of days) {
+    const dateRanges = [{ startDate: day, endDate: day }];
+    const r = await post(url, {
+      requests: [
+        { dateRanges, metrics, dimensionFilter: event("combine") },
+        { dateRanges, metrics, dimensionFilter: { andGroup: { expressions: [event("combine_failed"), notFizzled] } } },
+        { dateRanges, dimensions: [{ name: "customEvent:limit" }], metrics, dimensionFilter: event("combine_failed") },
+      ],
+    });
+    if (r.error) throw new Error(r.error);
+    out.push(gaDay(day, (r.reports ?? []) as GaReport[]));
+  }
+  return out;
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({ options: { schema: { type: "string" }, json: { type: "string" }, weeks: { type: "string" } } });
+  const weeks = Number(values.weeks ?? 4);
+  if (!Number.isInteger(weeks) || weeks < 4) throw new Error("--weeks takes a whole number of reference weeks, 4 or more");
+  const s = resolveSchema(values.schema);
+  const nowMs = Date.now();
+  const internal = (process.env.ANALYTICS_INTERNAL_PLAYERS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+
+  const pool = createPool(1);
+  const db = await pool.connect();
+  let fromDb: Awaited<ReturnType<typeof collect>>;
+  try {
+    await db.query("SET default_transaction_read_only = on");
+    await db.query("SET TIME ZONE 'UTC'"); // created_at::DATE is then a UTC day, as the counters are
+    fromDb = await collect(db, s, internal);
+  } finally {
+    db.release();
+    await pool.end();
+  }
+
+  let ga: GaDay[] | null = null;
+  let gaNote: string | null = "No Google key, so the two GA rows are left out.";
+  if (hasGoogleKey() && process.env.GA4_PROPERTY_ID) {
+    try {
+      ga = await gaDays(reportDays(nowMs));
+      gaNote = null;
+    } catch (e) {
+      gaNote = `GA did not answer (${(e as Error).message.trim()}), so its two rows are left out.`;
+    }
+  }
+
+  const checkin = build({ ...fromDb, ga, gaNote }, nowMs, { weeks, imageCap: env.imageDailyCap });
+  console.log(render(checkin));
+  if (values.json) {
+    const file = path.resolve(values.json);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ schema: s, internal_players_excluded: internal.length, ...checkin }, null, 1));
+    console.log(`\nwrote ${file}`);
+  }
+}
+
+if (isMain(import.meta.url)) runMain(main);
