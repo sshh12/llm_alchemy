@@ -177,9 +177,9 @@ export function schoolSafety(name: string): SafetyVerdict {
 export const isSchoolSafe = (name: string): boolean => schoolSafety(name).ok;
 
 /**
- * Exact target names a human reviewer rejected (weekly read of the planned names, docs: spec
- * §9.2), compared by foldKey(nameKey(name)). The fast fix for a teacher-visible miss: add the name,
- * re-plan; check-challenges reports stored days that use one as broken ("challenge-deny").
+ * Exact target names a human reviewer rejected, compared by foldKey(nameKey(name)). The fast fix
+ * for a teacher-visible miss: add the name, then npm run db:check-challenges -- --days=N --fix
+ * (it reports stored days that use one as broken, "challenge-deny", and re-picks them).
  * Elements stay fully playable; they are only never challenge targets.
  */
 export const CHALLENGE_DENY: ReadonlySet<string> = new Set(
@@ -187,9 +187,9 @@ export const CHALLENGE_DENY: ReadonlySet<string> = new Set(
     // The game's pub, alcoholic cider, a cocktail without alcohol (made almost only via Cocktail),
     // and a park of war and disaster memorials (Nov 2026 plan review). The words stay allowed.
     "Bar", "Cider", "Mocktail", "Memorial Park",
-    // Interim teacher list until the classifier's teacher flag exists (spec §7): romance and
-    // reproduction, religious practice, disease, military acts and gear, adult media and finance,
-    // and adult abstractions kids don't know. Army, Witch, Ghost and Skeleton stay allowed (policy).
+    // Names a teacher might object to seeing projected: romance and reproduction, religious
+    // practice, disease, military acts and gear, adult media and finance, and adult abstractions
+    // kids don't know. Army, Witch, Ghost and Skeleton stay allowed (policy).
     "Marriage", "Honeymoon", "Matchmaker", "Massage", "Parent", "Child", "Date",
     "Prayer", "Worship", "Scripture", "Belief", "Nirvana",
     "Outbreak", "Infection", "Infestation", "Vaccine",

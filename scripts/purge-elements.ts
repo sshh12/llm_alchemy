@@ -12,20 +12,21 @@
 // Semantics (implemented in scripts/lib/purge.ts):
 // - Purge = soft delete: elements.status = 'quarantined', quarantine_reason = 'review', purge_run = <run id>.
 // - Never purged: starters, the target of any challenge day, the shortest derivations of the
-//   targets of every day that is "today" somewhere or is tomorrow's teaser (plus a 2 h margin;
-//   repickCutoff), protected recipes' elements.
+//   targets of every day in the frozen window ("today" somewhere, or the day after; plus a 2 h
+//   margin; repickCutoff), protected recipes' elements.
 // - Recipes whose result is removed -> 'quarantined' unless protected (the next combine re-rolls
 //   them: the existing heal path). Recipes that use a removed element -> 'quarantined' (dormant).
 // - Leaf cascade: active non-starter elements that were reachable from the starters before and
 //   are not after are quarantined with reason 'orphaned' (until stable). Elements that were
 //   already unreachable are left alone. depth/steps are recomputed for everything still reachable.
 //   Never-purge elements are never orphaned; if one becomes unreachable it is reported.
-// - Generated challenge days after tomorrow's teaser day (repickCutoff) that the purge BREAKS
-//   (check-challenges' broken definition, pred-v6: inactive, unreachable, tier-order, twin-trap,
-//   p-order, ...; never because pool membership moved) are re-picked with the same pools and
-//   picker as db:challenges (zero-completions check, one transaction, meta.replaced). Today, the
-//   teaser day and the past are never touched. After an apply: npm run db:depth -- --run, then
-//   npm run db:check-challenges -- --days=9 --fix (a purge raises steps).
+// - Generated challenge days after the frozen window (repickCutoff) that the purge BREAKS
+//   (check-challenges' broken definition: inactive, unreachable, twin-trap, ...; never because
+//   pool membership moved) are re-picked with the same pools and picker as db:challenges
+//   (zero-completions check, one transaction, meta.replaced). The frozen window and the past are
+//   never touched. After an apply: npm run db:depth -- --run, then
+//   npm run db:check-challenges -- --days=120 --fix. A purge raises steps: the check lists the
+//   days whose stored steps are now too low ("steps-raised").
 // - Each apply run gets an id (purge-YYYYMMDD-HHMMSS) in elements/recipes.purge_run and a summary
 //   in meta 'purge:<id>'. `restore --run <id>` reverses it (re-picked challenge days stay).
 //   If apply fails midway, `restore --run <id>` and then plan/apply again.
@@ -37,27 +38,12 @@ import { parseArgs, type ParseArgsConfig } from "node:util";
 import type pg from "pg";
 import type { Tier } from "../src/shared/api.ts";
 import { utcDay } from "../src/shared/dates.ts";
-import { completionsOn, configHash, gitSha, insertRows, nextReplaced, planHashOf, refuseWithoutMeta } from "./generate-challenges.ts";
-import {
-  buildCandidates,
-  buildPools,
-  checkDays,
-  liveWindow,
-  makeContext,
-  planDays,
-  TIERS,
-  type ChallengeTags,
-  type DayMeta,
-  type DayTargets,
-  type PlannedRow,
-  type PoolElement,
-  type StoredRow,
-} from "./lib/challenges.ts";
+import { completionsOn, gitSha, insertRows, nextReplaced } from "./generate-challenges.ts";
+import { buildCandidates, buildPools, checkDays, liveWindow, makeContext, planDays, TIERS, type DayTargets, type PlannedRow, type PoolElement, type StoredRow } from "./lib/challenges.ts";
 import { isMain, printTable } from "./lib/cli.ts";
 import { chunk, createPool, fmt, resolveSchema, retrying, withTx } from "./lib/db.ts";
 import { depthOf, knuthFixpoint, stepsOf, type Metric } from "./lib/graph.ts";
-import { computeReach, loadReachInputs, type Reach } from "./lib/reach.ts";
-import { columnExists, worldAsOf } from "./lib/world.ts";
+import { computeReach, loadReachInputs, type Reach, type ReachInputs } from "./lib/reach.ts";
 import {
   challengeWindow,
   checkVerdicts,
@@ -130,14 +116,12 @@ collisions, challenge days to re-pick, player libraries affected), writes a JSON
 --review-only previews using review verdicts alone (apply refuses such a plan).
 --no-cascade keeps elements that only junk made reachable active (players keep them); they
 become unreachable (depth/steps NULL) instead of being quarantined as orphans.`,
-  apply: `Usage: npm run db:purge -- apply --plan <file> [--dry-run] [--max-fraction 0.75] [--allow-no-meta] [--schema <name>]
+  apply: `Usage: npm run db:purge -- apply --plan <file> [--dry-run] [--max-fraction 0.75] [--schema <name>]
 
 Re-validates the plan against the current database (verdicts, never-purge set, cascade), then
 quarantines in batched transactions, re-picks affected future challenge days, records meta
 'purge:<run id>' and prints verification queries. --dry-run stops after the re-validation.
-Refuses to purge more than --max-fraction of the active non-starter elements. Refuses, before
-any write, when days need a re-pick and challenges.meta is missing (migration 0010), unless
---allow-no-meta; never when one of them is assigned to the challenge holdout.`,
+Refuses to purge more than --max-fraction of the active non-starter elements.`,
   restore: `Usage: npm run db:purge -- restore --run <purge-YYYYMMDD-HHMMSS> [--dry-run] [--schema <name>]
 
 Reverses an apply run: its elements back to active, its recipes back to active where the result
@@ -193,15 +177,13 @@ interface DbElement {
   recognizable: boolean | null;
   image_status: string | null;
   emoji: string | null;
-  notable: boolean;
-  challenge_tags?: ChallengeTags | null;
 }
 
 /**
  * The last day a purge may not re-pick (and whose targets' paths it protects): liveWindow's
- * frozenThrough, the day after the last day that is "today" anywhere, because its easy target is
- * already shown as tomorrow's teaser (contract C7), taken 2 h ahead (challengeWindow's margin) so
- * a day cannot freeze while a run is going. Always challengeWindow().last + 1.
+ * frozenThrough, the day after the last day that is "today" anywhere, taken 2 h ahead
+ * (challengeWindow's margin) so a day cannot freeze while a run is going. Always
+ * challengeWindow().last + 1.
  */
 function repickCutoff(now = new Date()): string {
   return liveWindow(new Date(now.getTime() + 2 * 3_600_000)).frozenThrough;
@@ -218,13 +200,10 @@ interface State {
   graph: PurgeRecipe[];
   before: { depth: Metric; steps: Metric };
   challenges: ChallengeDay[];
-  /** The same days with generator and meta (pred-v6 checks and re-picks). */
+  /** The same days with generator and meta (checks and re-picks). */
   stored: StoredRow[];
-  hasMeta: boolean;
   /** Reach as of loading (scripts/lib/reach.ts); null unless loadState was asked for it (plan, apply). */
   reach: Reach | null;
-  /** Max recipe created_at (meta.worldAsOf of re-picked days); "" unless loaded with reach. */
-  worldAsOf: string;
   window: { first: string; last: string };
   protect: Map<string, NeverPurgeKind[]>;
   /** Database clock when loading started. */
@@ -232,8 +211,8 @@ interface State {
 }
 
 /**
- * Load the purge state. `reach` (plan and apply only: the commands that call analyze) also reads
- * the reach counts as of loadedAt and the world's max recipe created_at, in ONE read-only
+ * Load the purge state (needs migration 0010 for challenges.meta). `reach` (plan and apply only:
+ * the commands that call analyze) also reads the reach counts as of loadedAt, in ONE read-only
  * transaction on its own connection; the reach queries filter everything by `< loadedAt`, so they
  * describe the same instant as the other reads.
  */
@@ -241,16 +220,13 @@ async function loadState(pool: pg.Pool, schema: string, { follower, reach: withR
   const aost = follower ? "AS OF SYSTEM TIME follower_read_timestamp()" : "";
   const t0 = performance.now();
   const loadedAt = (await pool.query<{ now: Date }>("SELECT now() AS now")).rows[0]!.now;
-  const [hasTags, hasMeta] = await Promise.all([columnExists(pool, schema, "elements", "challenge_tags"), columnExists(pool, schema, "challenges", "meta")]);
   const [els, recs, chs, reachInputs] = await Promise.all([
-    pool.query<DbElement>(
-      `SELECT id, name, status, is_starter, depth, steps, recognizable, image_status, emoji, notable${hasTags ? ", challenge_tags" : ""} FROM ${schema}.elements ${aost}`,
-    ),
+    pool.query<DbElement>(`SELECT id, name, status, is_starter, depth, steps, recognizable, image_status, emoji FROM ${schema}.elements ${aost}`),
     pool.query<{ id: string; ingredient_ids: string[]; result_id: string; protected: boolean }>(
       `SELECT id, ingredient_ids, result_id, protected FROM ${schema}.recipes ${aost} WHERE status = 'active'`,
     ),
-    pool.query<{ day: string; easy_id: string; hard_id: string; expert_id: string; source: string; generator: string | null; meta?: DayMeta | null }>(
-      `SELECT day::STRING AS day, easy_id::STRING AS easy_id, hard_id::STRING AS hard_id, expert_id::STRING AS expert_id, source, generator${hasMeta ? ", meta" : ""}
+    pool.query<{ day: string; easy_id: string; hard_id: string; expert_id: string; source: string; generator: string | null; meta: StoredRow["meta"] }>(
+      `SELECT day::STRING AS day, easy_id::STRING AS easy_id, hard_id::STRING AS hard_id, expert_id::STRING AS expert_id, source, generator, meta
          FROM ${schema}.challenges ${aost} ORDER BY day`,
     ),
     withReach ? loadReachSnapshot(pool, schema, loadedAt) : Promise.resolve(null),
@@ -265,8 +241,8 @@ async function loadState(pool: pg.Pool, schema: string, { follower, reach: withR
   const starters = active.filter((e) => e.isStarter).map((e) => e.id);
   const before = { depth: knuthFixpoint(starters, graph, depthOf), steps: knuthFixpoint(starters, graph, stepsOf) };
   const challenges: ChallengeDay[] = chs.rows.map((c) => ({ day: c.day, source: c.source, targets: { easy: c.easy_id, hard: c.hard_id, expert: c.expert_id } }));
-  const stored: StoredRow[] = chs.rows.map((c) => ({ day: c.day, source: c.source, generator: c.generator, targets: { easy: c.easy_id, hard: c.hard_id, expert: c.expert_id }, meta: c.meta ?? null }));
-  const reach = reachInputs ? computeReach(reachInputs.inputs) : null;
+  const stored: StoredRow[] = chs.rows.map((c) => ({ day: c.day, source: c.source, generator: c.generator, targets: { easy: c.easy_id, hard: c.hard_id, expert: c.expert_id }, meta: c.meta }));
+  const reach = reachInputs ? computeReach(reachInputs) : null;
   const window = { first: challengeWindow().first, last: repickCutoff() };
   const protect = neverPurge({ elements: active, recipes, challenges, window, graph, metrics: before });
   console.log(
@@ -274,17 +250,16 @@ async function loadState(pool: pg.Pool, schema: string, { follower, reach: withR
       `${fmt(recipes.length)} active recipes (${fmt(graph.length)} live), ${fmt(challenges.length)} challenge days ` +
       `in ${((performance.now() - t0) / 1000).toFixed(1)}s${follower ? " (follower read)" : ""}`,
   );
-  return { all, active, activeIds, recipes, graph, before, challenges, stored, hasMeta, reach, worldAsOf: reachInputs?.worldAsOf ?? "", window, protect, loadedAt };
+  return { all, active, activeIds, recipes, graph, before, challenges, stored, reach, window, protect, loadedAt };
 }
 
-async function loadReachSnapshot(pool: pg.Pool, schema: string, asOf: Date): Promise<{ inputs: Awaited<ReturnType<typeof loadReachInputs>>; worldAsOf: string }> {
+async function loadReachSnapshot(pool: pg.Pool, schema: string, asOf: Date): Promise<ReachInputs> {
   const db = await pool.connect();
   try {
     await db.query("BEGIN TRANSACTION READ ONLY");
     const inputs = await loadReachInputs(db, schema, asOf);
-    const asOfWorld = await worldAsOf(db, schema);
     await db.query("COMMIT");
-    return { inputs, worldAsOf: asOfWorld };
+    return inputs;
   } catch (e) {
     await db.query("ROLLBACK").catch(() => {});
     throw e;
@@ -568,11 +543,11 @@ interface Analysis {
 }
 
 /**
- * The generator's world on one side of the purge: active elements with depth/steps from that
- * side's metrics (purges raise steps), live 2-ingredient recipes, the live recipes of every arity
- * (C5b safe routes), and reach as loaded.
+ * The generator's world on one side of the purge: active elements with that side's steps
+ * (purges raise steps), live 2-ingredient recipes, the live recipes of every arity (C5b safe
+ * routes), and reach as loaded.
  */
-function v6Context(s: State, elements: readonly PurgeElement[], metrics: { depth: Metric; steps: Metric }, pairs: readonly PurgeRecipe[], live: readonly PurgeRecipe[]) {
+function v6Context(s: State, elements: readonly PurgeElement[], steps: Metric, pairs: readonly PurgeRecipe[], live: readonly PurgeRecipe[]) {
   if (!s.reach) throw new Error("internal: loadState was called without reach");
   const pool: PoolElement[] = elements.map((e) => {
     const db = s.all.get(e.id);
@@ -581,12 +556,9 @@ function v6Context(s: State, elements: readonly PurgeElement[], metrics: { depth
       name: e.name,
       isStarter: e.isStarter,
       recognizable: e.recognizable,
-      depth: metrics.depth.value.get(e.id) ?? null,
-      steps: metrics.steps.value.get(e.id) ?? null,
+      steps: steps.value.get(e.id) ?? null,
       imageStatus: db?.image_status ?? null,
       emoji: db?.emoji ?? null,
-      notable: db?.notable ?? false,
-      tags: db?.challenge_tags ?? null,
     };
   });
   return makeContext({ elements: pool, recipes: pairs, allRecipes: live, reach: s.reach });
@@ -602,8 +574,8 @@ function analyze(s: State, direct: Iterable<string>, cascade = true): Analysis {
   const liveAfter = s.graph.filter((r) => afterIds.has(r.result) && r.ingredients.every((i) => afterIds.has(i)));
   const pairsBefore = s.graph.filter((r) => r.ingredients.length === 2);
   const pairsAfter = liveAfter.filter((r) => r.ingredients.length === 2);
-  const ctxBefore = v6Context(s, s.active, s.before, pairsBefore, s.graph);
-  const ctxAfter = v6Context(s, afterEls, effect.after, pairsAfter, liveAfter);
+  const ctxBefore = v6Context(s, s.active, s.before.steps, pairsBefore, s.graph);
+  const ctxAfter = v6Context(s, afterEls, effect.after.steps, pairsAfter, liveAfter);
   const future = s.stored.filter((c) => c.source === "generated" && c.day > cutoff);
   const brokenKeys = (issues: ReturnType<typeof checkDays>) => new Set(issues.filter((i) => i.severity === "broken").map((i) => `${i.day}:${i.tier}`));
   const before = brokenKeys(checkDays(future, ctxBefore, { today }));
@@ -625,22 +597,7 @@ function analyze(s: State, direct: Iterable<string>, cascade = true): Analysis {
     try {
       const { cands } = buildCandidates(ctxAfter);
       const { pools } = buildPools(cands);
-      const versions = new Map<string, number>();
-      for (const e of s.all.values()) if (e.challenge_tags?.v) versions.set(e.challenge_tags.v, (versions.get(e.challenge_tags.v) ?? 0) + 1);
-      const rows = planDays(ctxAfter, cands, pools, {
-        days: broken.map(([d]) => d),
-        stored: s.stored,
-        provenance: {
-          configHash: configHash(),
-          gitSha: gitSha(),
-          classifierVersion: [...versions].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "none",
-          pickedAt: new Date().toISOString(),
-          worldAsOf: s.worldAsOf || s.loadedAt.toISOString(),
-        },
-      }).rows;
-      // The same plan hash generate-challenges makePlan writes (days, targets, school-basis p).
-      const planHash = planHashOf(rows);
-      planned = rows.map((r) => ({ ...r, meta: { ...r.meta, planHash } }));
+      planned = planDays(ctxAfter, cands, pools, { days: broken.map(([d]) => d), stored: s.stored, gitSha: gitSha(), pickedAt: new Date().toISOString() }).rows;
       const byPlan = new Map(planned.map((r) => [r.day, r.targets]));
       regen = regen.map((r) => ({ ...r, new: byPlan.get(r.day) ?? null }));
     } catch (e) {
@@ -921,7 +878,7 @@ async function writeDepthSteps(pool: pg.Pool, schema: string, updates: { id: str
 }
 
 async function cmdApply(args: string[]) {
-  const v = parse("apply", args, { plan: { type: "string" }, "dry-run": { type: "boolean" }, "max-fraction": { type: "string" }, "allow-no-meta": { type: "boolean" } });
+  const v = parse("apply", args, { plan: { type: "string" }, "dry-run": { type: "boolean" }, "max-fraction": { type: "string" } });
   if (!v.plan) throw new UsageError(`missing --plan <file>\n\n${USAGE.apply}`);
   const maxFraction = v["max-fraction"] === undefined ? 0.75 : Number(v["max-fraction"]);
   if (!(maxFraction > 0 && maxFraction <= 1)) throw new UsageError("--max-fraction must be in (0, 1]");
@@ -971,19 +928,6 @@ async function cmdApply(args: string[]) {
       console.log("\nNothing to purge.");
       return;
     }
-    // Before any write: a re-pick without challenges.meta would lose meta.replaced (and a holdout
-    // day's pre-v6 targets); refuse the whole apply rather than purge and leave broken days.
-    try {
-      refuseWithoutMeta(
-        a.regen.filter((r) => r.new).map((r) => r.day),
-        s.hasMeta,
-        v["allow-no-meta"] ?? false,
-        "purge's challenge re-pick",
-      );
-    } catch (err) {
-      if (!dryRun) throw err;
-      console.warn(`  the apply would refuse: ${(err as Error).message}`);
-    }
     if (dryRun) {
       console.log(`\nDry run: nothing written. Would quarantine ${fmt(e.direct.length)} + ${fmt(e.orphans.length)} orphan(s), ${fmt(e.recipesByResult.length + e.recipesByIngredient.length)} recipe(s), re-pick ${a.regen.length} day(s).`);
       return;
@@ -1024,7 +968,7 @@ async function cmdApply(args: string[]) {
     const lateDone = late.length ? await quarantineRecipes(pool, schema, run, "recipes (created during the run)", late) : 0;
     const depthDone = await writeDepthSteps(pool, schema, e.updates);
 
-    // ---- re-pick affected future challenge days (cutoff re-checked now: never today, the teaser day or the past)
+    // ---- re-pick affected future challenge days (cutoff re-checked now: never the frozen window or the past)
     const cutoff = repickCutoff();
     const regen = a.regen.filter((r) => r.day > cutoff && r.new);
     if (regen.length < a.regen.length) console.warn(`  ${a.regen.length - regen.length} affected day(s) entered the live window during the run and were NOT re-picked`);
@@ -1041,7 +985,7 @@ async function cmdApply(args: string[]) {
         if ((del.rowCount ?? 0) !== days.length) throw new Error(`expected to delete ${days.length} generated day(s), deleted ${del.rowCount}; rolled back`);
         const old = new Map(s.stored.map((x) => [x.day, x]));
         const toWrite = rows.map((r) => ({ ...r, meta: { ...r.meta, replaced: nextReplaced(old.get(r.day) ?? null, `purge:${run}`, at) } }));
-        const ins = await insertRows(c, schema, toWrite, { hasMeta: s.hasMeta, onConflict: "error" });
+        const ins = await insertRows(c, schema, toWrite, "error");
         if (ins !== days.length) throw new Error(`expected to insert ${days.length} day(s), inserted ${ins}; rolled back`);
         return ins;
       });

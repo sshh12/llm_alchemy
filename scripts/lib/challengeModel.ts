@@ -1,65 +1,39 @@
-// Daily-challenge difficulty model and calendar (generator "pred-v6"; pure, no I/O).
+// Daily-challenge difficulty score and calendar (generator "pred-v6"; pure, no I/O).
 //
-// Each tier's target is picked by PREDICTED COMPLETION: the share of the day's combining players
-// expected to make it, from a frozen two-input logistic model of reach (scripts/lib/reach.ts:
-// the share of recent players who made the element on their own) and steps (elements.steps, the
-// minimum number of combinations):
+// Candidates are ordered and banded per tier by a SCORE of reach (scripts/lib/reach.ts: the share
+// of recent players who made the element on their own) and steps (elements.steps, the minimum
+// number of combinations):
 //
-//   logit p = a + b·ln R + c·ln S (+ w on off days, for expectations only)
+//   score = sigmoid(a + b·ln R + c·ln S)
 //
-// Two bases:
-//   - school basis (off = false, COEF_SELECT): every band, comparison, tertile and check.
-//   - day basis (off = dayType(day) === "off", COEF_EXPECT): the logged expectation (meta pExp)
-//     and observed/expected reports.
-// COEF_SELECT changes only by a reviewed PR after a readout (and then MODEL_VERSION is bumped and
-// the bands re-derived); COEF_EXPECT takes intercept-only refits and never moves pools.
+// The score is NOT calibrated: it is not a completion rate. The coefficients come from a logistic
+// fit made before pred-v6 shipped and are frozen; on school days since, observed completion ran
+// 1.9x the score for hard and 3.3x for expert. It only ranks candidates and cuts the per-tier
+// bands below. The stored schedule was picked with these numbers, so changing a coefficient or a
+// band changes what a re-pick can draw.
 import type { Tier } from "../../src/shared/api.ts";
 import { addDays } from "../../src/shared/dates.ts";
 
-export const MODEL_VERSION = "r1-fresh-2026-11-23";
-
-export interface Coef {
-  a: number;
-  b: number;
-  c: number;
-  /** Off-day (weekend/holiday) term, expectation basis only. */
-  w: number;
-}
-
-/** R1 joint fit (v2 + legacy days), lreach + lsteps_now (fresh steps, matching deployment). FROZEN. */
-export const COEF_SELECT: Readonly<Record<Tier, Readonly<Coef>>> = {
-  easy: { a: 0.298, b: 0.85, c: -0.02, w: 0.351 },
-  hard: { a: -0.834, b: 0.399, c: -0.342, w: 0.718 },
-  expert: { a: -1.4, b: 0.184, c: -0.711, w: 1.551 },
+/** FROZEN (see the top of the file). */
+const SCORE_COEF: Readonly<Record<Tier, { a: number; b: number; c: number }>> = {
+  easy: { a: 0.298, b: 0.85, c: -0.02 },
+  hard: { a: -0.834, b: 0.399, c: -0.342 },
+  expert: { a: -1.4, b: 0.184, c: -0.711 },
 };
 
-/** Intercept-only refits land here (monthly, by PR); used for meta.pExp and O/E only. */
-export const COEF_EXPECT: Readonly<Record<Tier, Readonly<Coef>>> = COEF_SELECT;
-
 export const REACH_FLOOR = 4e-4;
-export const STEPS_CLIP = [1, 40] as const;
-
-/**
- * Fixed-tenure reach bridge (spec §2.3, P1): when set, selection uses R = exp(alpha) · reach7.
- * null = selection uses the r1 measure (the one COEF_SELECT was fitted on).
- */
-export const REACH7_OFFSET: number | null = null;
+const STEPS_CLIP = [1, 40] as const;
 
 export const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
 export const logit = (p: number) => Math.log(p / (1 - p));
 
-export function predictLogit(coef: Readonly<Record<Tier, Readonly<Coef>>>, tier: Tier, reach: number, steps: number, off = false): number {
-  const { a, b, c, w } = coef[tier];
+/** The tier's score for `reach` and `steps` (reach floored and capped, steps clipped; unknown steps count as the upper clip). */
+export function tierScore(tier: Tier, reach: number, steps: number): number {
+  const { a, b, c } = SCORE_COEF[tier];
   const r = Math.min(1, Math.max(REACH_FLOOR, Number.isFinite(reach) ? reach : 0));
   const s = Math.min(STEPS_CLIP[1], Math.max(STEPS_CLIP[0], Number.isFinite(steps) ? steps : STEPS_CLIP[1]));
-  return a + b * Math.log(r) + c * Math.log(s) + (off ? w : 0);
+  return sigmoid(a + b * Math.log(r) + c * Math.log(s));
 }
-
-export const predict = (coef: Readonly<Record<Tier, Readonly<Coef>>>, tier: Tier, reach: number, steps: number, off = false) =>
-  sigmoid(predictLogit(coef, tier, reach, steps, off));
-
-/** School-basis selection probability (the one every band and check uses). */
-export const pSelect = (tier: Tier, reach: number, steps: number) => predict(COEF_SELECT, tier, reach, steps, false);
 
 // ---------------------------------------------------------------- calendar
 
@@ -128,7 +102,7 @@ export function namedHoliday(day: string): string | null {
 // ---------------------------------------------------------------- bands
 
 export interface Band {
-  /** School-basis predicted completion range (lo widens down to the floor; hi never moves). */
+  /** Score range (lo widens down to the floor; hi never moves). */
   lo: number;
   hi: number;
   /** Inclusive current-steps range. */
@@ -153,53 +127,21 @@ export const BANDS: Readonly<Record<DayType, Readonly<Record<Tier, Band>>>> = {
   },
 };
 
-/** Expert exploration arm (school/mon only, §6.3): bigger numbers at a lower predicted p. */
-export const EXPLORE_BAND: Band = { lo: 0.02, hi: 0.06, steps: [7, 10] };
-
 /** A band below its minimum pool widens lo by WIDEN_STEP logit at a time down to its floor. */
-export const MIN_POOL: Readonly<Record<Tier | "explore", number>> = { easy: 24, hard: 60, expert: 60, explore: 60 };
+export const MIN_POOL: Readonly<Record<Tier, number>> = { easy: 24, hard: 60, expert: 60 };
 export const BAND_FLOOR: Readonly<Record<DayType, Readonly<Record<Tier, number>>>> = {
   school: { easy: 0.27, hard: 0.03, expert: 0.015 },
   mon: { easy: 0.27, hard: 0.03, expert: 0.015 },
   off: { easy: 0.18, hard: 0.02, expert: 0.008 },
 };
 export const WIDEN_STEP = 0.1;
-/** Easy-capable (removed from hard, expert and explore): steps 1-3, art ready, p_easy >= this. */
-export const EASY_CAPABLE_P = 0.22;
-/** Reach above the fitted p95 per tier (meta outOfSupport). */
-export const SUPPORT_REACH: Readonly<Record<Tier, number>> = { easy: 1, hard: 0.069, expert: 0.018 };
+/** Easy-capable (removed from hard and expert): steps 1-3, art ready, easy score >= this. */
+export const EASY_CAPABLE_SCORE = 0.22;
 
-/**
- * Frozen school-basis p cut points of the arm thirds (§6.2 hard thirds on every day type, §6.4
- * off-day expert thirds): third = p < cuts[0] ? 0 : p < cuts[1] ? 1 : 2. They are the rank
- * tertiles of the pools on the 2026-11-23 snapshot. Fixed cuts mean a candidate's third moves only
- * when its own p does, so adding or removing another candidate never re-slices a day's bag (rank
- * tertiles recomputed per run did: removing one never-picked hard name changed 29 of 365 days).
- * Re-derive them with the bands (MODEL_VERSION bump).
- */
-export const THIRD_CUTS: Readonly<Record<DayType, { hard: readonly [number, number]; expert: readonly [number, number] | null }>> = {
-  school: { hard: [0.0786, 0.0967], expert: null },
-  mon: { hard: [0.0973, 0.1077], expert: null },
-  off: { hard: [0.0522, 0.0673], expert: [0.0192, 0.0233] },
-};
+// ---------------------------------------------------------------- the draw's hash
 
-/** The arm third of school-basis `p` under `cuts`. */
-export const thirdOf = (p: number, cuts: readonly [number, number]): Third => (p < cuts[0] ? 0 : p < cuts[1] ? 1 : 2);
-
-// ---------------------------------------------------------------- experiments (§6)
-
-/** Blocks are counted from this day within each day class (weekdays = school + mon, off). */
-export const EXP_EPOCH = "2026-11-30";
-export const HOLDOUT_WINDOW = { from: "2026-11-30", to: "2027-02-05", block: 6 } as const;
-export const EXPLORE_WINDOW = { from: "2026-11-30", to: "2027-04-30", block: 4 } as const;
-export const THIRDS_BLOCK = 3;
-const SALT = "pred-v6";
-
-export type DayClass = "wk" | "off";
-export const dayClass = (day: string): DayClass => (dayType(day) === "off" ? "off" : "wk");
-
-/** 32-bit FNV-1a (also the challenge picker's hash). */
-export function hash32(s: string): number {
+/** 32-bit FNV-1a. */
+function hash32(s: string): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);
@@ -213,7 +155,7 @@ export function hash32(s: string): number {
  * the final id digit moves mostly the top byte, linearly), so draws keyed by `...:${id}` were
  * correlated across ids: a 10x-weight element won 77% of days instead of 17%. Mixing fixes that.
  */
-export function mix32(h: number): number {
+function mix32(h: number): number {
   h ^= h >>> 16;
   h = Math.imul(h, 0x85ebca6b);
   h ^= h >>> 13;
@@ -224,86 +166,3 @@ export function mix32(h: number): number {
 
 /** Uniform (0, 1) from a string key: (mix32(hash32(key)) + 0.5) / 2^32. */
 export const u01 = (key: string) => (mix32(hash32(key)) + 0.5) / 4294967296;
-
-// Signed index of `day` among the days of its class counted from EXP_EPOCH (epoch's class day = 0).
-const classCounts = { wk: [0], off: [0] }; // counts[c][i] = # class-c days in [EPOCH, EPOCH + i)
-function classIndex(day: string): number {
-  const c = dayClass(day);
-  const offset = Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${EXP_EPOCH}T00:00:00Z`)) / 86_400_000);
-  if (offset >= 0) {
-    for (const k of ["wk", "off"] as const) {
-      const arr = classCounts[k];
-      while (arr.length <= offset) {
-        const d = addDays(EXP_EPOCH, arr.length - 1);
-        arr.push(arr.at(-1)! + (dayClass(d) === k ? 1 : 0));
-      }
-    }
-    return classCounts[c][offset]!;
-  }
-  let n = 0;
-  for (let d = day; d < EXP_EPOCH; d = addDays(d, 1)) if (dayClass(d) === c) n++;
-  return -n;
-}
-
-/** Permuted-block assignment: position of `index` in its block of `k`, mapped through a hash permutation. */
-export function blockArm(index: number, k: number, salt: string): { arm: number; block: number } {
-  const block = Math.floor(index / k);
-  const pos = index - block * k;
-  const perm = Array.from({ length: k }, (_, i) => i).sort((x, y) => u01(`${SALT}:${salt}:${block}:${x}`) - u01(`${SALT}:${salt}:${block}:${y}`) || x - y);
-  return { arm: perm[pos]!, block };
-}
-
-export type Third = 0 | 1 | 2;
-
-export interface DayArms {
-  dayType: DayType;
-  holdout: { assigned: boolean; block: number | null };
-  /** Hard band third (rank tertile of the day type's hard pool; 0 = lowest predicted p). */
-  hard: { third: Third; block: number };
-  /** Expert: weekdays "band" or "explore"; off days a third. */
-  expert: { assigned: "band" | "explore" | Third; block: number };
-}
-
-/** Experiment arms of `day`: a pure function of the date (§6). */
-export function armFor(day: string): DayArms {
-  const type = dayType(day);
-  const cls = dayClass(day);
-  const idx = classIndex(day);
-  const hard = blockArm(idx, THIRDS_BLOCK, `hard-${cls}`);
-  let holdout: DayArms["holdout"] = { assigned: false, block: null };
-  let expert: DayArms["expert"];
-  if (cls === "off") {
-    const x = blockArm(idx, THIRDS_BLOCK, "expert-off");
-    expert = { assigned: x.arm as Third, block: x.block };
-  } else {
-    const inExplore = day >= EXPLORE_WINDOW.from && day <= EXPLORE_WINDOW.to;
-    const x = blockArm(idx, EXPLORE_WINDOW.block, "expert-explore");
-    expert = { assigned: inExplore && x.arm === 0 ? "explore" : "band", block: x.block };
-    if (day >= HOLDOUT_WINDOW.from && day <= HOLDOUT_WINDOW.to) {
-      const h = blockArm(idx, HOLDOUT_WINDOW.block, "holdout");
-      holdout = { assigned: h.arm === 0, block: h.block };
-    }
-  }
-  return { dayType: type, holdout, hard: { third: hard.arm as Third, block: hard.block }, expert };
-}
-
-/** Everything that defines the picks (hashed into meta.configHash). */
-export const MODEL_CONFIG = {
-  MODEL_VERSION,
-  COEF_SELECT,
-  COEF_EXPECT,
-  REACH_FLOOR,
-  STEPS_CLIP,
-  REACH7_OFFSET,
-  BANDS,
-  EXPLORE_BAND,
-  MIN_POOL,
-  BAND_FLOOR,
-  WIDEN_STEP,
-  EASY_CAPABLE_P,
-  THIRD_CUTS,
-  EXP_EPOCH,
-  HOLDOUT_WINDOW,
-  EXPLORE_WINDOW,
-  THIRDS_BLOCK,
-} as const;

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   computeAha,
-  directLinks,
   editDistance1,
   inSeason,
   isAbstract,
@@ -14,7 +13,6 @@ import {
   phraseWords,
   seasonalRule,
   singular,
-  synonymTrap,
   topTwin,
   TwinIndex,
   twinKey,
@@ -74,15 +72,6 @@ describe("spelling twins (§3 C8)", () => {
     expect(isTwinTrap({ id: "1", name: "Black Hole", emoji: "🕳️" }, idx, r)).toBe("2");
     expect(isTwinTrap({ id: "2", name: "Blackhole", emoji: "⚫" }, idx, r)).toBeNull();
     expect(isTwinTrap({ id: "3", name: "Volcano", emoji: "🌋" }, idx, r)).toBeNull();
-  });
-
-  it("synonym trap: a kid synonym with 2x the reach (needs classifier tags)", () => {
-    const i2 = new TwinIndex([{ id: "s", name: "Sea" }, { id: "o", name: "Ocean" }]);
-    const reach = new Map([["s", 0.05], ["o", 0.2]]);
-    const r = (id: string) => reach.get(id)!;
-    expect(synonymTrap("s", ["Ocean"], i2, r)).toBe("o");
-    expect(synonymTrap("o", ["Sea"], i2, r)).toBeNull();
-    expect(synonymTrap("s", null, i2, r)).toBeNull();
   });
 });
 
@@ -178,7 +167,7 @@ describe("C8b and C12: top twin and near-name traps", () => {
   });
 });
 
-describe("aha and links", () => {
+describe("aha", () => {
   // 1,2 starters (steps 0). 10 = 1+2 (steps 1). 20 = 10+1 (steps 2, near-optimal), 20 = 10+10 (cost 3 <= 3: near-optimal too).
   const elements = [
     { id: "1", name: "Water", emoji: "💧" },
@@ -201,12 +190,5 @@ describe("aha and links", () => {
     expect(aha.get("20")).toEqual({ nearOpt: 2, nameLink: true, emojiLink: false, aha: Math.log(3) + 0.7 });
     expect(aha.get("30")).toEqual({ nearOpt: 1, nameLink: false, emojiLink: true, aha: Math.log(2) + 0.7 });
     expect(aha.get("1")!.aha).toBe(0);
-  });
-
-  it("direct links", () => {
-    const link = directLinks(pairs);
-    expect(link("10", "20")).toBe(true);
-    expect(link("20", "10")).toBe(false);
-    expect(link("20", "20")).toBe(false);
   });
 });

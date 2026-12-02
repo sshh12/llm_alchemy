@@ -1,42 +1,37 @@
-import { describe, expect, it } from "vitest";
+import type pg from "pg";
+import { describe, expect, it, vi } from "vitest";
 import {
   APPLY_FREEZE_MARGIN_MS,
-  configHash,
   daysForYears,
   horizonEnd,
   makePlan,
   nextReplaced,
-  planHashOf,
-  planStats,
   prepare,
   prepareContext,
+  readSnapshot,
   refuseFrozen,
-  refuseWithoutMeta,
   revalidate,
   writeFrozenThrough,
   type Snapshot,
 } from "./generate-challenges.ts";
-import { armFor } from "./lib/challengeModel.ts";
-import { dayRange, GENERATOR, repickDeadline, type DayTargets, type StoredRow } from "./lib/challenges.ts";
-import { reachInputsToJson } from "./lib/reach.ts";
+import { GENERATOR, repickDeadline, type DayTargets, type StoredRow } from "./lib/challenges.ts";
 import type { WorldElement } from "./lib/world.ts";
 
 const t = (e: string, h: string, x: string): DayTargets => ({ easy: e, hard: h, expert: x });
 
 describe("nextReplaced (meta.replaced)", () => {
-  it("records the replaced row, keeping the pre-v6 entry first and the last 3 after it", () => {
+  it("appends the replaced row and keeps the last 4", () => {
     const pre: StoredRow = { day: "2027-01-05", source: "generated", generator: "bfs-v4", targets: t("1", "2", "3") };
     const r1 = nextReplaced(pre, "v6-rollout", "a")!;
     expect(r1).toEqual([{ generator: "bfs-v4", targets: t("1", "2", "3"), reason: "v6-rollout", at: "a" }]);
-    let row: StoredRow = { ...pre, generator: GENERATOR, targets: t("4", "5", "6"), meta: { replaced: r1 } as StoredRow["meta"] };
+    let row: StoredRow = { ...pre, generator: GENERATOR, targets: t("4", "5", "6"), meta: { replaced: r1 } };
     let rep = r1;
     for (let i = 0; i < 5; i++) {
-      rep = nextReplaced(row, `jit${i}`, `t${i}`)!;
-      row = { ...row, targets: t(`e${i}`, `h${i}`, `x${i}`), meta: { replaced: rep } as StoredRow["meta"] };
+      rep = nextReplaced(row, `fix${i}`, `t${i}`)!;
+      row = { ...row, targets: t(`e${i}`, `h${i}`, `x${i}`), meta: { replaced: rep } };
     }
-    expect(rep).toHaveLength(4);
-    expect(rep[0]!.generator).toBe("bfs-v4");
-    expect(rep.slice(1).map((r) => r.reason)).toEqual(["jit2", "jit3", "jit4"]);
+    expect(rep.map((r) => r.reason)).toEqual(["fix1", "fix2", "fix3", "fix4"]);
+    expect(rep.at(-1)!.targets).toEqual(t("e3", "h3", "x3"));
     expect(nextReplaced(null, "x", "y")).toBeUndefined();
   });
 });
@@ -58,50 +53,45 @@ describe("guards", () => {
     expect(writeFrozenThrough(new Date(deadline - 31 * 60_000))).toBe("2026-12-01");
   });
 
-  it("refuses pred-v6 writes without challenges.meta; never on a holdout day", () => {
-    const days = dayRange("2026-11-30", 70);
-    const hold = days.filter((d) => armFor(d).holdout.assigned);
-    const plain = days.filter((d) => !armFor(d).holdout.assigned).slice(0, 5);
-    expect(hold.length).toBeGreaterThan(0);
-    expect(() => refuseWithoutMeta(days, true, false, "test")).not.toThrow();
-    expect(() => refuseWithoutMeta([], false, false, "test")).not.toThrow();
-    expect(() => refuseWithoutMeta(plain, false, false, "test")).toThrow(/challenges.meta is missing/);
-    expect(() => refuseWithoutMeta(plain, false, true, "test")).not.toThrow();
-    expect(() => refuseWithoutMeta([...plain, hold[0]!].sort(), false, true, "test")).toThrow(/holdout/);
-    // Holdout days outside the window (none assigned) are plain days.
-    expect(() => refuseWithoutMeta(["2027-03-02"], false, true, "test")).not.toThrow();
-  });
-
   it("the default range ends at the 5-year horizon", () => {
     expect(daysForYears("2026-11-06", 5)).toBe(1826);
     expect(horizonEnd()).toBe("2031-11-06");
   });
+});
 
-  it("configHash is stable within a build", () => {
-    expect(configHash()).toBe(configHash());
-    expect(configHash()).toMatch(/^[0-9a-f]{12}$/);
+describe("readSnapshot", () => {
+  it("retries the whole read-only transaction on a serialization restart (40001)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const seen: string[] = [];
+    let failed = false;
+    const client = {
+      query: async (sql: string) => {
+        seen.push(sql.trim().split(/\s+/).slice(0, 2).join(" "));
+        if (!failed && /\.recipes/.test(sql)) {
+          failed = true;
+          throw Object.assign(new Error("restart transaction"), { code: "40001" });
+        }
+        return { rows: [], rowCount: 0 };
+      },
+      release: () => {},
+    };
+    const snap = await readSnapshot({ connect: async () => client } as unknown as pg.Pool, "test", new Date("2026-12-01T00:00:00Z"));
+    expect(snap).toMatchObject({ schema: "test", elements: [], allRecipes: [], stored: [], reach: { asOf: "2026-12-01T00:00:00.000Z", cohortN: 0 } });
+    expect(seen.filter((s) => s === "BEGIN TRANSACTION")).toHaveLength(2);
+    expect(seen.filter((s) => s === "ROLLBACK")).toHaveLength(1);
+    expect(seen.at(-1)).toBe("COMMIT");
+    vi.restoreAllMocks();
   });
 });
 
-/** A tiny offline snapshot: easy/hard/expert-capable elements made from the starters. */
+/** A tiny snapshot: easy/hard/expert-capable elements made from the starters. */
 function snapshot(): Snapshot {
-  const elements: WorldElement[] = ["Water", "Fire", "Earth", "Air", "Time"].map((name, i) => ({
-    id: String(i + 1),
-    name,
-    isStarter: true,
-    steps: 0,
-    depth: 0,
-    imageStatus: "ready",
-    emoji: null,
-    notable: false,
-    tags: null,
-    recognizable: null,
-  }));
-  const owners: [string, { owners: number; owners7: number }][] = [];
+  const elements: WorldElement[] = ["Water", "Fire", "Earth", "Air", "Time"].map((name, i) => ({ id: String(i + 1), name, isStarter: true, steps: 0, imageStatus: "ready", emoji: null, recognizable: null }));
+  const owners = new Map<string, number>();
   // A ladder 50..61 with steps 1..12 (unclassified, so never targets), so fresh steps match.
   const recipes = [{ ingredients: ["1", "2"], result: "50" }];
   for (let s = 1; s <= 12; s++) {
-    elements.push({ id: String(49 + s), name: `Rung${"abcdefghijkl"[s - 1]}`, isStarter: false, steps: s, depth: s, imageStatus: "ready", emoji: null, notable: false, tags: null, recognizable: null });
+    elements.push({ id: String(49 + s), name: `Rung${"abcdefghijkl"[s - 1]}`, isStarter: false, steps: s, imageStatus: "ready", emoji: null, recognizable: null });
     if (s > 1) recipes.push({ ingredients: [String(48 + s), "1"], result: String(49 + s) });
   }
   let n = 0;
@@ -110,9 +100,9 @@ function snapshot(): Snapshot {
     for (let k = 0; k < 90; k++) {
       const id = String(1000 + n);
       const name = `${syll[n % 12]}${syll[Math.floor(n / 12) % 12]}${syll[Math.floor(n / 144) % 12]}`;
-      elements.push({ id, name: name[0]!.toUpperCase() + name.slice(1), isStarter: false, steps: s, depth: Math.min(s, 3), imageStatus: "ready", emoji: `:e${n}:`, notable: false, tags: null, recognizable: true });
+      elements.push({ id, name: name[0]!.toUpperCase() + name.slice(1), isStarter: false, steps: s, imageStatus: "ready", emoji: `:e${n}:`, recognizable: true });
       const reach = 0.0005 * (0.75 / 0.0005) ** (k / 89);
-      owners.push([id, { owners: Math.max(1, Math.round(reach * 2000)), owners7: 1 }]);
+      owners.set(id, Math.max(1, Math.round(reach * 2000)));
       // Two near-optimal recipes each (the aha floor, C12).
       if (s === 1) recipes.push({ ingredients: ["1", "2"], result: id }, { ingredients: ["3", "4"], result: id });
       else recipes.push({ ingredients: [String(48 + s), "1"], result: id }, { ingredients: [String(48 + s), "2"], result: id });
@@ -120,37 +110,33 @@ function snapshot(): Snapshot {
     }
   }
   return {
-    kind: "challenge-snapshot",
-    v: 1,
     schema: "test",
-    takenAt: "2026-11-23T02:00:00.000Z",
-    worldAsOf: "2026-11-23 01:00:00+00",
-    hasMeta: true,
-    hasTags: false,
     elements,
     allRecipes: recipes,
     stored: [{ day: "2026-11-24", source: "generated", generator: "bfs-v4", targets: t("1000", "1500", "1900") }],
-    reach: reachInputsToJson({ asOf: "2026-11-23T02:00:00.000Z", n28: 2000, n7: 1000, owners: new Map(owners), hourly: new Map(), windows: new Map() }),
+    reach: { asOf: "2026-11-23T02:00:00.000Z", cohortN: 2000, owners, hourly: new Map(), windows: new Map() },
   };
 }
 
-describe("prepare + makePlan (offline snapshot)", () => {
+describe("prepare + makePlan", () => {
   const snap = snapshot();
   const prep = prepare(snap);
-  const days = ["2026-11-25", "2026-11-26", "2026-11-30", "2026-12-01", "2026-12-02"];
+  const days = ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-30", "2026-12-01", "2026-12-02"];
   const plan = makePlan(snap, prep, days, new Date("2026-11-23T02:00:00Z"));
 
-  it("plans the requested days with names, prev rows and one plan hash", () => {
+  it("plans the requested days with names and the stored rows they replace", () => {
+    expect(plan).toMatchObject({ kind: "challenge-plan", v: 2, generator: GENERATOR, schema: "test", createdAt: "2026-11-23T02:00:00.000Z", reach: { asOf: "2026-11-23T02:00:00.000Z", cohortN: 2000 } });
     expect(plan.rows.map((r) => r.day)).toEqual(days);
-    expect(new Set(plan.rows.map((r) => r.meta.planHash))).toEqual(new Set([plan.planHash]));
-    expect(planHashOf(plan.rows)).toBe(plan.planHash); // purge re-picks hash their rows the same way
-    for (const r of plan.rows) expect(r.names.easy).toBe(prep.names.get(r.targets.easy));
-    expect(plan.rows[0]!.prev).toBeNull();
-    expect(plan.frozenThroughAtPlan).toBe("2026-11-24");
+    for (const r of plan.rows) {
+      expect(r.names.easy).toBe(prep.names.get(r.targets.easy));
+      expect(r.meta.pickedAt).toBe(plan.createdAt);
+      expect(r.meta.gitSha).toBe(plan.gitSha);
+    }
+    expect(plan.rows[0]!.prev).toEqual({ source: "generated", generator: "bfs-v4", targets: t("1000", "1500", "1900") });
+    expect(plan.rows[1]!.prev).toBeNull();
     // Same snapshot, same code -> same rows (pickedAt aside).
     const again = makePlan(snap, prep, days, new Date("2026-11-23T03:00:00Z"));
     expect(again.rows.map((r) => r.targets)).toEqual(plan.rows.map((r) => r.targets));
-    expect(again.planHash).toBe(plan.planHash);
   });
 
   it("revalidate passes now and catches a target that became unsafe", () => {
@@ -160,7 +146,7 @@ describe("prepare + makePlan (offline snapshot)", () => {
   });
 
   it("refuses to plan without a reach cohort (a fresh schema), but the checker's context still builds", () => {
-    const tiny = { ...snap, reach: { ...snap.reach, n28: 3 } };
+    const tiny = { ...snap, reach: { ...snap.reach, cohortN: 3 } };
     expect(() => prepare(tiny)).toThrow(/reach cohort/);
     const ctx = prepareContext(tiny);
     expect(ctx.smallCohort).toMatch(/reach cohort/);
@@ -172,19 +158,5 @@ describe("prepare + makePlan (offline snapshot)", () => {
     const noEasy = { ...snap, elements: snap.elements.map((e) => (e.steps !== null && e.steps <= 3 && !e.isStarter ? { ...e, recognizable: null } : e)) };
     expect(() => prepare(noEasy)).toThrow(/pool is empty/);
     expect(() => prepareContext(noEasy)).not.toThrow();
-  });
-
-  it("planStats splits weekdays and off days, and leaves realized holdout tiers out of weekday-v6", () => {
-    const s = planStats(plan.rows);
-    expect(s.days).toBe(5);
-    expect(s.byType.off!.days).toBe(2);
-    expect(s.byType.weekday!.days).toBe(3);
-    expect(s.byType.weekday!.easy.meanP).toBeGreaterThan(s.byType.weekday!.hard.meanP);
-    const wk = plan.rows.filter((r) => r.meta.dayType !== "off");
-    const held = [{ ...wk[0]!, meta: { ...wk[0]!.meta, exp: { ...wk[0]!.meta.exp, expert: { ...wk[0]!.meta.exp.expert, realized: "holdout" as const } } } }, ...wk.slice(1)];
-    const h = planStats(held);
-    const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
-    expect(h.byType["weekday-v6"]!.expert.meanP).toBeCloseTo(mean(wk.slice(1).map((r) => r.meta.tiers.expert.p)), 12);
-    expect(h.byType["weekday-v6"]!.hard.meanP).toBeCloseTo(mean(wk.map((r) => r.meta.tiers.hard.p)), 12);
   });
 });

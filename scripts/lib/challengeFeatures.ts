@@ -1,7 +1,6 @@
 // Name and graph features for daily-challenge targets (generator "pred-v6"; pure, no I/O):
-// variety words and synonym groups, spelling-twin keys, the "aha" weight, abstract names, the
-// seasonal map, synonym traps, near-name traps and direct ingredient links. See
-// scripts/lib/challenges.ts.
+// variety words and synonym groups, spelling-twin keys, near-name traps, abstract names, the
+// "aha" weight and the seasonal map. See scripts/lib/challenges.ts.
 import type { GraphRecipe } from "./graph.ts";
 import type { DayType } from "./challengeModel.ts";
 
@@ -14,7 +13,7 @@ const STOP = new Set(["the", "and", "for", "with"]);
  * Near-synonym groups (§3 C11): two members within ±6 days count as a shared word, so a class
  * does not get Fog on Monday and Mist on Wednesday.
  */
-export const SYNONYM_GROUPS: readonly (readonly string[])[] = [
+const SYNONYM_GROUPS: readonly (readonly string[])[] = [
   ["Fog", "Haze", "Mist", "Smog", "Vapor", "Steam"],
   ["Marsh", "Swamp", "Swampland", "Wetland", "Bog"],
   ["Soil", "Dirt", "Mud", "Clay", "Sand"],
@@ -105,15 +104,6 @@ export class TwinIndex {
         }
       }
     }
-  }
-
-  keyOf(id: string): string | undefined {
-    return this.key.get(id);
-  }
-
-  /** Ids sharing exactly this twin key. */
-  withKey(k: string): readonly string[] {
-    return this.byKey.get(k) ?? [];
   }
 
   /** The twins of `id` (excluding itself). */
@@ -207,14 +197,6 @@ export function nearNameTrap(id: string, name: string, index: NearNameIndex, rea
   return hit.reach >= NEAR_NAME_MIN_REACH && hit.reach >= NEAR_NAME_RATIO * reach(id) ? hit.id : null;
 }
 
-/** C9 (hard/expert, needs classifier tags): a kid synonym (matched by twin key) has >= 2x the reach. */
-export function synonymTrap(id: string, synonyms: readonly string[] | null | undefined, index: TwinIndex, reach: (id: string) => number): string | null {
-  if (!synonyms?.length) return null;
-  const own = reach(id);
-  for (const s of synonyms) for (const x of index.withKey(twinKey(s))) if (x !== id && reach(x) >= 2 * own) return x;
-  return null;
-}
-
 // ---------------------------------------------------------------- abstract names
 
 const ABSTRACT_SUFFIX = /(ness|ity|ism|ment|hood|dom|ology|ance|ence|tion|sion)$/;
@@ -247,8 +229,8 @@ export interface AhaElement {
 
 /**
  * aha per element over `pairs` (active 2-ingredient recipes whose result and ingredients are all
- * active), using `steps` (current steps per id). The only feature with leakage-free out-of-time
- * validation (hard lift 2.3-2.8x); used as a lottery weight, not a model term.
+ * active), using `steps` (current steps per id). Used as a lottery weight and for the aha floor
+ * (scripts/lib/challenges.ts), not in the score.
  */
 export function computeAha(elements: readonly AhaElement[], pairs: readonly GraphRecipe[], steps: ReadonlyMap<string, number | null | undefined>): Map<string, AhaFeatures> {
   const byId = new Map(elements.map((e) => [e.id, e]));
@@ -304,13 +286,6 @@ export function computeAha(elements: readonly AhaElement[], pairs: readonly Grap
   return out;
 }
 
-/** Direct links: `a` is an ingredient of some active 2-ingredient recipe for `b` (meta.links). */
-export function directLinks(pairs: readonly GraphRecipe[]): (a: string, b: string) => boolean {
-  const set = new Set<string>();
-  for (const r of pairs) for (const i of r.ingredients) if (i !== r.result) set.add(`${i}>${r.result}`);
-  return (a, b) => set.has(`${a}>${b}`);
-}
-
 // ---------------------------------------------------------------- seasons (§3.1)
 
 export interface SeasonalRule {
@@ -321,7 +296,7 @@ export interface SeasonalRule {
 
 // Spec words with three guards: "sled*" would catch Sledgehammer, "frost*" Frosting (cake) and
 // "surf*" Surface. There is no bare "fall" (Waterfall).
-export const SEASONAL: readonly SeasonalRule[] = [
+const SEASONAL: readonly SeasonalRule[] = [
   { re: /\b(snow\w*|blizzard\w*|sleet|frost(?!ing)\w*|icicles?|ice storms?|igloos?|winter\w*|sled(?:s|ding)?|ski|skis|skiing|hot cocoa|hot chocolate|mitten\w*)\b/i, allowed: [11, 12, 1, 2, 3] },
   {
     re: /\b(heat ?waves?|sandcastles?|lifeguards?|sunburns?|beach balls?|sunscreens?|summer\w*|popsicles?|surf(?:s|er|ers|ing|board|boards)?|water ?slides?)\b/i,

@@ -101,7 +101,7 @@ describe("schoolSafety", () => {
     for (const name of ["Toxic", "Blast", "Tombola", "Ship", "Cyber", "Bar", "Cider", "Chocolate Bar", "Apple Cider Vinegar"]) expect(isSchoolSafe(name), name).toBe(true);
   });
 
-  it("CHALLENGE_DENY: the interim teacher list, drinks, memorials and franchise names (exact names)", () => {
+  it("CHALLENGE_DENY: the teacher list, drinks, memorials and franchise names (exact names)", () => {
     for (const name of ["Bar", "Cider", "Mocktail", "Memorial Park", "Marriage", "Date", "Cover-Up", "Cover Up", "social media", "Nirvana", "Bunker", "Amazon", "Jedi", "Sith", "Jacuzzi", "Bureaucracy"]) {
       expect(isChallengeDenied(name), name).toBe(true);
     }
