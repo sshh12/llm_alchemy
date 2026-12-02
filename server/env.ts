@@ -58,23 +58,14 @@ export const env = {
     return int("JEV_DAILY_CAP", 2_500_000);
   },
   /**
-   * Image generations per UTC day (≈ $0.0053 each, so 2,000 ≈ $10.60/day). About 1.5× the monthly
-   * cap's daily average: a busy school day is absorbed, but no single week can spend the month.
-   * Paced by when players discover things (server/ratelimit.ts imageBudgets), so the day's art
-   * lasts into US school hours instead of running out around 12:00 UTC.
+   * Image generations per UTC day (≈ $0.0053 each, so 2,000 ≈ $10.60/day): the only art money
+   * setting, so 30 days cost at most 30 × the cap (≈ $318 at 2,000; about $260-280 expected, as
+   * only school days reach it). Paced by when players discover things (server/ratelimit.ts
+   * imageBudget), so the day's art lasts through US school hours instead of running out around
+   * 12:00 UTC.
    */
   get imageDailyCap() {
     return int("IMAGE_DAILY_CAP", 2_000);
-  },
-  /**
-   * Image generations per 30-day window: the OpenAI art budget (40,000 ≈ $212). Sized to the
-   * observed ~1,100-1,400/day (2026-11). Paced: it accrues linearly over the window (~1,333/day
-   * at 40,000), so a change mid-window moves the whole accrual line at once (docs/ARCHITECTURE.md
-   * "Images"). Netlify run time is not the constraint: the site is on Functions Level 1
-   * (1,000 h/month; each generation holds a function ~8-10 s), see docs/ARCHITECTURE.md "Stack".
-   */
-  get imageMonthlyCap() {
-    return int("IMAGE_MONTHLY_CAP", 40_000);
   },
   /**
    * New-player proof-of-work difficulty (only player creation asks for it). 16 bits is ~0.05 s mean

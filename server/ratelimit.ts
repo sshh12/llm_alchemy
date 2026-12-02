@@ -52,20 +52,15 @@
 // | sort.items.ip.hour      | ip      | 400,000   | 1 h    |                                                            |
 // | sort.items.ip.day       | ip      | 1,000,000 | 1 d    |                                                            |
 // | report.player           | player  | 20        | 1 d    | "Report this element"; duplicates are already ignored      |
-// | beacon.ip               | ip      | 120       | 1 h    | boot-abandon beacons: one per hide before the game is      |
-// |                         |         |           |        | ready, plus its take-back if the page comes back, so a     |
-// |                         |         |           |        | classroom behind one NAT stays far below it                |
 //
 // Global budgets (all players): new recipes LLM_DAILY_CAP (200,000/UTC day ≈ $20), images
-// IMAGE_DAILY_CAP (2,000/UTC day ≈ $10.60), new players PLAYER_DAILY_CAP (20,000/UTC day), and
-// IMAGE_MONTHLY_CAP (40,000 per 30-day window ≈ $212, the art budget; see server/env.ts).
-// Custom-sort scoring JEV_DAILY_CAP (2,500,000 Jev
+// IMAGE_DAILY_CAP (2,000/UTC day ≈ $10.60, the only art money setting; see server/env.ts), new
+// players PLAYER_DAILY_CAP (20,000/UTC day), and custom-sort scoring JEV_DAILY_CAP (2,500,000 Jev
 // questions/UTC day ≈ $10-13), charged by /api/sort and by the sort score /api/combine
 // piggybacks on a discovery; when it runs out only custom sorting stops.
 //
-// The two image budgets are PACED (imageBudgets): the allowance rises through the window, so
-// art spending is smoothed over the day (weighted by when players discover things) and over the
-// 30-day window (linear accrual) instead of being spent by mid-morning or mid-month. A request
+// The image budget is PACED (imageBudget): its allowance rises through the UTC day with the
+// hours players discover things in, so the day's art is not spent by mid-morning. A request
 // over pace is deferred, not failed: the tile keeps its emoji placeholder and asks again later.
 import type { ArtLane } from "../src/shared/api.ts";
 import { q, t } from "./db.ts";
@@ -127,7 +122,6 @@ export const LIMITS = {
   sortItemsIpHour: rule("sort.items.ip.hour", 400_000, HOUR),
   sortItemsIpDay: rule("sort.items.ip.day", 1_000_000, DAY),
   reportPlayer: rule("report.player", 20, DAY),
-  beaconIp: rule("beacon.ip", 120, HOUR),
 } satisfies Record<string, Limit>;
 
 /** Global budgets, read lazily so env overrides apply. Subject is always "all". */
@@ -135,16 +129,12 @@ export const BUDGETS = {
   get llm() {
     return rule("budget.llm", env.llmDailyCap, DAY);
   },
-  /** Un-paced; image generations charge the paced variants from imageBudgets(lane). */
+  /** Un-paced; image generations charge the paced variant from imageBudget(lane). */
   get image() {
     return rule("budget.image", env.imageDailyCap, DAY);
   },
   get players() {
     return rule("budget.players", env.playerDailyCap, DAY);
-  },
-  /** Un-paced; see imageBudgets(lane). */
-  get imageMonth() {
-    return rule("budget.image.month", env.imageMonthlyCap, 30 * DAY);
   },
   /** Jev questions (custom library sort), charged with `cost`. */
   get jev() {
@@ -177,37 +167,29 @@ export function dayTrafficShare(nowMs: number): number {
 }
 
 /**
- * How far ahead of (or behind) pace each art lane (ArtLane, server/game/images.ts) may spend.
- * Fresh art may run 10% of the daily cap and one day of monthly accrual ahead of pace; backlog
- * only spends while spending is at least 5% of the daily cap behind pace, so it fills quiet
- * hours and never crowds out fresh results.
+ * How far ahead of (or behind) the day's traffic each art lane (ArtLane, server/game/images.ts)
+ * may spend, as a share of the daily cap. Fresh art starts the day 10% ahead; backlog only
+ * spends while spending is at least 5% behind, so it fills quiet hours and never crowds out
+ * fresh results.
  */
-export const ART_PACE: Record<ArtLane, { dayLead: number; monthLeadMs: number }> = {
-  fresh: { dayLead: 0.1, monthLeadMs: DAY },
-  backlog: { dayLead: -0.05, monthLeadMs: 0 },
-};
+const ART_LEAD: Record<ArtLane, number> = { fresh: 0.1, backlog: -0.05 };
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
 /**
- * The image budgets as `lane` sees them: the same counters as BUDGETS.image and
- * BUDGETS.imageMonth, with paced allowances.
- *   daily:   cap × min(1, dayTrafficShare(t) + dayLead)
- *   monthly: cap × min(1, (elapsed in the 30-day window + monthLead) / 30 days)
- * A cap change mid-window (IMAGE_MONTHLY_CAP) moves the whole accrual line at once.
+ * The image budget as `lane` sees it: the BUDGETS.image counter with a paced allowance, where
+ * share = dayTrafficShare(t):
+ *   fresh:   cap × (share + lead × (1 − share))
+ *   backlog: cap × max(0, share + lead)
+ * The fresh lead tapers to nothing as the day's traffic completes, so the cap lasts to 24:00
+ * UTC: a constant lead would spend it by 21:00 (share 0.9) and leave 1-4 pm Pacific without
+ * new art. Both lines only rise through the day, which the retry hint (paceReachedAt) relies on.
  */
-export function imageBudgets(lane: ArtLane): Limit[] {
-  const { dayLead, monthLeadMs } = ART_PACE[lane];
+export function imageBudget(lane: ArtLane): Limit {
+  const lead = ART_LEAD[lane];
   const day = BUDGETS.image;
-  const month = BUDGETS.imageMonth;
-  return [
-    { ...day, allowance: (nowMs) => day.limit * clamp01(dayTrafficShare(nowMs) + dayLead) },
-    {
-      ...month,
-      allowance: (nowMs) =>
-        month.limit * clamp01((nowMs - windowOf(nowMs, month.windowMs).startsAt + monthLeadMs) / month.windowMs),
-    },
-  ];
+  const pace = (share: number) => clamp01(lead > 0 ? share + lead * (1 - share) : share + lead);
+  return { ...day, allowance: (nowMs) => day.limit * pace(dayTrafficShare(nowMs)) };
 }
 
 // ---------------------------------------------------------------- counting

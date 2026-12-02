@@ -1,20 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import {
-  CLASSROOM_URL,
-  INDEXNOW_KEY,
-  PUBLIC_PAGES,
-  ROBOTS,
-  SITE,
-  classroomShareUrl,
-  esc,
-  indexNowLogKey,
-  pageLastmod,
-  renderPage,
-  sitemapLastmods,
-  sitemapXml,
-  submitIndexNow,
-  tile,
-} from "./pages.ts";
+import { describe, expect, it } from "vitest";
+import { CLASSROOM_URL, PUBLIC_PAGES, ROBOTS, SITE, classroomShareUrl, esc, pageLastmod, renderPage, sitemapLastmods, sitemapXml, tile } from "./pages.ts";
 
 describe("content page shell", () => {
   const html = renderPage({ path: "/how-to-play", title: 'How to play <"Alchemy">', description: "Learn & play.", body: "<h1>Hi</h1>" });
@@ -106,42 +91,5 @@ describe("sitemap", () => {
     expect(pageLastmod("<p>a</p>", "<p>b</p>", "2026-11-07", "2026-11-22")).toBe("2026-11-22");
     expect(pageLastmod(null, "<p>new</p>", undefined, "2026-11-22"), "a new page").toBe("2026-11-22");
     expect(pageLastmod("<p>a</p>", "<p>a</p>", undefined, "2026-11-22"), "no earlier date to keep").toBe("2026-11-22");
-  });
-});
-
-describe("IndexNow", () => {
-  const now = new Date("2026-11-23T00:05:00.000Z");
-
-  it("posts absolute URLs with the key whose file proves ownership", async () => {
-    const doFetch = vi.fn(async () => new Response(null, { status: 202 }));
-    const sub = await submitIndexNow(["/daily"], now, doFetch as unknown as typeof fetch);
-    expect(sub).toEqual({ time: "2026-11-23T00:05:00.000Z", urls: ["https://alchemy.sshh.io/daily"], status: 202 });
-    const [url, init] = doFetch.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://api.indexnow.org/indexnow");
-    expect(init.method).toBe("POST");
-    expect(JSON.parse(init.body as string)).toEqual({
-      host: "alchemy.sshh.io",
-      key: INDEXNOW_KEY,
-      keyLocation: `https://alchemy.sshh.io/${INDEXNOW_KEY}.txt`,
-      urlList: ["https://alchemy.sshh.io/daily"],
-    });
-    expect(indexNowLogKey(sub)).toBe("log/2026-11-23T00:05:00.000Z");
-  });
-
-  it("reports a failed request as status 0 instead of throwing", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const doFetch = vi.fn(async () => {
-      throw new TypeError("fetch failed");
-    });
-    const sub = await submitIndexNow(["/", "/teachers"], now, doFetch as unknown as typeof fetch);
-    expect(sub.status).toBe(0);
-    expect(sub.urls).toEqual(["https://alchemy.sshh.io/", "https://alchemy.sshh.io/teachers"]);
-    warn.mockRestore();
-  });
-
-  it("serves the key file it names", async () => {
-    const fs = await import("node:fs");
-    const file = new URL(`../../public/${INDEXNOW_KEY}.txt`, import.meta.url);
-    expect(fs.readFileSync(file, "utf8").trim()).toBe(INDEXNOW_KEY);
   });
 });

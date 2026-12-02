@@ -88,17 +88,20 @@ describe("touchPlayer", () => {
 describe("createPlayer", () => {
   const row = { id: "9", public_id: "p", legacy_user_id: null, created_at: new Date(), session_version: 1, legacy_import_count: 0 };
 
-  it("stores the client hints", async () => {
+  it("stores the touch hint, and no other hint column", async () => {
     m.db.mockResolvedValue([row]);
-    await createPlayer("ip", { uaClass: "mac", hint: { touch: true, wide: false } });
+    await createPlayer("ip", { uaClass: "mac", touch: true });
     const [sql, params] = m.db.mock.calls[0]!;
-    expect(String(sql)).toContain("acq_ua_class, acq_touch, acq_wide, acq_prior_local)");
-    expect((params as unknown[]).slice(6)).toEqual(["mac", true, false, null]);
+    expect(String(sql)).toContain("acq_ua_class, acq_touch)");
+    expect(String(sql)).not.toMatch(/acq_wide|acq_prior_local/);
+    expect((params as unknown[]).slice(6)).toEqual(["mac", true]);
+    await createPlayer("ip", { uaClass: "mac" });
+    expect((m.db.mock.calls[1]![1] as unknown[]).slice(6)).toEqual(["mac", null]); // unknown = NULL
   });
 
-  it("creates the player without them before migration 0009", async () => {
+  it("creates the player without it before migration 0009", async () => {
     m.db.mockRejectedValueOnce(undefinedColumn()).mockResolvedValueOnce([row]);
-    expect(await createPlayer("ip", { hint: { touch: true } })).toBe(row);
+    expect(await createPlayer("ip", { touch: true })).toBe(row);
     expect(sqls()[1]).not.toContain("acq_touch");
     expect((m.db.mock.calls[1]![1] as unknown[]).length).toBe(7);
   });

@@ -93,8 +93,8 @@ describe("POST /api/image lanes", () => {
   it("paints a just-discovered element from the fresh lane and stamps image_ready_at", async () => {
     expect(await ask()).toMatchObject({ state: "ready", img: expect.stringContaining(`/img/${ELEMENT}/`) });
     const limits = hitLimits();
-    expect(names(limits)).toEqual(["image.player.hour", "image.player.day", "image.ip.hour", "image.ip.day", "budget.image", "budget.image.month"]);
-    expect(limits.slice(4).every((l) => typeof l.allowance === "function")).toBe(true);
+    expect(names(limits)).toEqual(["image.player.hour", "image.player.day", "image.ip.hour", "image.ip.day", "budget.image"]);
+    expect(typeof limits[4]!.allowance).toBe("function"); // the paced daily budget is the only art budget
     expect(m.bumpStat).toHaveBeenCalledWith("art:fresh:started");
     expect(outcomes).toHaveLength(1);
     expect(outcomes[0]![0]).toMatch(/image_ready_at = CASE WHEN \$2 = 'ready' THEN now\(\)/);
@@ -166,7 +166,7 @@ describe("deferReason", () => {
   it("names the limit family", () => {
     const deny = (limit: Limit, paced?: true) => ({ ok: false as const, limit, retryAfterMs: 1, ...(paced ? { paced } : {}) });
     expect(deferReason(deny(BUDGETS.image, true))).toBe("pace");
-    expect(deferReason(deny(BUDGETS.imageMonth))).toBe("budget");
+    expect(deferReason(deny(BUDGETS.image))).toBe("budget");
     expect(deferReason(deny(LIMITS.imagePlayerHour))).toBe("player");
     expect(deferReason(deny(LIMITS.imageBacklogPlayerDay))).toBe("player");
     expect(deferReason(deny(LIMITS.imageIpDay))).toBe("ip");

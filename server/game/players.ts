@@ -22,10 +22,10 @@ export interface PlayerOrigin {
   /** Coarse platform of the creating browser (server/ua.ts). */
   uaClass?: UaClass;
   /**
-   * Client hints (BootstrapHint, migration 0009): touch screen, right panel on screen, and v2
-   * game state already in this browser's localStorage. Unknown = NULL.
+   * Touch screen (BootstrapHint.touch, migration 0009). Unknown = NULL. The other 0009 hint
+   * columns, acq_wide and acq_prior_local, keep their old rows and are no longer written.
    */
-  hint?: { touch?: boolean; wide?: boolean; prior?: boolean };
+  touch?: boolean;
 }
 
 /** Postgres undefined_column: a migration this code writes to is not applied yet. */
@@ -33,16 +33,16 @@ const isUndefinedColumn = (e: unknown): boolean => (e as { code?: string } | nul
 
 /** Create a player (with its origin, if known) and give them the starters, in one statement. */
 export async function createPlayer(ipHash: string, origin: PlayerOrigin = {}): Promise<PlayerRow> {
-  const { acq, uaClass, hint } = origin;
+  const { acq, uaClass, touch } = origin;
   const params = [ipHash, acq?.ref || null, acq?.path ?? null, acq?.src || null, acq?.med || null, acq?.cmp || null, uaClass ?? null];
-  const insert = (withHints: boolean) =>
+  const insert = (withTouch: boolean) =>
     q1<PlayerRow>(
       `WITH p AS (
          INSERT INTO ${t("players")}
            (created_ip_hash, last_seen_at, acq_referrer, acq_landing, acq_utm_source, acq_utm_medium, acq_utm_campaign, acq_ua_class${
-             withHints ? ", acq_touch, acq_wide, acq_prior_local" : ""
+             withTouch ? ", acq_touch" : ""
            })
-         VALUES ($1, now(), $2, $3, $4, $5, $6, $7${withHints ? ", $8::BOOL, $9::BOOL, $10::BOOL" : ""})
+         VALUES ($1, now(), $2, $3, $4, $5, $6, $7${withTouch ? ", $8::BOOL" : ""})
          RETURNING ${PLAYER_COLS}
        ), s AS (
          INSERT INTO ${t("discoveries")} (player_id, element_id, source)
@@ -51,14 +51,14 @@ export async function createPlayer(ipHash: string, origin: PlayerOrigin = {}): P
          RETURNING element_id -- CockroachDB requires RETURNING in data-modifying CTEs
        )
        SELECT * FROM p`,
-      withHints ? [...params, hint?.touch ?? null, hint?.wide ?? null, hint?.prior ?? null] : params,
+      withTouch ? [...params, touch ?? null] : params,
     );
   let row: PlayerRow | undefined;
   try {
     row = await insert(true);
   } catch (e) {
     // Migration 0009 not applied yet (a deploy that raced it): create the player without the
-    // hints rather than fail. One statement, so the failed attempt left nothing behind.
+    // hint rather than fail. One statement, so the failed attempt left nothing behind.
     if (!isUndefinedColumn(e)) throw e;
     row = await insert(false);
   }

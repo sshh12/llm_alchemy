@@ -1,16 +1,15 @@
 // HTML shell for the public content pages (/how-to-play, /about, /recipes, /teachers, /privacy,
-// /daily, 404), plus the sitemap and IndexNow helpers that announce them.
-// Used by scripts/build-pages.ts (static pages written to public/), the /daily function and the
-// IndexNow functions, so every page shares one head, header and footer and one list of public
-// URLs. Pure string templates: the pages work without JavaScript and never touch a player session.
+// /daily, 404), plus the sitemap helpers.
+// Used by scripts/build-pages.ts (static pages written to public/) and the /daily function, so
+// every page shares one head, header and footer and one list of public URLs. Pure string
+// templates: the pages work without JavaScript and never touch a player session.
 
 export const SITE = "https://alchemy.sshh.io";
 export const ROBOTS = "index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1";
 
 /**
- * Every public, indexable URL: the sitemap lists them (scripts/build-pages.ts) and
- * deploy-succeeded.mts tells IndexNow when one of them changes. "/" is index.html, "/daily" the
- * daily function, the rest are static files the build script writes.
+ * Every public, indexable URL, as the sitemap lists them (scripts/build-pages.ts). "/" is
+ * index.html, "/daily" the daily function, the rest are static files the build script writes.
  */
 export const PUBLIC_PAGES = ["/", "/how-to-play", "/recipes", "/daily", "/about", "/teachers", "/privacy"] as const;
 
@@ -205,41 +204,4 @@ export function pageLastmod(before: string | null, after: string, previous: stri
   const lf = (s: string) => s.replace(/\r\n/g, "\n");
   const same = before !== null && lf(before) === lf(after);
   return same && previous ? previous : buildDate;
-}
-
-// ---------------------------------------------------------------- IndexNow
-
-/** IndexNow key: the same value is served as /<key>.txt (public/), which proves we own the host. */
-export const INDEXNOW_KEY = "7fc8fe186af1a871241cd282c69fea92";
-const INDEXNOW_ENDPOINT = "https://api.indexnow.org/indexnow";
-
-/** One IndexNow POST, as logged in the "indexnow" blob store (see indexNowLogKey). */
-export interface IndexNowSubmission {
-  /** ISO time the request was sent. */
-  time: string;
-  /** Absolute URLs submitted. */
-  urls: string[];
-  /** HTTP status (200/202 = accepted; 0 = the request itself failed). */
-  status: number;
-}
-
-/** Blob key of a submission's record in the "indexnow" store: list the "log/" prefix to inspect them. */
-export const indexNowLogKey = (s: Pick<IndexNowSubmission, "time">) => `log/${s.time}`;
-
-/**
- * Tell IndexNow (Bing and the other participating engines share submissions) that these
- * paths changed. Never throws: a network failure or timeout comes back as status 0.
- */
-export async function submitIndexNow(paths: readonly string[], now = new Date(), doFetch: typeof fetch = fetch): Promise<IndexNowSubmission> {
-  const urls = paths.map((p) => `${SITE}${p}`);
-  const res = await doFetch(INDEXNOW_ENDPOINT, {
-    method: "POST",
-    headers: { "content-type": "application/json; charset=utf-8" },
-    body: JSON.stringify({ host: new URL(SITE).host, key: INDEXNOW_KEY, keyLocation: `${SITE}/${INDEXNOW_KEY}.txt`, urlList: urls }),
-    signal: AbortSignal.timeout(10_000),
-  }).catch((e: unknown) => {
-    console.warn("[indexnow] request failed:", (e as Error)?.name, (e as Error)?.message);
-    return null;
-  });
-  return { time: now.toISOString(), urls, status: res?.status ?? 0 };
 }

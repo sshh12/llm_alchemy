@@ -9,7 +9,7 @@ import { checkPowSolution, issuePow, recordPowIssued, recordPowRedeemed, verifyP
 import { BUDGETS, LIMITS, enforce } from "../ratelimit.ts";
 import { encodeSession, sessionCookie, sessionPlayer, type PlayerRow } from "../session.ts";
 import { classifyUserAgent } from "../ua.ts";
-import { challengeStats, dailyChallenges, resolveDay } from "./challenges.ts";
+import { challengeStats, dailyChallenge, resolveDay } from "./challenges.ts";
 import { toElementDTO, toLibraryEntry } from "./dto.ts";
 import {
   claimLegacyPlayer,
@@ -51,14 +51,11 @@ export const BootstrapSchema = z.object({
     .optional()
     .catch(undefined),
   // Analytics only (BootstrapHint): each malformed field is dropped on its own, never a 400.
+  // Fields this server does not know (older tabs send more) are ignored.
   hint: z
     .object({
       touch: z.boolean().optional().catch(undefined),
       standalone: z.boolean().optional().catch(undefined),
-      wide: z.boolean().optional().catch(undefined),
-      prior: z.boolean().optional().catch(undefined),
-      // Accepted for the contract; not stored (it reads false unless the site asked to persist).
-      persisted: z.boolean().optional().catch(undefined),
       entry: z.enum(BOOT_ENTRIES).optional().catch(undefined),
     })
     .optional()
@@ -90,7 +87,7 @@ function afterResponse(context: Context, p: Promise<unknown>): void {
  * New players must present a fresh, unspent PoW solution and fit the creation limits. The
  * global player budget is charged last, so a replayed salt or an over-limit IP never spends it.
  * Every challenge sent and every solution spent is counted (server/pow.ts, the PoW funnel). The
- * issue count finishes after the 401 is sent and the redemption stats run alongside the budget
+ * issue count finishes after the 401 is sent and the redemption count runs alongside the budget
  * charge, so neither adds a round trip to the boot.
  */
 async function createWithPow(pow: PowSolution | undefined, ip: string, origin: PlayerOrigin, context: Context): Promise<PlayerRow> {
@@ -107,7 +104,7 @@ async function createWithPow(pow: PowSolution | undefined, ip: string, origin: P
   ]);
   const spent = await verifyPow(pow);
   if (spent !== "ok") throw challenge(POW_MESSAGES[spent]);
-  await Promise.all([enforce([{ limit: BUDGETS.players, subject: "all" }]), recordPowRedeemed(pow, origin.uaClass)]);
+  await Promise.all([enforce([{ limit: BUDGETS.players, subject: "all" }]), recordPowRedeemed(origin.uaClass)]);
   return createPlayer(ip, origin);
 }
 
@@ -144,11 +141,7 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
   player ??= await createWithPow(
     body.pow,
     ip,
-    {
-      acq: body.acq,
-      uaClass: classifyUserAgent(req.headers.get("user-agent")),
-      ...(body.hint ? { hint: { touch: body.hint.touch, wide: body.hint.wide, prior: body.hint.prior } } : {}),
-    },
+    { acq: body.acq, uaClass: classifyUserAgent(req.headers.get("user-agent")), touch: body.hint?.touch },
     context,
   );
 
@@ -175,11 +168,11 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     await ensureStarters(playerId);
     return library(playerId);
   };
-  const [lib, firsts, known, { challenge, tomorrow }, chStats, recent] = await Promise.all([
+  const [lib, firsts, known, challenge, chStats, recent] = await Promise.all([
     libraryWithStarters(),
     countFirsts(playerId),
     knownCount(),
-    dailyChallenges(playerId, today),
+    dailyChallenge(playerId, today),
     challengeStats(playerId, today),
     recentElements(),
     touchPlayer(playerId, today, { standalone: body.hint?.standalone, entry: body.hint?.entry, ...(body.refresh ? { refresh: true } : {}) }),
@@ -199,7 +192,6 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     history: chStats.history,
     recent: recent.map(toElementDTO),
     ...(legacyImport ? { legacyImport } : {}),
-    ...(tomorrow ? { tomorrow } : {}),
   };
   return json(response, { headers: { "set-cookie": sessionCookie(req, encodeSession(playerId, player.session_version)) } });
 }

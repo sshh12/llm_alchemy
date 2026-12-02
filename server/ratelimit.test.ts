@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  ART_PACE,
   BUDGETS,
   LIMITS,
   allowedAt,
@@ -10,7 +9,7 @@ import {
   enforce,
   evaluate,
   hit,
-  imageBudgets,
+  imageBudget,
   windowOf,
   type Limit,
 } from "./ratelimit.ts";
@@ -65,7 +64,6 @@ beforeEach(() => {
   db.statements.length = 0;
   db.refunds.length = 0;
   delete process.env.IMAGE_DAILY_CAP;
-  delete process.env.IMAGE_MONTHLY_CAP;
 });
 
 describe("fixed windows", () => {
@@ -162,15 +160,6 @@ describe("hit", () => {
     expect(other.map(count)).toEqual([0, 0]); // per-player caps count only served requests
   });
 
-  it("with two budgets and the first exhausted, leaves the second unchanged", async () => {
-    const day = { limit: { name: "budget.d", limit: 1, windowMs: DAY }, subject: "all" };
-    const month = { limit: { name: "budget.m", limit: 1_000, windowMs: 30 * DAY }, subject: "all" };
-    expect(await hit([player, day, month], now)).toEqual({ ok: true });
-    for (let i = 0; i < 3; i++) expect(await hit([{ ...player, subject: `q${i}` }, day, month], now)).toMatchObject({ ok: false, limit: day.limit });
-    expect(count(month)).toBe(1); // no phantom monthly charges from daily-cap denials
-    expect(count(day)).toBe(1);
-  });
-
   it("refunds weighted costs", async () => {
     const items = { limit: { name: "items", limit: 1_000, windowMs: HOUR }, subject: "p1" };
     const jev = { limit: { name: "budget.j", limit: 2_500, windowMs: DAY }, subject: "all" };
@@ -227,7 +216,7 @@ describe("hit", () => {
   });
 
   it("treats every BUDGETS entry as a global budget", () => {
-    for (const b of [BUDGETS.llm, BUDGETS.image, BUDGETS.imageMonth, BUDGETS.players, BUDGETS.jev, ...imageBudgets("fresh")]) {
+    for (const b of [BUDGETS.llm, BUDGETS.image, BUDGETS.players, BUDGETS.jev, imageBudget("fresh")]) {
       expect(b.name).toMatch(/^budget\./);
     }
     for (const l of Object.values(LIMITS)) expect(l.name).not.toMatch(/^budget\./);
@@ -272,94 +261,94 @@ describe("bumpStat", () => {
 
 describe("art pacing", () => {
   const at = (iso: string) => Date.parse(iso);
-  const [freshDay, freshMonth] = imageBudgets("fresh") as [Limit, Limit];
-  const [backlogDay, backlogMonth] = imageBudgets("backlog") as [Limit, Limit];
+  const fresh = imageBudget("fresh");
+  const backlog = imageBudget("backlog");
+  const noon = at("2026-11-23T12:00:00Z");
 
-  it("shares the un-paced budgets' counters across both lanes", () => {
+  it("shares the un-paced budget's counter across both lanes", () => {
     const now = at("2026-11-23T15:00:00Z");
-    for (const [paced, base] of [
-      [freshDay, BUDGETS.image],
-      [backlogDay, BUDGETS.image],
-      [freshMonth, BUDGETS.imageMonth],
-      [backlogMonth, BUDGETS.imageMonth],
-    ] as const) {
-      expect(counterKey(paced, "all", now)).toBe(counterKey(base, "all", now));
-    }
+    for (const paced of [fresh, backlog]) expect(counterKey(paced, "all", now)).toBe(counterKey(BUDGETS.image, "all", now));
   });
 
   it("weights the daily allowance by when players discover things", () => {
     expect(dayTrafficShare(at("2026-11-23T00:00:00Z"))).toBe(0);
     expect(dayTrafficShare(at("2026-11-23T01:00:00Z"))).toBeCloseTo(0.03, 6);
     expect(dayTrafficShare(at("2026-11-23T00:30:00Z"))).toBeCloseTo(0.015, 6); // linear within the hour
-    expect(dayTrafficShare(at("2026-11-23T12:00:00Z"))).toBeCloseTo(0.28, 6);
+    expect(dayTrafficShare(noon)).toBeCloseTo(0.28, 6);
     expect(dayTrafficShare(at("2026-11-23T21:00:00Z"))).toBeCloseTo(0.911, 6);
     expect(dayTrafficShare(at("2026-11-23T23:59:59.999Z"))).toBeCloseTo(1, 4);
-    // Fresh may run 10% of the cap ahead of pace: ~38% of 2,000 by 12:00 UTC; backlog 5% behind.
-    const noon = at("2026-11-23T12:00:00Z");
-    expect(allowedAt(freshDay, noon)).toBeCloseTo(760, 6);
-    expect(allowedAt(backlogDay, noon)).toBeCloseTo(460, 6);
-    expect(allowedAt(freshDay, at("2026-11-23T23:00:00Z"))).toBe(2_000);
-    expect(allowedAt(backlogDay, at("2026-11-23T00:30:00Z"))).toBe(0); // backlog waits for the day's traffic
-    expect(ART_PACE.fresh.dayLead).toBe(0.1);
+    // Fresh starts the day 10% of the cap ahead: 2,000 × (28% + 10% × 72%) by 12:00 UTC; backlog 5% behind.
+    expect(allowedAt(fresh, at("2026-11-23T00:00:00Z"))).toBeCloseTo(200, 6);
+    expect(allowedAt(fresh, noon)).toBeCloseTo(704, 6);
+    expect(allowedAt(backlog, noon)).toBeCloseTo(460, 6);
+    expect(allowedAt(backlog, at("2026-11-23T00:30:00Z"))).toBe(0); // backlog waits for the day's traffic
   });
 
-  it("accrues a 40,000 monthly budget at ~1,333 a day", () => {
-    const start = windowOf(at("2026-11-23T00:00:00Z"), 30 * DAY).startsAt;
-    expect(new Date(start).toISOString()).toBe("2026-11-03T00:00:00.000Z");
-    expect(allowedAt(backlogMonth, start + DAY) - allowedAt(backlogMonth, start)).toBeCloseTo(1_333.33, 1);
-    expect(allowedAt(freshMonth, start)).toBeCloseTo(1_333.33, 1); // one day ahead
-    expect(allowedAt(backlogMonth, start + 30 * DAY - 1)).toBeCloseTo(40_000, 0);
+  it("tapers the fresh lead, so the cap is not spent before the day ends", () => {
+    // 21:00 UTC (1 pm Pacific): 2,000 × (91.1% + 10% × 8.9%). A constant lead allowed all 2,000 by now.
+    expect(allowedAt(fresh, at("2026-11-23T21:00:00Z"))).toBeCloseTo(1_839.8, 6);
+    expect(allowedAt(fresh, at("2026-11-23T23:00:00Z"))).toBeCloseTo(1_953.2, 6);
+    expect(allowedAt(fresh, at("2026-11-23T23:59:59.999Z"))).toBeCloseTo(2_000, 2);
+    expect(allowedAt(backlog, at("2026-11-23T23:59:59.999Z"))).toBeCloseTo(1_900, 2);
   });
 
-  it("lets fresh art through at 01:00 UTC 11-23 with a 55,000 cap and 34,800 spent", async () => {
-    process.env.IMAGE_MONTHLY_CAP = "55000";
+  it("only ever raises a lane's allowance through the day (the retry hint searches on it)", () => {
+    const start = at("2026-11-23T00:00:00Z");
+    for (const lane of [fresh, backlog]) {
+      let prev = -1;
+      for (let t = start; t < start + DAY; t += MIN) {
+        const allowed = allowedAt(lane, t);
+        expect(allowed).toBeGreaterThanOrEqual(prev);
+        expect(allowed).toBeLessThan(2_000);
+        prev = allowed;
+      }
+    }
+  });
+
+  it("lets fresh art through at 01:00 UTC while backlog waits, deferred by pace and refunded", async () => {
     const now = at("2026-11-23T01:00:00Z");
-    db.counts.set(counterKey(BUDGETS.imageMonth, "all", now), 34_800);
-    db.counts.set(counterKey(BUDGETS.image, "all", now), 150);
-    // Fresh: 55,000 × 21.04 / 30 ≈ 38,580 by now; daily 2,000 × (3% + 10%) = 260.
-    expect(await hit(imageBudgets("fresh").map((limit) => ({ limit, subject: "all" })), now)).toEqual({ ok: true });
-    expect(db.counts.get(counterKey(BUDGETS.imageMonth, "all", now))).toBe(34_801);
-    // Backlog is behind on the day (2,000 × (3% − 5%) < 0) and is deferred by pace, not budget.
-    const r = await hit(imageBudgets("backlog").map((limit) => ({ limit, subject: "all" })), now);
-    expect(r).toMatchObject({ ok: false, limit: { name: "budget.image" }, paced: true });
-    expect(db.counts.get(counterKey(BUDGETS.imageMonth, "all", now))).toBe(34_801); // refunded
-    expect(db.counts.get(counterKey(BUDGETS.image, "all", now))).toBe(151);
-  });
-
-  it("defers a 40,000 monthly budget's backlog by pace until the accrual catches up", () => {
-    const now = at("2026-11-23T01:00:00Z");
-    const key = counterKey(BUDGETS.imageMonth, "all", now);
-    // 40,000 × 20.04 / 30 ≈ 26,722 accrued: a count of 26,800 waits ~78 / 1,333 days ≈ 1.4 h.
-    const r = evaluate([{ limit: backlogMonth, subject: "all" }], new Map([[key, 26_800]]), now);
-    expect(r).toMatchObject({ ok: false, paced: true });
-    if (r.ok) throw new Error("unreachable");
-    expect(r.retryAfterMs / HOUR).toBeCloseTo(1.4, 1);
-    // Over the cap itself: a plain budget denial until the window ends.
-    const spent = evaluate([{ limit: freshMonth, subject: "all" }], new Map([[key, 40_001]]), now);
-    expect(spent).toEqual({ ok: false, limit: freshMonth, retryAfterMs: at("2026-12-03T00:00:00Z") - now });
-  });
-
-  it("retries a paced daily denial when the allowance reaches the count, at least a minute out", () => {
-    const now = at("2026-11-23T12:00:00Z");
     const key = counterKey(BUDGETS.image, "all", now);
-    // Fresh allowance at 12:00 is 760 and grows 2,000 × 3% = 60/h in 12-13 UTC: 800 at 12:40.
-    const r = evaluate([{ limit: freshDay, subject: "all" }], new Map([[key, 800]]), now);
+    db.counts.set(key, 150);
+    // Fresh: 2,000 × (3% + 10% × 97%) = 254 by now.
+    expect(await hit([{ limit: imageBudget("fresh"), subject: "all" }], now)).toEqual({ ok: true });
+    expect(db.counts.get(key)).toBe(151);
+    // Backlog is behind on the day (2,000 × (3% − 5%) < 0) and is deferred by pace, not budget.
+    const r = await hit([{ limit: imageBudget("backlog"), subject: "all" }], now);
+    expect(r).toMatchObject({ ok: false, limit: { name: "budget.image" }, paced: true });
+    expect(db.counts.get(key)).toBe(151); // refunded
+    // Fresh over its own pace is deferred the same way; over the cap it is a plain budget denial.
+    db.counts.set(key, 254);
+    expect(await hit([{ limit: imageBudget("fresh"), subject: "all" }], now)).toMatchObject({ ok: false, paced: true });
+    db.counts.set(key, 2_000);
+    expect(await hit([{ limit: imageBudget("fresh"), subject: "all" }], now)).toEqual({ ok: false, limit: expect.objectContaining({ name: "budget.image" }), retryAfterMs: 23 * HOUR });
+    expect(db.counts.get(key)).toBe(2_000);
+  });
+
+  it("retries a paced denial when the allowance reaches the count, at least a minute out", () => {
+    const key = counterKey(BUDGETS.image, "all", noon);
+    // Fresh allowance at 12:00 is 704 and grows 2,000 × 3% × 90% = 54/h in 12-13 UTC: 740 at 12:40.
+    const r = evaluate([{ limit: fresh, subject: "all" }], new Map([[key, 740]]), noon);
     if (r.ok) throw new Error("expected a denial");
     expect(r.paced).toBe(true);
     expect(r.retryAfterMs / MIN).toBeCloseTo(40, 0);
-    // 761 is reached 30 s after 12:00:30, but a paced retry is never hinted under a minute.
-    const soon = evaluate([{ limit: freshDay, subject: "all" }], new Map([[key, 761]]), now + 30_000);
+    // 705 is reached 37 s after 12:00:30, but a paced retry is never hinted under a minute.
+    const soon = evaluate([{ limit: fresh, subject: "all" }], new Map([[key, 705]]), noon + 30_000);
     expect(soon).toMatchObject({ ok: false, retryAfterMs: MIN });
+    // Late in the day fresh art still has a time today: 1,990 is allowed from about 23:47 UTC.
+    const evening = at("2026-11-23T21:30:00Z");
+    const tonight = evaluate([{ limit: fresh, subject: "all" }], new Map([[counterKey(BUDGETS.image, "all", evening), 1_990]]), evening);
+    if (tonight.ok) throw new Error("expected a denial");
+    expect(tonight.paced).toBe(true);
+    expect(tonight.retryAfterMs / MIN).toBeCloseTo(137.2, 0);
     // Backlog never reaches 96% of the cap today: retry at the day's end.
     const late = at("2026-11-23T23:30:00Z");
-    const never = evaluate([{ limit: backlogDay, subject: "all" }], new Map([[counterKey(BUDGETS.image, "all", late), 1_950]]), late);
+    const never = evaluate([{ limit: backlog, subject: "all" }], new Map([[counterKey(BUDGETS.image, "all", late), 1_950]]), late);
     expect(never).toMatchObject({ ok: false, paced: true, retryAfterMs: 30 * MIN });
   });
 
-  it("follows a cap change at once (IMAGE_MONTHLY_CAP read lazily)", () => {
-    const now = at("2026-11-23T01:00:00Z");
-    const before = allowedAt(imageBudgets("backlog")[1]!, now);
-    process.env.IMAGE_MONTHLY_CAP = "55000";
-    expect(allowedAt(imageBudgets("backlog")[1]!, now) / before).toBeCloseTo(55 / 40, 6);
+  it("follows IMAGE_DAILY_CAP, read lazily", () => {
+    process.env.IMAGE_DAILY_CAP = "1450";
+    expect(allowedAt(imageBudget("fresh"), noon)).toBeCloseTo(1_450 * 0.352, 6);
+    expect(imageBudget("backlog").limit).toBe(1_450);
   });
 });

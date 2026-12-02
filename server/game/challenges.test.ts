@@ -1,15 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ElementRow } from "./dto.ts";
-import {
-  computeStreak,
-  dailyChallenges,
-  isTodayTarget,
-  plausibleDays,
-  resolveDay,
-  teaserFor,
-  tiersFor,
-  type ChallengeRow,
-} from "./challenges.ts";
+import { computeStreak, dailyChallenge, isTodayTarget, plausibleDays, resolveDay, tiersFor, type ChallengeRow } from "./challenges.ts";
 
 const m = vi.hoisted(() => ({ db: vi.fn() }));
 vi.mock("../db.ts", async (orig) => ({
@@ -70,7 +61,7 @@ describe("challenge days", () => {
   });
 });
 
-describe("tomorrow's teaser", () => {
+describe("today's challenge", () => {
   const el = (id: string, name: string, ready: boolean): ElementRow => ({
     id,
     name,
@@ -98,42 +89,32 @@ describe("tomorrow's teaser", () => {
     m.db.mockReset();
   });
 
-  it("shows art only when ready and counts letters without spaces", () => {
-    expect(teaserFor(el("5", "Hot Air Balloon", true))).toEqual({ img: "/img/5/k1", letters: 13 });
-    expect(teaserFor(el("5", "Steam", false))).toEqual({ img: null, letters: 5 });
-    expect(Object.keys(teaserFor(el("5", "Steam", true))).sort()).toEqual(["img", "letters"]); // never the name or id
-  });
-
-  it("reads today's targets and tomorrow's easy target in one element query", async () => {
-    const rows: Record<string, ChallengeRow> = { "2031-01-10": day("2031-01-10", "10"), "2031-01-11": day("2031-01-11", "20") };
-    const elements = [el("10", "Mud", true), el("102", "Brick", false), el("103", "House", false), el("20", "Rain Cloud", true)];
+  it("lists the day's three targets in tier order, with the player's completions and current art", async () => {
+    const elements = [el("103", "House", false), el("10", "Mud", true), el("102", "Brick", false)];
     m.db.mockImplementation(async (sql: string, params: unknown[]) => {
-      if (sql.includes("FROM test.challenges")) return rows[String(params[0])] ? [rows[String(params[0])]] : [];
+      if (sql.includes("FROM test.challenges")) return params[0] === "2031-01-10" ? [day("2031-01-10", "10")] : [];
       if (sql.includes("FROM test.elements")) return elements.filter((e) => (params[0] as string[]).includes(e.id));
       if (sql.includes("challenge_completions")) return [{ tier: "easy" }];
       throw new Error(`unexpected ${sql}`);
     });
-    const r = await dailyChallenges("7", "2031-01-10");
-    expect(r.challenge?.targets.map((t) => [t.tier, t.element.name, t.completed])).toEqual([
-      ["easy", "Mud", true],
-      ["hard", "Brick", false],
-      ["expert", "House", false],
+    const challenge = await dailyChallenge("7", "2031-01-10");
+    expect(challenge?.day).toBe("2031-01-10");
+    expect(challenge?.targets.map((t) => [t.tier, t.element.name, t.element.img, t.steps, t.completed])).toEqual([
+      ["easy", "Mud", "/img/10/k1", 2, true],
+      ["hard", "Brick", null, 4, false],
+      ["expert", "House", null, 6, false],
     ]);
-    expect(r.tomorrow).toEqual({ img: "/img/20/k1", letters: 9 });
-    const elementQueries = m.db.mock.calls.filter((c) => String(c[0]).includes("FROM test.elements"));
-    expect(elementQueries).toHaveLength(1);
-    expect(elementQueries[0]![1]).toEqual([["10", "102", "103", "20"]]);
   });
 
-  it("has no teaser without a row for tomorrow, and no challenge without one for today", async () => {
+  it("is null for a day without a row, or with a target that no longer exists", async () => {
     m.db.mockImplementation(async (sql: string, params: unknown[]) => {
       if (sql.includes("FROM test.challenges")) return params[0] === "2031-02-02" ? [day("2031-02-02", "30")] : [];
-      if (sql.includes("FROM test.elements")) return [el("30", "Lava", false)];
+      if (sql.includes("FROM test.elements")) return [el("30", "Lava", false)]; // 302 and 303 are gone
       return [];
     });
-    expect(await dailyChallenges("7", "2031-02-01")).toEqual({ challenge: null, tomorrow: { img: null, letters: 4 } });
-    expect(await dailyChallenges("7", "2031-02-05")).toEqual({ challenge: null, tomorrow: null });
-    expect(m.db.mock.calls.some((c) => String(c[0]).includes("challenge_completions"))).toBe(false);
+    expect(await dailyChallenge("7", "2031-02-01")).toBeNull();
+    expect(m.db.mock.calls.some((c) => String(c[0]).includes("FROM test.elements"))).toBe(false);
+    expect(await dailyChallenge("7", "2031-02-02")).toBeNull();
   });
 });
 

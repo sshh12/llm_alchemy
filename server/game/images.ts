@@ -4,7 +4,7 @@
 // Spending is split into two lanes (docs/ARCHITECTURE.md "Images"). fresh: this player
 // discovered the element in the last FRESH_MS, or it is a challenge target that is "today"
 // somewhere. backlog: anything else (old library tiles). Both lanes charge the same paced image
-// budgets (server/ratelimit.ts imageBudgets), but fresh may run ahead of pace while backlog only
+// budget (server/ratelimit.ts imageBudget), but fresh may run ahead of pace while backlog only
 // spends when spending is behind it, under a small per-player backlog cap. A denial is a
 // "deferred" reply: the tile keeps its emoji placeholder and the client asks again later.
 import type { Context } from "@netlify/functions";
@@ -15,7 +15,7 @@ import { imgPath, newImageKey, putArt } from "../blobs.ts";
 import { safetyId } from "../crypto.ts";
 import { q, q1, t } from "../db.ts";
 import { BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
-import { LIMITS, bumpStat, hit, imageBudgets, type HitResult } from "../ratelimit.ts";
+import { LIMITS, bumpStat, hit, imageBudget, type HitResult } from "../ratelimit.ts";
 import { requirePlayer } from "../session.ts";
 import { getChallenge, plausibleDays, tiersFor } from "./challenges.ts";
 import { isElementId } from "./dto.ts";
@@ -127,7 +127,7 @@ export async function requestImage(req: Request, context: Context): Promise<Resp
     ...(lane === "backlog" ? [{ limit: LIMITS.imageBacklogPlayerDay, subject: player.id }] : []),
     { limit: LIMITS.imageIpHour, subject: ip },
     { limit: LIMITS.imageIpDay, subject: ip },
-    ...imageBudgets(lane).map((limit) => ({ limit, subject: "all" })),
+    { limit: imageBudget(lane), subject: "all" },
   ]);
   if (!allowed.ok) {
     const reason = deferReason(allowed);
