@@ -412,7 +412,7 @@ export function refuseFrozen(days: readonly string[], now: Date, allowFrozen: bo
  * days and rows that changed since the plan; delete the generated rows on those days and insert
  * the planned ones with meta.replaced. Never touches a non-generated row.
  */
-async function applyPlan(pool: pg.Pool, schema: string, plan: PlanFile, { reason, allowFrozen }: { reason: string; allowFrozen: boolean }) {
+export async function applyPlan(pool: pg.Pool, schema: string, plan: PlanFile, { reason, allowFrozen }: { reason: string; allowFrozen: boolean }) {
   const days = plan.rows.map((r) => r.day);
   return retrying("apply challenge plan", async () => {
     const client = await pool.connect();

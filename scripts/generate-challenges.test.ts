@@ -2,6 +2,7 @@ import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import {
   APPLY_FREEZE_MARGIN_MS,
+  applyPlan,
   daysForYears,
   horizonEnd,
   makePlan,
@@ -14,7 +15,7 @@ import {
   writeFrozenThrough,
   type Snapshot,
 } from "./generate-challenges.ts";
-import { GENERATOR, repickDeadline, type DayTargets, type StoredRow } from "./lib/challenges.ts";
+import { GENERATOR, repickDeadline, TIERS, type DayTargets, type StoredRow } from "./lib/challenges.ts";
 import type { WorldElement } from "./lib/world.ts";
 
 const t = (e: string, h: string, x: string): DayTargets => ({ easy: e, hard: h, expert: x });
@@ -143,6 +144,66 @@ describe("prepare + makePlan", () => {
     expect(revalidate(plan, prep.ctx)).toEqual([]);
     const bad = { ...plan, rows: [{ ...plan.rows[0]!, targets: { ...plan.rows[0]!.targets, hard: "999999" } }] };
     expect(revalidate(bad, prep.ctx)[0]).toMatch(/inactive/);
+  });
+
+  describe("applyPlan (against a fake client)", () => {
+    const storedRow = { day: "2026-11-24", source: "generated", generator: "bfs-v4", easy_id: "1000", hard_id: "1500", expert_id: "1900", easy_steps: 1, hard_steps: 5, expert_steps: 9, meta: null };
+    function fakePool({ stored = [storedRow], completions = [] as object[] } = {}) {
+      const calls: { sql: string; params?: unknown[] }[] = [];
+      const client = {
+        query: async (text: string, params?: unknown[]) => {
+          const sql = text.trim();
+          calls.push({ sql, params });
+          if (sql.includes("challenge_completions")) return { rows: completions, rowCount: completions.length };
+          if (sql.includes("FOR UPDATE")) return { rows: stored, rowCount: stored.length };
+          if (sql.startsWith("DELETE")) return { rows: [], rowCount: stored.length };
+          if (sql.startsWith("INSERT")) return { rows: [], rowCount: (params![0] as string[]).length };
+          return { rows: [], rowCount: 0 };
+        },
+        release: () => {},
+      };
+      return { pool: { connect: async () => client } as unknown as pg.Pool, calls };
+    }
+    const verbs = (calls: { sql: string }[]) => calls.map((c) => c.sql.split(/\s+/)[0]);
+    const open = new Date("2026-11-21T00:00:00Z"); // frozen through 11-22: every planned day is open
+
+    it("replaces exactly the planned rows in one transaction and records what it replaced", async () => {
+      vi.useFakeTimers({ now: open });
+      try {
+        const { pool, calls } = fakePool();
+        expect(await applyPlan(pool, "test", plan, { reason: "test-fix", allowFrozen: false })).toEqual({ deleted: 1, inserted: 6 });
+        expect(verbs(calls)).toEqual(["BEGIN", "SELECT", "SELECT", "DELETE", "INSERT", "COMMIT"]);
+        const params = calls.find((c) => c.sql.startsWith("INSERT"))!.params!;
+        expect(params.slice(0, 8)).toEqual([
+          days,
+          ...TIERS.map((tier) => plan.rows.map((r) => r.targets[tier])),
+          ...TIERS.map((tier) => plan.rows.map((r) => r.steps[tier])),
+          GENERATOR,
+        ]);
+        const metas = (params[8] as string[]).map((m) => JSON.parse(m));
+        expect(metas[0]).toEqual({ ...plan.rows[0]!.meta, replaced: [{ generator: "bfs-v4", targets: t("1000", "1500", "1900"), reason: "test-fix", at: open.toISOString() }] });
+        expect(metas[1]).toEqual(plan.rows[1]!.meta);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("refuses when a stored row changed, a day has completions or a day froze", async () => {
+      vi.useFakeTimers({ now: open });
+      try {
+        const changed = fakePool({ stored: [{ ...storedRow, hard_id: "1501" }] });
+        await expect(applyPlan(changed.pool, "test", plan, { reason: "x", allowFrozen: false })).rejects.toThrow(/changed since the plan/);
+        expect(verbs(changed.calls)).toEqual(["BEGIN", "SELECT", "SELECT", "ROLLBACK"]);
+        const done = fakePool({ completions: [{ day: "2026-11-25", n: "3" }] });
+        await expect(applyPlan(done.pool, "test", plan, { reason: "x", allowFrozen: false })).rejects.toThrow(/completions exist on planned day\(s\) 2026-11-25/);
+        vi.setSystemTime(new Date("2026-11-23T00:00:00Z")); // frozen through 11-24 now
+        const late = fakePool();
+        await expect(applyPlan(late.pool, "test", plan, { reason: "x", allowFrozen: false })).rejects.toThrow(/frozen/);
+        expect(verbs(late.calls)).toEqual(["BEGIN", "ROLLBACK"]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("refuses to plan without a reach cohort (a fresh schema), but the checker's context still builds", () => {

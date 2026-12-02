@@ -493,7 +493,7 @@ export interface TierMeta {
   fallback: string[];
 }
 
-/** challenges.meta as written now. Rows picked before 2026-12-02 carry a longer record that nothing reads. */
+/** challenges.meta as written now. Rows picked before 2026-12-02 carry a longer record; only `replaced` is read back. */
 export interface DayMeta {
   generator: string;
   pickedAt: string;
