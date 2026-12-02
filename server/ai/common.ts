@@ -38,11 +38,20 @@ export class Fizzled extends Error {
   }
 }
 
+/**
+ * How an AI call failed, for the daily llm:fail:<kind> stats (server/game/combine.ts). timeout:
+ * no answer within the deadline; late_invalid: an invalid answer came too late for its corrective
+ * retry; conn: the connection failed; other: anything else (a 4xx, or a caller that gave no kind).
+ */
+export type AiFailureKind = "timeout" | "late_invalid" | "http_429" | "http_5xx" | "conn" | "other";
+
 /** The AI provider failed (network, timeout, 5xx, quota). */
 export class AiUnavailable extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
+  readonly kind: AiFailureKind;
+  constructor(message: string, options: { cause?: unknown; kind?: AiFailureKind } = {}) {
     super(message, options);
     this.name = "AiUnavailable";
+    this.kind = options.kind ?? "other";
   }
 }
 

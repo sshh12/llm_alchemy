@@ -359,6 +359,12 @@ export function fizzleKind(reason: string): string {
   return "validation";
 }
 
+/**
+ * Ask the model what a new combination makes and store the answer. Daily stats, besides
+ * "fizzle:<reason>": "llm:hedged", "llm:hedge_won", "llm:retried" and "llm:late" (what the model
+ * call reported, server/ai/llm.ts CombineEvent) and "llm:fail:<kind>" (AiFailureKind) when it gave
+ * no usable answer in time. An ordinary fast answer counts nothing: budget.llm counts the calls.
+ */
 async function invent(playerId: string, ip: string, key: string[], owned: ElementRow[]): Promise<Outcome> {
   await enforce([
     { limit: LIMITS.llmPlayer, subject: playerId },
@@ -370,17 +376,28 @@ async function invent(playerId: string, ip: string, key: string[], owned: Elemen
   ]);
   // Names in recipe-key order (with duplicates) so the prompt is stable for a given multiset.
   const names = key.map((id) => owned.find((e) => e.id === id)!.name);
+  const stats: string[] = [];
+  /** Bump the stats gathered so far (and `more`), each once; bumpStat never throws. */
+  const count = (...more: string[]) => Promise.all([...stats.splice(0), ...more].map((name) => bumpStat(name)));
   try {
     const avoid = await resultsToAvoid(key, owned);
-    const proposal = await proposeElement(names, safetyId(playerId), avoid);
-    return await storeInvention(playerId, key, proposal, candidateCost(owned));
+    const proposal = await proposeElement(names, safetyId(playerId), avoid, (event) => stats.push(`llm:${event}`));
+    const counted = count(); // alongside the store, so it adds no round trip
+    try {
+      return await storeInvention(playerId, key, proposal, candidateCost(owned));
+    } finally {
+      await counted;
+    }
   } catch (e) {
     if (e instanceof Fizzled) {
       console.info("[combine] fizzled", e.reason);
-      await bumpStat(`fizzle:${fizzleKind(e.reason)}`);
+      await count(`fizzle:${fizzleKind(e.reason)}`);
       throw errors.fizzled();
     }
-    if (e instanceof AiUnavailable) throw errors.aiUnavailable();
+    if (e instanceof AiUnavailable) {
+      await count(`llm:fail:${e.kind}`);
+      throw errors.aiUnavailable();
+    }
     throw e;
   }
 }

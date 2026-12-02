@@ -45,8 +45,13 @@ export const env = {
     }
     return m;
   },
+  /**
+   * New recipes per UTC day across all players (≈ $0.0001 each, so about $20 at most; a hedged
+   * or retried model call is not charged again). The busiest school day so far made 44,600
+   * (2026-12-01), and reaching the cap stops every new combination until 00:00 UTC.
+   */
   get llmDailyCap() {
-    return int("LLM_DAILY_CAP", 100_000);
+    return int("LLM_DAILY_CAP", 200_000);
   },
   /** Jev questions per UTC day across all players (rank = 1 per element, groups = 2): ≈ $10-13. */
   get jevDailyCap() {

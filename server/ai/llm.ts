@@ -1,9 +1,9 @@
 // Live combine via OpenAI gpt-6-luna (Responses API, strict JSON schema, no reasoning).
 // ~1.5 s p50 and ~$0.0001 per call (the long system prompt + few-shot turns are ~99% cached).
 import OpenAI from "openai";
-import type { ResponseInputItem } from "openai/resources/responses/responses";
+import type { ResponseCreateParamsNonStreaming, ResponseInputItem } from "openai/resources/responses/responses";
 import { env } from "../env.ts";
-import { AiUnavailable, Fizzled, validateProposal, type AvoidResult, type ElementProposal } from "./common.ts";
+import { AiUnavailable, Fizzled, validateProposal, type AiFailureKind, type AvoidResult, type ElementProposal } from "./common.ts";
 import { COMBINE_FEWSHOT, COMBINE_SCHEMA, COMBINE_SYSTEM_PROMPT, buildCombineInput, buildCombineRetry } from "./prompts.ts";
 
 export const COMBINE_MODEL = "gpt-6-luna";
@@ -12,27 +12,34 @@ const MAX_OUTPUT_TOKENS = 180;
 
 // Time bounds. The client gives up on /api/combine at 15 s (src/app/lib/api.ts), and an answer
 // stored after that never reaches it (a lost world-first celebration), so combine() as a whole
-// stays under DEADLINE_MS and fails fast with AiUnavailable (503 ai_unavailable: "try again
-// soon", which is right when the model was only slow) instead of retrying past it.
-/**
- * One model call (p50 ~1.5 s). The SDK does not retry on its own (maxRetries 0). A slow answer
- * is worth waiting for: at 6 s (2026-11-22..29) every 6-11 s answer became ai_unavailable, about
- * 15-140 a school day across classrooms where there had been almost none, so one call may now use
- * most of the deadline.
- */
-export const CALL_TIMEOUT_MS = 10_000;
-/** Total time combine() may take, the calls' timeouts included (the store and response follow). */
+// stays under DEADLINE_MS and then fails with AiUnavailable (503 ai_unavailable: "try again soon").
+//
+// Provider failures are latency, in windows just after the top of the hour: on 2026-12-01 all
+// 1,554 were calls that timed out (834) or invalid answers that arrived too late to correct
+// (720), none a 429 or 5xx, while off-peak every call answers within 2.3 s. So a slow call is
+// raced by a second, identical one (a hedge), and any call may use all that is left of the deadline.
+/** Total time combine() may take, every call included (the store and response follow). */
 export const DEADLINE_MS = 12_000;
-/** A failed call (network, 408/409/429/5xx) is retried once, only if it failed this early. */
-export const RETRY_FAILED_BEFORE_MS = 5_000;
-/** An invalid answer gets its corrective retry only if it arrived this early. */
-export const CORRECT_BEFORE_MS = 7_000;
-/** Never start a call with less time than this left. */
+/** A call still unanswered after this gets a second, identical call; the first response wins. */
+export const HEDGE_AFTER_MS = 3_000;
+/** An invalid answer gets its corrective retry while at least this much of the deadline is left. */
+export const MIN_CORRECTIVE_MS = 2_500;
+/** A first answer slower than this is reported as "late". */
+const LATE_MS = 5_000;
+/** Never start a second call with less time than this left. */
 const MIN_CALL_MS = 1_000;
+
+/**
+ * What a combine() that did not simply answer fast tells its caller, for the daily llm:<event>
+ * stats (server/game/combine.ts). hedged: a second call was started because the first was slow;
+ * hedge_won: that second call's response was the one used; retried: a second call was started
+ * because the first failed; late: the first answer took more than LATE_MS.
+ */
+export type CombineEvent = "hedged" | "hedge_won" | "retried" | "late";
 
 let client: OpenAI | null = null;
 function openai(): OpenAI {
-  client ??= new OpenAI({ apiKey: env.openaiKey, timeout: CALL_TIMEOUT_MS, maxRetries: 0 });
+  client ??= new OpenAI({ apiKey: env.openaiKey, timeout: DEADLINE_MS, maxRetries: 0 });
   return client;
 }
 
@@ -42,25 +49,96 @@ function transient(e: unknown): boolean {
   return status === undefined || status === 408 || status === 409 || status === 429 || status >= 500;
 }
 
+function failureKind(e: unknown): AiFailureKind {
+  if (e instanceof OpenAI.APIConnectionTimeoutError) return "timeout";
+  const status = (e as { status?: number }).status;
+  if (status === undefined) return "conn";
+  if (status === 429) return "http_429";
+  return status >= 500 ? "http_5xx" : "other";
+}
+
+/**
+ * One response from the model within what is left of the deadline, from at most two identical
+ * calls. The second starts when the first is still unanswered after HEDGE_AFTER_MS, or at once
+ * when the first fails with a transient error. The first response wins and the other call is
+ * aborted. Rejects with the last error once every started call has failed (a call's timeout is
+ * the time left when it starts), or at once on an error that is not transient.
+ */
+function ask(body: ResponseCreateParamsNonStreaming, started: number, report: (event: CombineEvent) => void): Promise<OpenAI.Responses.Response> {
+  const elapsed = () => Date.now() - started;
+  return new Promise((resolve, reject) => {
+    const calls: AbortController[] = [];
+    let running = 0;
+    let settled = false;
+    let hedged = false;
+    const settle = (winner?: AbortController) => {
+      settled = true;
+      clearTimeout(hedgeTimer);
+      for (const call of calls) if (call !== winner) call.abort();
+    };
+    const start = () => {
+      const call = new AbortController();
+      const second = calls.push(call) === 2;
+      running++;
+      // async, so a throw before the request is sent (a missing key) is handled as a failed call.
+      const request = async () => openai().responses.create(body, { timeout: DEADLINE_MS - elapsed(), signal: call.signal });
+      request().then(
+        (res) => {
+          if (settled) return;
+          settle(call);
+          if (second && hedged) report("hedge_won");
+          resolve(res);
+        },
+        (e: unknown) => {
+          if (settled) return; // the aborted loser
+          running--;
+          const err = e as { status?: number; code?: string | null; message?: string };
+          console.warn("[llm] request failed", err.status ?? "", err.code ?? "", err.message ?? "", `${elapsed()}ms`);
+          if (transient(e) && startSecond()) report("retried");
+          else if (running === 0 || !transient(e)) {
+            settle();
+            reject(e);
+          }
+        },
+      );
+    };
+    const startSecond = (): boolean => {
+      if (calls.length !== 1 || DEADLINE_MS - elapsed() < MIN_CALL_MS) return false;
+      clearTimeout(hedgeTimer);
+      start();
+      return true;
+    };
+    const hedgeTimer = setTimeout(() => {
+      if (!startSecond()) return;
+      hedged = true;
+      report("hedged");
+    }, HEDGE_AFTER_MS);
+    start();
+  });
+}
+
 /**
  * Ask the model what `ingredientNames` make. Invalid answers (bad name, an ingredient
  * echoed back, a result a subset already makes, truncation, refusal) get ONE corrective
- * retry, then throw Fizzled. Provider failures, and running out of time for a retry (see the
- * time bounds above), throw AiUnavailable.
+ * retry, then throw Fizzled. Provider failures, and running out of time (see the time bounds
+ * above), throw AiUnavailable with the `kind` of failure. `report` hears about hedges, retries
+ * and late answers (CombineEvent); an ordinary fast answer reports nothing.
  */
-export async function combine(ingredientNames: string[], safetyIdentifier: string, avoid: AvoidResult[] = []): Promise<ElementProposal> {
+export async function combine(
+  ingredientNames: string[],
+  safetyIdentifier: string,
+  avoid: AvoidResult[] = [],
+  report: (event: CombineEvent) => void = () => {},
+): Promise<ElementProposal> {
   const started = Date.now();
   const elapsed = () => Date.now() - started;
   const userMessage = buildCombineInput(ingredientNames);
-  const input: ResponseInputItem[] = [...COMBINE_FEWSHOT, { role: "user", content: userMessage }];
+  let input: ResponseInputItem[] = [...COMBINE_FEWSHOT, { role: "user", content: userMessage }];
   let reason = "no answer";
-  let retriedFailure = false;
-  for (let attempt = 0; attempt < 2; ) {
-    const timeout = Math.min(CALL_TIMEOUT_MS, DEADLINE_MS - elapsed());
-    if (timeout < MIN_CALL_MS) throw new AiUnavailable("combine ran out of time");
+  for (let attempt = 0; attempt < 2; attempt++) {
     let res: OpenAI.Responses.Response;
     try {
-      res = await openai().responses.create(
+      res = await ask(
         {
           model: COMBINE_MODEL,
           instructions: COMBINE_SYSTEM_PROMPT,
@@ -75,17 +153,13 @@ export async function combine(ingredientNames: string[], safetyIdentifier: strin
           store: false,
           safety_identifier: safetyIdentifier,
         },
-        { timeout },
+        started,
+        report,
       );
     } catch (e) {
-      const err = e as { status?: number; code?: string | null; message?: string };
-      console.warn("[llm] request failed", err.status ?? "", err.code ?? "", err.message ?? "", `${elapsed()}ms`);
-      if (!retriedFailure && transient(e) && elapsed() < RETRY_FAILED_BEFORE_MS) {
-        retriedFailure = true; // the same attempt again: a provider hiccup is not a bad answer
-        continue;
-      }
-      throw new AiUnavailable("combine request failed", { cause: e });
+      throw new AiUnavailable("combine request failed", { cause: e, kind: failureKind(e) });
     }
+    if (attempt === 0 && elapsed() > LATE_MS) report("late");
 
     const text = res.status === "completed" ? res.output_text : "";
     if (!text) {
@@ -101,13 +175,13 @@ export async function combine(ingredientNames: string[], safetyIdentifier: strin
       if (check.ok) return check.proposal;
       reason = check.reason;
     }
-    attempt++;
-    if (attempt < 2 && elapsed() >= CORRECT_BEFORE_MS) {
-      console.warn("[llm] no time for a corrective retry", `${elapsed()}ms`);
-      throw new AiUnavailable("combine ran out of time for a corrective retry");
+    if (attempt > 0) break;
+    if (DEADLINE_MS - elapsed() < MIN_CORRECTIVE_MS) {
+      console.warn("[llm] no time for a corrective retry", reason, `${elapsed()}ms`);
+      throw new AiUnavailable("combine ran out of time for a corrective retry", { kind: "late_invalid" });
     }
     // An empty or cut-off answer is asked again as-is; an invalid one gets feedback.
-    if (text) input.push({ role: "assistant", content: text }, { role: "user", content: buildCombineRetry([reason], userMessage) });
+    if (text) input = [...input, { role: "assistant", content: text }, { role: "user", content: buildCombineRetry([reason], userMessage) }];
   }
   throw new Fizzled(reason);
 }

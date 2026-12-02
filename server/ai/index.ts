@@ -4,19 +4,21 @@ import { env } from "../env.ts";
 import type { AvoidResult, ElementProposal, GeneratedImage } from "./common.ts";
 import { generate } from "./image.ts";
 import { engineId, jevScore, type ScoreItem, type ScoreOpts, type ScoreOutcome } from "./jev.ts";
-import { combine } from "./llm.ts";
+import { combine, type CombineEvent } from "./llm.ts";
 import { MOCK_SORT_ENGINE, mockCombine, mockImage, mockScore } from "./mock.ts";
 
 export { AiUnavailable, Blocked, Fizzled } from "./common.ts";
 export type { AvoidResult, ElementProposal, GeneratedImage } from "./common.ts";
 export type { ScoreItem, ScoreOpts, ScoreOutcome } from "./jev.ts";
 
+/** `report` hears the live model's hedges, retries and late answers; the mock has none. */
 export async function proposeElement(
   ingredientNames: string[],
   safetyIdentifier: string,
   avoid: AvoidResult[] = [],
+  report?: (event: CombineEvent) => void,
 ): Promise<ElementProposal> {
-  return env.aiMode === "mock" ? mockCombine(ingredientNames) : combine(ingredientNames, safetyIdentifier, avoid);
+  return env.aiMode === "mock" ? mockCombine(ingredientNames) : combine(ingredientNames, safetyIdentifier, avoid, report);
 }
 
 /**

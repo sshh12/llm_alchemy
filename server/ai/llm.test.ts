@@ -1,11 +1,20 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AiUnavailable, Fizzled } from "./common.ts";
-import { CALL_TIMEOUT_MS, CORRECT_BEFORE_MS, DEADLINE_MS, RETRY_FAILED_BEFORE_MS, combine } from "./llm.ts";
+import { AiUnavailable, Fizzled, type ElementProposal } from "./common.ts";
+import { DEADLINE_MS, HEDGE_AFTER_MS, MIN_CORRECTIVE_MS, combine, type CombineEvent } from "./llm.ts";
 
-// The OpenAI client behind combine(): every call goes to m.create(body, options).
-const m = vi.hoisted(() => ({ create: vi.fn(), clientOptions: [] as unknown[] }));
+// The OpenAI client behind combine(): every call goes to m.create(body, { timeout, signal }).
+const m = vi.hoisted(() => {
+  /** What the SDK throws when a call's own timeout runs out. */
+  class APIConnectionTimeoutError extends Error {
+    constructor() {
+      super("Request timed out.");
+    }
+  }
+  return { create: vi.fn(), clientOptions: [] as unknown[], APIConnectionTimeoutError };
+});
 vi.mock("openai", () => ({
   default: class {
+    static APIConnectionTimeoutError = m.APIConnectionTimeoutError;
     responses = { create: m.create };
     constructor(opts: unknown) {
       m.clientOptions.push(opts);
@@ -13,16 +22,66 @@ vi.mock("openai", () => ({
   },
 }));
 
+interface CallOptions {
+  timeout: number;
+  signal: AbortSignal;
+}
+
 const answer = (o: Record<string, unknown>) => ({ status: "completed", output_text: JSON.stringify(o) });
 const STEAM = answer({ name: "Steam", emoji: "♨️", description: "Hot water vapor.", notable: false, icon: "a puff of steam" });
 const ECHO = answer({ name: "Fire", emoji: "🔥", description: "Flames.", notable: false, icon: "a flame" });
-/** A call that takes `ms` of (fake) time, then answers or throws. */
-const after = (ms: number, outcome: unknown) => async () => {
-  vi.setSystemTime(Date.now() + ms);
-  if (outcome instanceof Error) throw outcome;
-  return outcome;
-};
 const httpError = (status?: number) => Object.assign(new Error(status ? `HTTP ${status}` : "Connection error."), { status });
+
+/**
+ * A model call on the fake clock, as the SDK behaves: it answers or throws `outcome` after `ms`,
+ * throws a timeout error if its `timeout` runs out first, and rejects when its signal is aborted.
+ */
+const after =
+  (ms: number, outcome: unknown) =>
+  (_body: unknown, { timeout, signal }: CallOptions) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => {
+          if (ms > timeout) reject(new m.APIConnectionTimeoutError());
+          else if (outcome instanceof Error) reject(outcome);
+          else resolve(outcome);
+        },
+        Math.min(ms, timeout),
+      );
+      signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(new Error("Request was aborted."));
+      });
+    });
+/** A call that never answers. */
+const hang = after(60_000, STEAM);
+
+interface Run {
+  result?: ElementProposal;
+  error?: unknown;
+  events: CombineEvent[];
+  /** Fake-clock time combine() took. */
+  ms: number;
+}
+
+/** Run combine() to its end on the fake clock. */
+async function run(): Promise<Run> {
+  const events: CombineEvent[] = [];
+  const t0 = Date.now();
+  const out: Run = { events, ms: -1 };
+  const done = combine(["Fire", "Water"], "sid", [], (e) => events.push(e))
+    .then(
+      (result) => void (out.result = result),
+      (error: unknown) => void (out.error = error),
+    )
+    .then(() => void (out.ms = Date.now() - t0));
+  await vi.advanceTimersByTimeAsync(DEADLINE_MS + 5_000);
+  await done;
+  return out;
+}
+
+const options = (call: number) => m.create.mock.calls[call]![1] as CallOptions;
+const inputOf = (call: number) => (m.create.mock.calls[call]![0] as { input: { role: string }[] }).input;
 
 beforeAll(() => {
   process.env.OPENAI_API_KEY = "test-key";
@@ -39,76 +98,146 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("combine time bounds", () => {
+describe("combine: one answer", () => {
   it("keeps the worst case under the client's 15 s timeout", () => {
     expect(DEADLINE_MS).toBeLessThan(15_000);
-    expect(RETRY_FAILED_BEFORE_MS).toBeLessThan(CORRECT_BEFORE_MS);
+    expect(HEDGE_AFTER_MS).toBeLessThan(DEADLINE_MS - MIN_CORRECTIVE_MS);
   });
 
-  it("answers in one call, with SDK retries off and a per-call timeout", async () => {
+  it("answers fast with one call, SDK retries off, and reports nothing", async () => {
     m.create.mockImplementation(after(1_500, STEAM));
-    await expect(combine(["Fire", "Water"], "sid")).resolves.toMatchObject({ name: "Steam" });
+    const r = await run();
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: [], ms: 1_500 });
     expect(m.create).toHaveBeenCalledTimes(1);
-    expect(m.create.mock.calls[0]![1]).toEqual({ timeout: CALL_TIMEOUT_MS });
-    expect(m.clientOptions.at(-1)).toMatchObject({ timeout: CALL_TIMEOUT_MS, maxRetries: 0 });
+    expect(options(0)).toEqual({ timeout: DEADLINE_MS, signal: expect.any(AbortSignal) });
+    expect(options(0).signal.aborted).toBe(false);
+    expect(m.clientOptions.at(-1)).toMatchObject({ timeout: DEADLINE_MS, maxRetries: 0 });
   });
 
-  it("retries a fast provider failure once, with what is left of the deadline", async () => {
-    m.create.mockImplementationOnce(after(4_000, httpError(500))).mockImplementationOnce(after(1_000, STEAM));
-    await expect(combine(["Fire", "Water"], "sid")).resolves.toMatchObject({ name: "Steam" });
+  it("hedges a call that has not answered after 3 s and uses the hedge's answer", async () => {
+    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(1_200, STEAM));
+    const r = await run();
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: ["hedged", "hedge_won"], ms: HEDGE_AFTER_MS + 1_200 });
     expect(m.create).toHaveBeenCalledTimes(2);
-    expect(m.create.mock.calls[1]![1]).toEqual({ timeout: DEADLINE_MS - 4_000 }); // what was left
+    expect(m.create.mock.calls[1]![0]).toEqual(m.create.mock.calls[0]![0]); // identical request
+    expect(options(1).timeout).toBe(DEADLINE_MS - HEDGE_AFTER_MS); // what was left
   });
 
-  it("fails fast when a failure comes too late to retry, or is not transient", async () => {
-    m.create.mockImplementation(after(CALL_TIMEOUT_MS, httpError())); // a timeout
-    await expect(combine(["Fire", "Water"], "sid")).rejects.toBeInstanceOf(AiUnavailable);
-    expect(m.create).toHaveBeenCalledTimes(1);
+  it("uses the first call when it answers before its hedge", async () => {
+    m.create.mockImplementationOnce(after(4_000, STEAM)).mockImplementationOnce(hang);
+    const r = await run();
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: ["hedged"], ms: 4_000 });
+    expect(m.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("aborts the losing call, never the winner", async () => {
+    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(1_200, STEAM));
+    await run();
+    expect([options(0).signal.aborted, options(1).signal.aborted]).toEqual([true, false]);
     m.create.mockReset();
+    m.create.mockImplementationOnce(after(4_000, STEAM)).mockImplementationOnce(hang);
+    await run();
+    expect([options(0).signal.aborted, options(1).signal.aborted]).toEqual([false, true]);
+  });
+
+  it("starts the second call at once when the first fails with a transient error", async () => {
+    m.create.mockImplementationOnce(after(200, httpError(500))).mockImplementationOnce(after(1_000, STEAM));
+    const r = await run();
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: ["retried"], ms: 1_200 });
+    expect(m.create).toHaveBeenCalledTimes(2);
+    expect(options(1).timeout).toBe(DEADLINE_MS - 200);
+  });
+
+  it("waits for a running hedge when the first call fails, and never starts a third", async () => {
+    m.create.mockImplementationOnce(after(3_500, httpError(502))).mockImplementationOnce(after(1_000, STEAM)).mockImplementation(hang);
+    const r = await run();
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: ["hedged", "hedge_won"], ms: 4_000 });
+    expect(m.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails a 400 at once, with no second call", async () => {
     m.create.mockImplementation(after(200, httpError(400)));
-    await expect(combine(["Fire", "Water"], "sid")).rejects.toBeInstanceOf(AiUnavailable);
+    const r = await run();
+    expect(r.error).toBeInstanceOf(AiUnavailable);
+    expect(r).toMatchObject({ error: { kind: "other" }, events: [], ms: 200 });
     expect(m.create).toHaveBeenCalledTimes(1);
+    expect(console.warn).toHaveBeenCalledWith("[llm] request failed", 400, "", "HTTP 400", "200ms");
   });
 
-  it("waits for a slow but good answer instead of failing it (8 s)", async () => {
-    m.create.mockImplementation(after(8_000, STEAM));
-    await expect(combine(["Fire", "Water"], "sid")).resolves.toMatchObject({ name: "Steam" });
-    expect(m.create).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries a failure only once", async () => {
-    m.create.mockImplementation(after(500, httpError(503)));
-    await expect(combine(["Fire", "Water"], "sid")).rejects.toBeInstanceOf(AiUnavailable);
+  it("fails with kind timeout at the deadline when both calls hang, never later", async () => {
+    m.create.mockImplementation(hang);
+    const r = await run();
+    expect(r.error).toBeInstanceOf(AiUnavailable);
+    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged"], ms: DEADLINE_MS });
     expect(m.create).toHaveBeenCalledTimes(2);
+    expect(console.warn).toHaveBeenLastCalledWith("[llm] request failed", "", "", "Request timed out.", `${DEADLINE_MS}ms`);
   });
 
-  it("gives an invalid answer one corrective retry, then fizzles", async () => {
+  it("names the failure when both calls fail", async () => {
+    for (const [status, kind] of [
+      [429, "http_429"],
+      [503, "http_5xx"],
+      [undefined, "conn"],
+      [409, "other"],
+    ] as const) {
+      m.create.mockReset();
+      m.create.mockImplementation(after(300, httpError(status)));
+      const r = await run();
+      expect(r.error).toBeInstanceOf(AiUnavailable);
+      expect(r).toMatchObject({ error: { kind }, events: ["retried"], ms: 600 });
+      expect(m.create).toHaveBeenCalledTimes(2);
+    }
+  });
+});
+
+describe("combine: invalid answers", () => {
+  it("gives an invalid answer one corrective retry with feedback, then fizzles", async () => {
     m.create.mockImplementation(after(1_500, ECHO));
-    const e = await combine(["Fire", "Water"], "sid").catch((x: unknown) => x);
-    expect(e).toBeInstanceOf(Fizzled);
+    const r = await run();
+    expect(r.error).toBeInstanceOf(Fizzled);
+    expect(r).toMatchObject({ events: [], ms: 3_000 });
     expect(m.create).toHaveBeenCalledTimes(2);
-    const retryInput = (m.create.mock.calls[1]![0] as { input: { role: string }[] }).input;
-    expect(retryInput.at(-2)).toMatchObject({ role: "assistant" });
+    expect(inputOf(1).slice(0, -2)).toEqual(inputOf(0));
+    expect(inputOf(1).slice(-2).map((i) => i.role)).toEqual(["assistant", "user"]);
   });
 
-  it("skips the corrective retry when the invalid answer came late", async () => {
-    m.create.mockImplementation(after(CORRECT_BEFORE_MS, ECHO));
-    await expect(combine(["Fire", "Water"], "sid")).rejects.toBeInstanceOf(AiUnavailable);
-    expect(m.create).toHaveBeenCalledTimes(1);
+  it("still corrects an invalid answer that came at 8 s", async () => {
+    m.create.mockImplementationOnce(after(8_000, ECHO)).mockImplementationOnce(hang).mockImplementationOnce(after(1_000, STEAM));
+    const r = await run();
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: ["hedged", "late"], ms: 9_000 });
+    expect(m.create).toHaveBeenCalledTimes(3);
+    expect(options(2).timeout).toBe(DEADLINE_MS - 8_000);
   });
 
-  it("never lets the second call run past the deadline", async () => {
-    // Failure at 4.9 s → retry → invalid answer at 5.9 s → correction with the 6.1 s left.
-    m.create
-      .mockImplementationOnce(after(4_900, httpError(502)))
-      .mockImplementationOnce(after(1_000, ECHO))
-      .mockImplementationOnce(after(6_100, ECHO));
-    await expect(combine(["Fire", "Water"], "sid")).rejects.toBeInstanceOf(Fizzled);
-    expect(m.create.mock.calls.map((c) => c[1])).toEqual([{ timeout: CALL_TIMEOUT_MS }, { timeout: DEADLINE_MS - 4_900 }, { timeout: DEADLINE_MS - 5_900 }]);
+  it("hedges the corrective retry too", async () => {
+    m.create.mockImplementationOnce(after(1_000, ECHO)).mockImplementationOnce(hang).mockImplementationOnce(after(500, STEAM));
+    const r = await run();
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: ["hedged", "hedge_won"], ms: 1_000 + HEDGE_AFTER_MS + 500 });
+    expect(m.create.mock.calls[2]![0]).toEqual(m.create.mock.calls[1]![0]);
+  });
+
+  it("fails with kind late_invalid when an invalid answer came at 10.5 s", async () => {
+    m.create.mockImplementationOnce(after(10_500, ECHO)).mockImplementation(hang);
+    const r = await run();
+    expect(r.error).toBeInstanceOf(AiUnavailable);
+    expect(r).toMatchObject({ error: { kind: "late_invalid" }, events: ["hedged", "late"], ms: 10_500 });
+    expect(m.create).toHaveBeenCalledTimes(2);
+    expect(console.warn).toHaveBeenCalledWith("[llm] no time for a corrective retry", expect.stringContaining("one of the ingredients"), "10500ms");
+  });
+
+  it("corrects while exactly MIN_CORRECTIVE_MS is left, and not a moment later", async () => {
+    const last = DEADLINE_MS - MIN_CORRECTIVE_MS;
+    m.create.mockImplementationOnce(after(last, ECHO)).mockImplementationOnce(hang).mockImplementationOnce(after(1_000, STEAM));
+    expect((await run()).result).toMatchObject({ name: "Steam" });
     m.create.mockReset();
-    // A slow first answer at 6.5 s still gets its correction, capped at the time left.
-    m.create.mockImplementationOnce(after(6_500, ECHO)).mockImplementationOnce(after(1_000, STEAM));
-    await expect(combine(["Fire", "Water"], "sid")).resolves.toMatchObject({ name: "Steam" });
-    expect(m.create.mock.calls[1]![1]).toEqual({ timeout: DEADLINE_MS - 6_500 });
+    m.create.mockImplementationOnce(after(last + 1, ECHO)).mockImplementation(hang);
+    expect((await run()).error).toMatchObject({ kind: "late_invalid" });
   });
 });

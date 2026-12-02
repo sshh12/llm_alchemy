@@ -1,5 +1,5 @@
 // App-level fixed-window rate limits and global budgets, stored in <schema>.counters.
-// Netlify's platform rules (90 combine / 60 image requests per IP per minute) sit in front
+// Netlify's platform rules (300 combine / 60 image requests per IP per minute) sit in front
 // of these; these add per-player limits, longer windows and money budgets.
 //
 // A request "hits" several limits at once with ONE multi-row upsert statement (single
@@ -56,7 +56,7 @@
 // |                         |         |           |        | ready, plus its take-back if the page comes back, so a     |
 // |                         |         |           |        | classroom behind one NAT stays far below it                |
 //
-// Global budgets (all players): new recipes LLM_DAILY_CAP (100,000/UTC day ≈ $10), images
+// Global budgets (all players): new recipes LLM_DAILY_CAP (200,000/UTC day ≈ $20), images
 // IMAGE_DAILY_CAP (2,000/UTC day ≈ $10.60), new players PLAYER_DAILY_CAP (20,000/UTC day), and
 // IMAGE_MONTHLY_CAP (40,000 per 30-day window ≈ $212, the art budget; see server/env.ts).
 // Custom-sort scoring JEV_DAILY_CAP (2,500,000 Jev
@@ -379,8 +379,9 @@ export async function enforce(hits: Hit[], nowMs = Date.now()): Promise<void> {
 /**
  * Add `n` to the daily stat `name`: counters key `stat:<name>:<UTC day index>` (days since the
  * epoch), kept until 90 days after that day. Names: "denied:<rule>" (every limit/budget
- * denial), "fizzle:<reason>", "art:<lane>:<outcome>". Best-effort and never throws, so callers
- * can await it on any path without risking the request.
+ * denial), "fizzle:<reason>", "llm:<event>" and "llm:fail:<kind>" (server/game/combine.ts),
+ * "art:<lane>:<outcome>", "pow:issued|redeemed:<audience>". Best-effort and never throws, so
+ * callers can await it on any path without risking the request.
  */
 export async function bumpStat(name: string, n = 1, nowMs = Date.now()): Promise<void> {
   const day = windowOf(nowMs, DAY);

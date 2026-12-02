@@ -16,6 +16,8 @@ const m = vi.hoisted(() => ({
   completeTiers: vi.fn(),
   /** Pool queries (no client passed); queries on an explicit client go to the real q/q1. */
   db: vi.fn(),
+  /** The store transaction of a new recipe: answers with its outcome, without running it. */
+  withTx: vi.fn(),
 }));
 
 vi.mock("../ratelimit.ts", async (orig) => ({
@@ -38,6 +40,7 @@ vi.mock("../db.ts", async (orig) => {
     q: (text: string, params: unknown[] = [], client?: pg.PoolClient) => (client ? real.q(text, params, client) : m.db(text, params)),
     q1: async (text: string, params: unknown[] = [], client?: pg.PoolClient) =>
       client ? real.q1(text, params, client) : ((await m.db(text, params)) as unknown[])[0],
+    withTx: m.withTx,
   };
 });
 
@@ -358,19 +361,14 @@ describe("fizzle reasons", () => {
     expect(fizzleKind("mock fizzle hook")).toBe("mock");
   });
 
-  it("counts a fizzled invention and tells the player to try something new", async () => {
-    process.env.SESSION_SECRET = "test-secret-".padEnd(48, "x");
-    vi.clearAllMocks();
-    vi.spyOn(console, "info").mockImplementation(() => {});
-    m.playerForClaims.mockResolvedValue({ id: "77", public_id: "pub-77", legacy_user_id: null, created_at: new Date(), session_version: 1, legacy_import_count: 0 });
-    m.proposeElement.mockRejectedValue(new Fizzled('"Rain Forest" is quarantined'));
-    m.db.mockImplementation(async (sql: string) => {
-      if (/FROM \S+discoveries d\s+JOIN/.test(sql)) return [row({ id: "1", name: "Water", status: "active" }), row({ id: "2", name: "Earth", status: "active" })];
-      // No recipe yet (ask the model), and nothing smaller to avoid.
-      if (/WHERE r\.ingredient_ids = \$\d+::INT8\[\]/.test(sql)) return [];
-      throw new Error(`unexpected query: ${sql}`);
-    });
-    const res = combineElements(
+});
+
+// ---------------------------------------------------------------- new recipes (the model call)
+
+describe("a new recipe's stats", () => {
+  type Report = (event: string) => void;
+  const invent = () =>
+    combineElements(
       new Request("https://alchemy.test/api/combine", {
         method: "POST",
         headers: { "content-type": "application/json", "x-ia-client": "1", cookie: `ia_session=${encodeSession("77", 1)}` },
@@ -378,8 +376,92 @@ describe("fizzle reasons", () => {
       }),
       { ip: "203.0.113.7" } as Context,
     );
-    await expect(res).rejects.toMatchObject({ status: 422, code: "fizzled", message: "That mix fizzled. Try something new." });
-    expect(m.bumpStat).toHaveBeenCalledWith("fizzle:quarantined_collision");
+  const stats = () => m.bumpStat.mock.calls.map((c) => c[0] as string).sort();
+
+  beforeEach(() => {
+    process.env.SESSION_SECRET = "test-secret-".padEnd(48, "x");
+    vi.clearAllMocks();
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    m.playerForClaims.mockResolvedValue({ id: "77", public_id: "pub-77", legacy_user_id: null, created_at: new Date(), session_version: 1, legacy_import_count: 0 });
+    m.completeTiers.mockResolvedValue([]);
+    m.bumpStat.mockResolvedValue(undefined);
+    m.proposeElement.mockResolvedValue(proposal);
+    m.withTx.mockResolvedValue({ result: row({ status: "active" }), recipeNew: true, firstEver: true, discoveredAt: new Date("2026-12-01T15:00:00Z") });
+    m.db.mockImplementation(async (sql: string) => {
+      if (/FROM \S+discoveries d\s+JOIN/.test(sql)) return [row({ id: "1", name: "Water", status: "active" }), row({ id: "2", name: "Earth", status: "active" })];
+      // No recipe yet (ask the model), and nothing smaller to avoid.
+      if (/WHERE r\.ingredient_ids = \$\d+::INT8\[\]/.test(sql)) return [];
+      if (/INSERT INTO \S+player_days/.test(sql)) return [];
+      throw new Error(`unexpected query: ${sql}`);
+    });
+  });
+  afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("counts a fizzled invention and tells the player to try something new", async () => {
+    m.proposeElement.mockRejectedValue(new Fizzled('"Rain Forest" is quarantined'));
+    await expect(invent()).rejects.toMatchObject({ status: 422, code: "fizzled", message: "That mix fizzled. Try something new." });
+    expect(m.bumpStat).toHaveBeenCalledWith("fizzle:quarantined_collision");
+  });
+
+  it("counts nothing for an ordinary answer", async () => {
+    const res = await invent();
+    expect(await res.json()).toMatchObject({ firstEver: true, recipeNew: true, result: { name: "Rain Forest" } });
+    expect(m.bumpStat).not.toHaveBeenCalled();
+  });
+
+  it("counts what the model call reported, once each", async () => {
+    m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Report) => {
+      report("hedged");
+      report("hedge_won");
+      report("late");
+      return proposal;
+    });
+    expect((await invent()).status).toBe(200);
+    expect(stats()).toEqual(["llm:hedge_won", "llm:hedged", "llm:late"]);
+  });
+
+  it("counts alongside the store, and answers only once the counters are written", async () => {
+    let written!: () => void;
+    m.bumpStat.mockReturnValue(new Promise<void>((resolve) => (written = resolve)));
+    m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Report) => {
+      report("retried");
+      return proposal;
+    });
+    let answered = false;
+    const res = invent().then((r) => {
+      answered = true;
+      return r;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(m.withTx).toHaveBeenCalledTimes(1); // the store did not wait for the counter
+    expect(answered).toBe(false);
+    written();
+    expect((await res).status).toBe(200);
+  });
+
+  it("counts a failed model call by kind, with what it reported before failing", async () => {
+    m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Report) => {
+      report("hedged");
+      throw new AiUnavailable("combine request failed", { kind: "timeout" });
+    });
+    await expect(invent()).rejects.toMatchObject({ status: 503, code: "ai_unavailable" });
+    expect(stats()).toEqual(["llm:fail:timeout", "llm:hedged"]);
+    expect(m.withTx).not.toHaveBeenCalled();
+    m.bumpStat.mockClear();
+    m.proposeElement.mockRejectedValue(new AiUnavailable("combine ran out of time for a corrective retry", { kind: "late_invalid" }));
+    await expect(invent()).rejects.toMatchObject({ code: "ai_unavailable" });
+    expect(stats()).toEqual(["llm:fail:late_invalid"]);
+  });
+
+  it("counts a fizzle in the store without counting the model's events twice", async () => {
+    m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Report) => {
+      report("late");
+      return proposal;
+    });
+    m.withTx.mockRejectedValue(new Fizzled('"Rain Forest" is quarantined'));
+    await expect(invent()).rejects.toMatchObject({ code: "fizzled" });
+    expect(stats()).toEqual(["fizzle:quarantined_collision", "llm:late"]);
   });
 });
