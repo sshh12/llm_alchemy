@@ -7,7 +7,7 @@ import { track } from "./analytics.ts";
 import { SITE_HOST, SITE_URL } from "../content.ts";
 import { thumbUrl } from "./api.ts";
 import { formatDay } from "./format.ts";
-import { noteFresh, waitForArt } from "./images.ts";
+import { waitForArt } from "./images.ts";
 import { BLOB_PATHS, FALLBACK_EMOJI, placeholderFor } from "./placeholder.ts";
 
 const W = 1080;
@@ -202,7 +202,6 @@ function canShareFiles(): boolean {
 /** `element` with its art, if it can be painted in time; else as it is (the placeholder card). */
 async function withArt(element: ElementDTO): Promise<ElementDTO> {
   if (element.img || element.art !== "missing") return element;
-  noteFresh(element.id);
   const img = await waitForArt(element.id, canShareFiles() ? ART_WAIT_SHARE_SHEET_MS : ART_WAIT_MS);
   return img ? { ...element, img, art: "ready" } : element;
 }

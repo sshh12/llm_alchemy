@@ -9,18 +9,13 @@
 // tile view instead of a polling loop, the art left over is spread across the following hours and
 // days, and players who scroll through thousands of tiles meet a gentle, visual limit rather than
 // an error. Fresh art (discoveries of the last 20 minutes, today's challenge targets) goes to the front
-// of the queue, is exempt from the session cap and from backlog holds, and gets a couple of timer
-// retries while it is on screen.
+// of the queue, is exempt from backlog holds, and gets a couple of timer retries while it is on
+// screen.
 import type { ArtDeferReason, ElementId, ImageResponse } from "../../shared/api.ts";
 import { setElementArt, useGame } from "../state/game.ts";
 import { ApiFailure, requestImage } from "./api.ts";
 
 const MAX_IN_FLIGHT = 2;
-/**
- * Backlog requests per session that could have started a generation (fresh art is exempt):
- * first requests and retries after a failed generation, not polls of someone else's lease.
- */
-const SESSION_CAP = 150;
 /** Safety net: after this many deferred replies in a session, stop asking for art. */
 const MAX_DEFERRED = 300;
 /** Polls and transient-error retries per element per session. */
@@ -56,8 +51,6 @@ const queue: ElementId[] = [];
 const inFlight = new Set<ElementId>();
 const attempts = new Map<ElementId, number>();
 const retryAt = new Map<ElementId, number>();
-/** The last reply for this element was "pending": the next request is a poll. */
-const polling = new Set<ElementId>();
 /** Resting until this time; then asked again only when a tile showing it next becomes visible. */
 const restUntil = new Map<ElementId, number>();
 const freshUntil = new Map<ElementId, number>();
@@ -67,7 +60,6 @@ const refusedUntil = new Map<ElementId, number>();
 /** waitForArt callers per element, released (with null) as soon as the art can't arrive in time. */
 const waiters = new Map<ElementId, Set<() => void>>();
 const settled = new Set<ElementId>();
-let sent = 0;
 let deferredReplies = 0;
 let pausedUntil = 0;
 let backlogHeldUntil = 0;
@@ -125,12 +117,11 @@ function pump(): void {
   let nextWake = Infinity;
   for (let i = 0; i < queue.length && inFlight.size < MAX_IN_FLIGHT; ) {
     const id = queue[i]!;
-    const fresh = isFresh(id, now);
-    if (!wanted(id) || inFlight.has(id) || (!fresh && sent >= SESSION_CAP)) {
+    if (!wanted(id) || inFlight.has(id)) {
       queue.splice(i, 1);
       continue;
     }
-    const at = Math.max(retryAt.get(id) ?? 0, fresh ? 0 : backlogHeldUntil);
+    const at = Math.max(retryAt.get(id) ?? 0, isFresh(id, now) ? 0 : backlogHeldUntil);
     if (at > now) {
       nextWake = Math.min(nextWake, at);
       i++;
@@ -192,9 +183,6 @@ function onDeferred(id: ElementId, res: Extract<ImageResponse, { state: "deferre
 
 async function fetchArt(id: ElementId): Promise<void> {
   inFlight.add(id);
-  const poll = polling.delete(id);
-  // Backlog requests that could have started a generation count against SESSION_CAP.
-  let counts = !poll && !isFresh(id);
   try {
     const res = await requestImage({ id });
     if (res.state === "ready") {
@@ -204,28 +192,22 @@ async function fetchArt(id: ElementId): Promise<void> {
       settled.add(id);
       setElementArt(id, "blocked", null);
     } else if (res.state === "pending") {
-      // After a failed attempt the next request starts a new generation: not a poll.
-      if (!res.failed) polling.add(id);
       scheduleRetry(id, res.retryAfterMs);
     } else {
-      counts = false;
       onDeferred(id, res);
     }
   } catch (e) {
     const f = e instanceof ApiFailure ? e : null;
     if (f?.code === "rate_limited") {
-      counts = false;
       pauseQueue(f.retryAfterMs);
       scheduleRetry(id, f.retryAfterMs);
     } else if (f && (f.code === "not_found" || f.code === "forbidden" || f.code === "not_owned" || f.code === "bad_request")) {
-      counts = false;
       settled.add(id);
       stopWaiting(id);
     } else {
-      scheduleRetry(id, undefined); // network, timeout, 5xx: a generation may have started
+      scheduleRetry(id, undefined); // network, timeout, 5xx
     }
   } finally {
-    if (counts) sent++;
     inFlight.delete(id);
     pump();
   }

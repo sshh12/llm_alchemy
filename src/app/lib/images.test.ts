@@ -144,28 +144,6 @@ describe("art queue", () => {
     expect(asked()).toHaveLength(3);
   });
 
-  it("exempts fresh art from the session cap, which counts only requests that could generate", async () => {
-    const ids = Array.from({ length: 152 }, (_, i) => String(i + 1));
-    own(...ids, "999");
-    // A deferral and a poll don't count: 1 is deferred, 2 is pending then polled, 3..151 are ready.
-    m.requestImage
-      .mockResolvedValueOnce({ state: "deferred", retryAfterMs: 6 * 60 * MIN, lane: "backlog", reason: "gave_up" })
-      .mockResolvedValueOnce({ state: "pending", retryAfterMs: 3_000 })
-      .mockResolvedValue({ state: "ready", img: "/img/x.webp" });
-    for (const id of ids.slice(0, 151)) {
-      view(id);
-      await tick(3_000);
-    }
-    expect(asked()).toHaveLength(152); // 151 elements, one of them polled once: 150 counted
-    view("152");
-    await tick();
-    expect(asked()).toHaveLength(152); // capped
-    q.noteFresh("999");
-    view("999");
-    await tick();
-    expect(asked().at(-1)).toBe("999");
-  });
-
   it("pauses the whole queue briefly on an HTTP 429", async () => {
     const { ApiFailure } = await import("./api.ts");
     own("1", "2");
@@ -256,25 +234,5 @@ describe("art queue", () => {
     view("2"); // discovered a minute ago, in an earlier page load: skips the hold
     await tick();
     expect(asked()).toEqual(["1", "2"]);
-  });
-
-  it("counts a retry after a failed generation against the session cap", async () => {
-    const ids = Array.from({ length: 76 }, (_, i) => String(i + 1));
-    own(...ids);
-    const seen = new Set<string>();
-    // Every generation fails once (pending + failed), then succeeds: two counted requests each.
-    m.requestImage.mockImplementation(async ({ id }: { id: string }) => {
-      if (seen.has(id)) return { state: "ready", img: `/img/${id}/a.webp` };
-      seen.add(id);
-      return { state: "pending", retryAfterMs: 5_000, failed: true };
-    });
-    for (const id of ids.slice(0, 75)) {
-      view(id);
-      await tick(6_000);
-    }
-    expect(asked()).toHaveLength(150);
-    view("76");
-    await tick(6_000);
-    expect(asked()).toHaveLength(150); // capped
   });
 });
