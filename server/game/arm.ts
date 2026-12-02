@@ -5,7 +5,18 @@
  * "Never empty-handed" (server/game/combine.ts, neverEmpty): a never-tried mix that answers with
  * an element the player already owns is asked once more for a different one. Players are split by
  * the hex digit at `digit` of their public id. Off: nobody is re-asked and no stat is written.
- * Switching it on is two edits: `enabled` here and NEVER_EMPTY_FROM in scripts/analytics/checkin.ts.
+ *
+ * Switching it on is three edits, made together:
+ *   1. `enabled: true` here;
+ *   2. NEVER_EMPTY_FROM in scripts/analytics/checkin.ts: the first local day that begins with it
+ *      on (the check-in reads the arms from that day);
+ *   3. the one test that pins the shipped state, "ships switched off, on the digit at index 30"
+ *      in ./arm.test.ts.
+ * Every other test sets the flag itself or follows these two values, and
+ * scripts/analytics/checkin.test.ts fails when the flag is on with no start day. Switching it off
+ * again is edits 1 and 3: the start day stays, so the check-in keeps its reads.
+ * Once on, a used second answer can be a brand-new element (the daily stat "neh:new"): those are
+ * extra world-firsts against the same daily art cap (IMAGE_DAILY_CAP).
  */
 export const NEVER_EMPTY = { enabled: false, digit: 30 };
 

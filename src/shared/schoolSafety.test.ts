@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { ALLOWED, DENYLIST, isSchoolSafe, schoolSafety } from "./schoolSafety.ts";
+import { ALLOWED, DENYLIST, EMOJI_DENY, emojiKey, emojiSafety, isSchoolSafe, schoolSafety } from "./schoolSafety.ts";
 
 describe("schoolSafety", () => {
   it("denies the target names flagged in the Nov 2026 review", () => {
@@ -98,6 +98,28 @@ describe("schoolSafety", () => {
       for (const t of terms) expect(t).toBe(t.toLowerCase().trim());
     }
     for (const key of ALLOWED) expect(key).toBe(key.toLowerCase());
+  });
+
+  it("emojiSafety denies tobacco, alcohol, coffin and headstone emoji, whatever the name", () => {
+    const cases: [string, string][] = [
+      ["🚬", "tobacco"], ["🍺", "alcohol"], ["🍻", "alcohol"], ["🍷", "alcohol"],
+      ["🥃", "alcohol"], ["🍸", "alcohol"], ["⚰️", "death"], ["🪦", "death"],
+    ];
+    for (const [emoji, category] of cases) expect(emojiSafety(emoji), emoji).toEqual({ ok: false, category, match: emoji });
+    expect(Object.keys(EMOJI_DENY)).toHaveLength(cases.length);
+    // With or without the variation selector, and with stray spaces.
+    expect(emojiKey("⚰️")).toBe("⚰");
+    expect(emojiSafety("⚰").ok).toBe(false);
+    expect(emojiSafety(" 🍺 ").ok).toBe(false);
+    // Names the word list lets through (production, Nov 2026) are caught by their emoji.
+    for (const [name, emoji] of [["Hard Cider", "🍺"], ["Liqueur", "🍸"], ["Smoker", "🚬"], ["Jack Daniel's", "🥃"], ["Crypt", "⚰️"]] as const) {
+      expect(isSchoolSafe(name), name).toBe(true);
+      expect(emojiSafety(emoji).ok, name).toBe(false);
+    }
+  });
+
+  it("emojiSafety allows every other emoji, and a missing one", () => {
+    for (const e of ["✨", "🌋", "🌈", "☠️", "💊", "🔫", "🧃", null, undefined, ""]) expect(emojiSafety(e), String(e)).toEqual({ ok: true });
   });
 
   // Server and scripts only: an import from src/app, or from a shared module the app imports,

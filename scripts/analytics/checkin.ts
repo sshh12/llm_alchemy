@@ -14,7 +14,8 @@
 //   8 world-firsts painted within an hour
 // then rows 7 and 8 for the last school days (with GA's users who saw a real combine error and
 // users refused by the platform rate limit, when the Google key in .env exists), and one line
-// each for model hedging, server denials, element reports, cost, function calls and the lab key.
+// each for model hedging, server denials, element reports, cost, function calls, the lab key
+// and "Your school today".
 // Last, the "never empty-handed" experiment: one line while it is off, and its reads by arm once
 // NEVER_EMPTY_FROM below is set.
 // --json also writes what the page is built from: every week, cohorts by day, referrer class and
@@ -25,7 +26,7 @@
 // Aggregates only: no player id, public id or IP hash is ever output (inside SQL, the IP hash
 // groups players by network and one digit of the public id splits them into the experiment's
 // arms). Player metrics exclude crawlers (acq_ua_class = 'bot'), throwaway
-// players left through a transfer code (switched_away_at) and internal players:
+// players left empty through a transfer code or lab key (switched_away_at) and internal players:
 // ANALYTICS_INTERNAL_PLAYERS in .env, a comma-separated list of players.public_id values. New
 // players also exclude the legacy backfill. The image cap printed is IMAGE_DAILY_CAP from .env
 // (default 2,000): keep it equal to the Netlify setting.
@@ -58,7 +59,8 @@ const LAST_DAYS = 5;
 /**
  * The "never empty-handed" experiment (server/game/combine.ts neverEmpty; NEVER_EMPTY in
  * server/game/arm.ts): the first local day that began with it switched on, set here when
- * NEVER_EMPTY.enabled is. Null while it has never run: its two queries are then skipped.
+ * NEVER_EMPTY.enabled is (server/game/arm.ts lists what switching on takes). Null while it has
+ * never run: its two queries are then skipped. It stays set once the experiment is off again.
  */
 export const NEVER_EMPTY_FROM: string | null = null;
 /** Its stop dates: the first read, then the decision. */
@@ -295,13 +297,15 @@ export interface ArmYield {
   sd: number | null;
 }
 
-/** One arm's activated new players: their discoveries and active minutes on day 0. */
+/**
+ * One arm's activated new players: their discoveries and active minutes on day 0. Medians only:
+ * both are heavy-tailed, and with no treatment at all the arms' means were about a fifth apart
+ * (16-29 Nov) while the medians agreed.
+ */
 export interface ArmDay0 {
   arm: string;
   players: number;
-  found_mean: number | null;
   found_median: number | null;
-  minutes_mean: number | null;
   minutes_median: number | null;
 }
 
@@ -484,10 +488,14 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const modelCalls = sum(costDays.map((d) => (budgets.get(d)?.llm ?? 0) + (stats.get(d)?.get("neh:reask") ?? 0)));
   const usd = images * IMAGE_USD + modelCalls * LLM_CALL_USD;
 
-  // Lab keys, from the daily stats of the same seven days; null until either is counted.
-  const labKey = (name: string) => costDays.map((d) => stats.get(d)?.get(`labkey:${name}`)).filter(defined);
-  const keysIssued = labKey("issued");
-  const keysRedeemed = labKey("redeemed");
+  // Lab keys and "Your school today", from the daily stats of the same seven days; each is null
+  // until one of its stats is counted.
+  const lastSeven = (name: string) => costDays.map((d) => stats.get(d)?.get(name)).filter(defined);
+  const keysIssued = lastSeven("labkey:issued");
+  const keysRedeemed = lastSeven("labkey:redeemed");
+  const keysFailed = lastSeven("labkey:failed");
+  const schoolShown = lastSeven("school:shown");
+  const schoolOpened = lastSeven("school:opened");
 
   // Never empty-handed. Its counters are written only while it is on, so every day counts.
   const neh = (name: string) => sum([...stats.values()].map((counters) => counters.get(`neh:${name}`) ?? 0));
@@ -570,8 +578,24 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       /** window_calls at a 30-day rate, as a share of the allowance. */
       per_30_days_pct: windowDays > 0 ? pct((windowCalls * 30) / windowDays, FUNCTION_CALLS_PER_MONTH) : null,
     },
-    /** Lab keys issued and redeemed (daily stats labkey:*) over the cost line's seven days; null when none is counted. */
-    lab_key: keysIssued.length + keysRedeemed.length === 0 ? null : { from: costDays[0]!, to: utcThrough, issued: sum(keysIssued), redeemed: sum(keysRedeemed) },
+    /**
+     * Lab keys issued and redeemed, and tries that opened nothing (daily stats labkey:*), over the
+     * cost line's seven days; null when none is counted.
+     */
+    lab_key:
+      keysIssued.length + keysRedeemed.length + keysFailed.length === 0
+        ? null
+        : { from: costDays[0]!, to: utcThrough, issued: sum(keysIssued), redeemed: sum(keysRedeemed), failed: sum(keysFailed) },
+    /**
+     * "Your school today" over the same seven days (daily stats school:*): page loads that showed
+     * the chip, wall requests that passed the rule, and the opens per 100 of those loads. Both
+     * count events, not players: a reload is another load and a reopened wall another open. Null
+     * when neither is counted.
+     */
+    school_today:
+      schoolShown.length + schoolOpened.length === 0
+        ? null
+        : { from: costDays[0]!, to: utcThrough, shown: sum(schoolShown), opened: sum(schoolOpened), opens_per_100_loads: pct(sum(schoolOpened), sum(schoolShown)) },
     never_empty: {
       enabled: NEVER_EMPTY.enabled,
       /** NEVER_EMPTY_FROM: the arms are read over the complete local days since. */
@@ -582,13 +606,21 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       school_days_left: nextStop === null ? null : schoolDaysLeft(through, nextStop),
       /** Players with an answered combine: the mean over players of discoveries per answered combine. */
       yield: { ...yields, difference: armDifference(yields.control, yields.treatment) },
-      /** Activated new players: discoveries and active minutes on day 0. */
+      /** Activated new players: the medians of discoveries and active minutes on day 0. */
       day0: { control: ofArm(raw.neverEmpty?.day0, "control"), treatment: ofArm(raw.neverEmpty?.day0, "treatment") },
       /**
-       * Daily stats neh:*, every day added up: second asks made, those whose answer was used, and
-       * owned first answers that were kept, `no_time` of them because there was no time to ask.
+       * Daily stats neh:*, every day added up: second asks made, those whose answer was used,
+       * `new` of them brand-new elements (world-firsts that draw on the art budget), and owned
+       * first answers that were kept, `not_asked` of them with no second ask because the first
+       * answer was slow.
        */
-      counters: { reask: neh("reask"), converted: neh("converted"), kept: neh("kept"), no_time: Math.max(0, neh("converted") + neh("kept") - neh("reask")) },
+      counters: {
+        reask: neh("reask"),
+        converted: neh("converted"),
+        new: neh("new"),
+        kept: neh("kept"),
+        not_asked: Math.max(0, neh("converted") + neh("kept") - neh("reask")),
+      },
     },
     notes,
     cohorts_by_day: cohortTable(cells, through, (c) => ({ day0: c.day0 })),
@@ -694,7 +726,7 @@ const dayLines = (c: Checkin): Line<SchoolDay>[] => [
   { label: `    images used of ${int(c.image_daily_cap)}`, value: (d) => d.images_used, show: int },
 ];
 
-/** A count or a mean to one decimal, without a trailing ".0"; "-" for no data. */
+/** A count, a median or a rate to one decimal, without a trailing ".0"; "-" for no data. */
 const num1 = (v: number | null | undefined): string => (v == null ? "-" : v.toFixed(1).replace(/\.0$/, ""));
 const ratio = (v: number | null | undefined): string => (v == null ? "-" : v.toFixed(3));
 const signed = (v: number): string => `${v < 0 ? "-" : "+"}${Math.abs(v).toFixed(3)}`;
@@ -718,11 +750,11 @@ function neverEmptyLines(c: Checkin): string[] {
     `  Since ${md(e.from)}, on complete local days: ${y.control ? int(y.control.players) : "-"} control and ${y.treatment ? int(y.treatment.players) : "-"} treatment players combined.`,
     `  Discoveries per answered combine, mean over players: ${ratio(y.control?.mean)} control, ${ratio(y.treatment?.mean)} treatment${gap ? `, difference ${signed(gap.diff)} (95% interval ${signed(gap.low)} to ${signed(gap.high)})` : ""}.`,
     `  Day 0 of activated new players (${d.control ? int(d.control.players) : "-"} control, ${d.treatment ? int(d.treatment.players) : "-"} treatment): ` +
-      `discoveries median ${num1(d.control?.found_median)} and ${num1(d.treatment?.found_median)}, mean ${num1(d.control?.found_mean)} and ${num1(d.treatment?.found_mean)}; ` +
-      `active minutes median ${num1(d.control?.minutes_median)} and ${num1(d.treatment?.minutes_median)}, mean ${num1(d.control?.minutes_mean)} and ${num1(d.treatment?.minutes_mean)}.`,
+      `discoveries median ${num1(d.control?.found_median)} and ${num1(d.treatment?.found_median)}; ` +
+      `active minutes median ${num1(d.control?.minutes_median)} and ${num1(d.treatment?.minutes_median)}.`,
     n.reask + n.kept === 0
       ? "  Second asks: none counted yet."
-      : `  Second asks: ${int(n.reask)} made, ${int(n.converted)} of them used${n.reask > 0 ? ` (${pc0((100 * n.converted) / n.reask)})` : ""}; ${count(n.kept, "first answer")} kept, ${int(n.no_time)} of them with no time to ask.`,
+      : `  Second asks: ${int(n.reask)} made, ${int(n.converted)} of them used${n.reask > 0 ? ` (${pc0((100 * n.converted) / n.reask)})` : ""}, ${int(n.new)} of those for a brand-new element; ${count(n.kept, "first answer")} kept, ${int(n.not_asked)} of them with no second ask (a slow first answer).`,
     e.next_stop === null ? "  Both stop dates have passed." : `  ${count(e.school_days_left ?? 0, "school day")} left to ${md(e.next_stop)}.`,
     ...(e.enabled ? [] : ["  It is switched off now (NEVER_EMPTY.enabled in server/game/arm.ts)."]),
   ];
@@ -789,7 +821,12 @@ export function render(c: Checkin): string {
       ? ""
       : `, ${int(f.window_calls)} in the last ${count(f.window_days, "day")} (${f.window_days < 30 ? "at that rate over 30 days, " : ""}${pc0(f.per_30_days_pct)} of the ${int(f.monthly_allowance)} a month allowed)`;
   out.push(`Function calls, a floor from database counts: ${int(f.month_to_date)} so far in ${monthName(f.month)}${recent}.`);
-  out.push(`Lab key, last 7 days: ${c.lab_key ? `${int(c.lab_key.issued)} issued, ${int(c.lab_key.redeemed)} redeemed` : "none yet"}.`);
+  const keys = c.lab_key;
+  out.push(`Lab key, last 7 days: ${keys ? `${int(keys.issued)} issued, ${int(keys.redeemed)} redeemed, ${int(keys.failed)} failed ${keys.failed === 1 ? "try" : "tries"}` : "none yet"}.`);
+  const school = c.school_today;
+  out.push(
+    `Your school today, last 7 days: ${school ? `${count(school.shown, "load")} showed the chip, ${count(school.opened, "wall open")} (${num1(school.opens_per_100_loads)} per 100 loads)` : "none yet"}.`,
+  );
   // The experiment's reads are a block of their own; while it has not run, its one line joins the list.
   const experiment = neverEmptyLines(c);
   out.push(...(experiment.length > 1 ? ["", ...experiment] : experiment));
@@ -902,7 +939,7 @@ export async function collect(
       span,
     );
     // One row per arm: the real new players whose day 0 is in the span and who combined on it
-    // (the cohort rule above), with that day's discoveries and active minutes.
+    // (the cohort rule above), with the medians of that day's discoveries and active minutes.
     const day0 = await query<ArmDay0>(
       `WITH c AS (
          SELECT p.id, ${NEVER_EMPTY_ARM} AS arm, min(d.day) AS day0
@@ -919,8 +956,8 @@ export async function collect(
           GROUP BY c.id, c.arm, d0.active_secs
        )
        SELECT arm, count(*)::INT4 AS players,
-              avg(found)::FLOAT8 AS found_mean, percentile_cont(0.5) WITHIN GROUP (ORDER BY found) AS found_median,
-              avg(minutes)::FLOAT8 AS minutes_mean, percentile_cont(0.5) WITHIN GROUP (ORDER BY minutes) AS minutes_median
+              percentile_cont(0.5) WITHIN GROUP (ORDER BY found) AS found_median,
+              percentile_cont(0.5) WITHIN GROUP (ORDER BY minutes) AS minutes_median
          FROM a GROUP BY 1 ORDER BY 1`,
       span,
     );

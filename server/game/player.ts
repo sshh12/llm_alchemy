@@ -51,16 +51,24 @@ async function resetLibrary(playerId: string): Promise<void> {
 }
 
 /**
- * Analytics: this browser is leaving its current player for `toPlayerId`, so the old player was a
- * throwaway (typically created moments ago on the new device); player metrics exclude it
- * (players.switched_away_at). Best effort: never fails the redeem. Transfer codes and lab keys
- * both come through here.
+ * Analytics: this browser is leaving its current player for `toPlayerId` (transfer codes and lab
+ * keys both come through here). If the old player has made nothing (no discovery beyond the
+ * starters) it was a throwaway, typically created moments ago on the new device, and is flagged
+ * (players.switched_away_at): player metrics and the school count exclude it. A player that has
+ * made something is never flagged: it can be a real lab (a shared computer, a visit to a
+ * classmate's lab) that is played again later, and nothing clears the flag. Best effort: never
+ * fails the redeem.
  */
 async function markSwitchedAway(req: Request, toPlayerId: string): Promise<void> {
   const from = sessionClaims(req)?.p;
   if (!from || from === toPlayerId) return;
   try {
-    await q(`UPDATE ${t("players")} SET switched_away_at = now() WHERE id = $1 AND switched_away_at IS NULL`, [from]);
+    await q(
+      `UPDATE ${t("players")} SET switched_away_at = now()
+        WHERE id = $1 AND switched_away_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM ${t("discoveries")} d WHERE d.player_id = $1 AND d.source <> 'starter')`,
+      [from],
+    );
   } catch (e) {
     console.error("[player] switched_away_at not recorded", e instanceof Error ? e.message : e);
   }
@@ -74,8 +82,9 @@ export async function playerAction(req: Request, context: Context): Promise<Resp
     case "reset": {
       const player = await requirePlayer(req);
       await enforce([{ limit: LIMITS.resetPlayer, subject: player.id }]);
-      // A lab key can be read off a screen or a piece of paper: for a day after one opened this
-      // lab, nobody can wipe it (not the browser that used the key, and not the owner either).
+      // A lab key can be read off a screen or a piece of paper, so for a day after one opened
+      // this lab nobody can wipe it (not the browser that used the key, and not the owner either).
+      // It is a one-day delay, not a lock: after it, any browser the key opened can reset.
       if (await resetPausedByLabKey(player.id)) throw new ApiError(403, "forbidden", RESET_PAUSED_MESSAGE);
       await resetLibrary(player.id);
       return json({ ok: true, action: "reset" } satisfies PlayerResponse);
@@ -109,10 +118,16 @@ export async function playerAction(req: Request, context: Context): Promise<Resp
       // No session needed, as for "redeem". Every try counts against the address, and every
       // failure reads the same: nothing says whether a word was unknown or the key is nobody's.
       await enforce([{ limit: LIMITS.labKeyRedeemIp, subject: ipHash(clientIp(req, context)) }]);
-      const player = await redeemLabKey(body.words);
-      if (!player) throw errors.badRequest("That lab key is not valid.");
+      const player = await redeemLabKey(body.words, sessionClaims(req));
+      if (!player) {
+        // Counted: tries have no global limit, so this is how a spread-out guessing run shows up.
+        await bumpStat("labkey:failed");
+        throw errors.badRequest("That lab key is not valid.");
+      }
       await markSwitchedAway(req, player.id);
-      await bumpStat("labkey:redeemed");
+      // Your own key on your own browser (player.own) opened nothing: it is not a redemption, and
+      // redeemLabKey did not start the reset delay.
+      if (!player.own) await bumpStat("labkey:redeemed");
       return json({ ok: true, action: "redeem-key" } satisfies PlayerResponse, {
         headers: { "set-cookie": sessionCookie(req, encodeSession(player.id, player.session_version)) },
       });

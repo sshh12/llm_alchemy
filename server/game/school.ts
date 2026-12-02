@@ -8,20 +8,26 @@
 //     (players.acq_ua_class = 'chromeos'), or at least that many are on Apple devices ('mac',
 //     which is how school iPads appear). A mixed 3 + 3 is not a school;
 //   - SCHOOL_TODAY.enabled.
-// Checked on three weeks of production data (2026-11): network-days with five or more combining
+// The floor counts player records, not children or devices: a browser that has lost its cookie
+// (a Chromebook that wipes it at sign-out, a guest or private window) is a new player, so one
+// device can add several in a day.
+// Seen in three weeks of production data (2026-11): network-days with five or more combining
 // players are 0-2% weekend days and 96% Chromebook or Apple devices, 83 of 85 have five on one
-// device type, and homes and phones never qualify.
+// device type, and no home or phone network qualified. That is an observation, not a guarantee:
+// five player records of one device type on a home network on a weekday pass the rule.
 //
 // PRIVACY. The hash is written only on days that can be a school day (netForDay), is cleared
 // from rows more than two days old (sweepOldNets), and is never logged or sent to a client.
-// Nothing is shown below five players (the rule itself).
+// Nothing is shown below five player records (the rule itself), and the wall never says who
+// found what; it covers every player on the network, whatever their device.
 //
 // COST. Bootstrap: one small indexed count per (day, network) per minute per function instance.
 // The wall: two more statements per (day, network) per minute, and one primary-key lookup per
-// request for the requester's "owned" marks.
+// request for the requester's "owned" marks. A wall request that meets a cached count below the
+// floor counts once more (schoolWall).
 import type { ElementDTO } from "../../src/shared/api.ts";
 import { addDays, utcDay } from "../../src/shared/dates.ts";
-import { isSchoolSafe } from "../../src/shared/schoolSafety.ts";
+import { emojiSafety, isSchoolSafe } from "../../src/shared/schoolSafety.ts";
 import { q, q1, t } from "../db.ts";
 import { env } from "../env.ts";
 import { ELEMENT_COLS, toElementDTO, type ElementRow } from "./dto.ts";
@@ -31,7 +37,7 @@ export const SCHOOL_TODAY: { enabled: boolean; minFleet: number } = { enabled: t
 
 /** Most tiles on the wall. */
 export const WALL_TILES = 36;
-/** Newest elements read for a wall, so the name filter can drop some and still fill it. */
+/** Newest elements read for a wall, so the name and emoji filter can drop some and still fill it. */
 const WALL_CANDIDATES = WALL_TILES * 2;
 /** Most players one wall reads the libraries of (a district gateway can hold several schools). */
 const WALL_MAX_PLAYERS = 200;
@@ -56,7 +62,7 @@ export function netForDay(day: string, net: string | undefined): string | null {
 }
 
 /** A network's players who combined on a day, and how many were created on each school device type. */
-export interface Fleet {
+interface Fleet {
   players: number;
   chromeos: number;
   mac: number;
@@ -159,7 +165,7 @@ interface WallBody {
   elements: ElementDTO[];
 }
 
-export interface Wall extends WallBody {
+interface Wall extends WallBody {
   players: number;
 }
 
@@ -183,7 +189,8 @@ const TODAY = `d.source = 'combine' AND d.discovered_at >= pd.first_at - INTERVA
  *     element id is at or above the first element made since the day could have begun anywhere
  *     (ids from unique_rowid() rise with time; $3) are looked up in elements, about 1 in 15.
  *
- * Only names that pass the school-safety filter are shown.
+ * Only elements whose name and emoji both pass the school-safety filter are shown: the emoji
+ * is the tile's picture until its art is painted.
  */
 async function loadWall(day: string, net: string): Promise<WallBody> {
   const players = networkPlayers("player_id, first_at", WALL_MAX_PLAYERS);
@@ -226,7 +233,7 @@ async function loadWall(day: string, net: string): Promise<WallBody> {
     discoveries: Number(found[0]?.discoveries ?? 0),
     firsts: Number(firsts?.n ?? 0),
     elements: found
-      .filter((row) => row.id != null && isSchoolSafe(row.name))
+      .filter((row) => row.id != null && isSchoolSafe(row.name) && emojiSafety(row.emoji).ok)
       .slice(0, WALL_TILES)
       .map(toElementDTO),
   };
@@ -235,11 +242,22 @@ async function loadWall(day: string, net: string): Promise<WallBody> {
 /**
  * The wall for the request's network, or null when it is not a school on `day` (the rule is
  * checked again here, with the same cached count as bootstrap). A database failure throws.
+ *
+ * A cached count that fails the rule is counted once more before the answer is no. The player
+ * asking has the chip, so some instance has already counted a school: this instance's count can
+ * be up to a minute old, from before the class reached the floor, and the client drops the chip
+ * on a no. Players asking together share the one new count.
  */
 export async function schoolWall(day: string, net: string, nowMs = Date.now()): Promise<Wall | null> {
   if (!SCHOOL_TODAY.enabled || !isSchoolDay(day)) return null;
   const key = `${day}:${net}`;
-  const fleet = await cached(fleets, key, nowMs, () => loadFleet(day, net));
+  const load = () => loadFleet(day, net);
+  const kept = fleets.get(key);
+  let fleet = await cached(fleets, key, nowMs, load);
+  if (!isSchool(day, fleet) && kept && kept.until > nowMs) {
+    if (fleets.get(key) === kept) fleets.delete(key); // unless another request has already replaced it
+    fleet = await cached(fleets, key, nowMs, load);
+  }
   if (!isSchool(day, fleet)) return null;
   const body = await cached(walls, key, nowMs, () => loadWall(day, net));
   return { players: fleet.players, ...body };

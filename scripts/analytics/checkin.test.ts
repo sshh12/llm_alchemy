@@ -30,6 +30,8 @@ import {
 
 const DAY = 86_400_000;
 const at = (iso: string) => Date.parse(iso);
+/** Whether never empty-handed ships switched on, read before any test sets the flag. */
+const SHIPPED_ON = NEVER_EMPTY.enabled;
 
 describe("days and weeks", () => {
   it("labels school days: weekdays outside the listed closures", () => {
@@ -296,7 +298,11 @@ describe("the page", () => {
       "Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring.",
       "Function calls, a floor from database counts: 60,870 so far in December, 195,810 in the last 30 days (10% of the 2,000,000 a month allowed).",
       "Lab key, last 7 days: none yet.",
-      "Experiment: never empty-handed is built and switched off.",
+      "Your school today, last 7 days: none yet.",
+      // The data of this page has no start day for the experiment; its own block is tested below.
+      SHIPPED_ON
+        ? "Experiment: never empty-handed is switched on, but NEVER_EMPTY_FROM in scripts/analytics/checkin.ts is not set."
+        : "Experiment: never empty-handed is built and switched off.",
       "",
       "Note: Wed 11-18 had 40 active players, 33% of the school days around it. If schools were closed, add it to CLOSURES in scripts/analytics/checkin.ts.",
       "Note: Failed model calls through 12-03 are derived: calls minus new recipes minus fizzles.",
@@ -399,14 +405,22 @@ describe("the queries", () => {
     const db = { query: async (sql: string) => (asked.push(sql), { rows: [] }) };
     const out = await collect(db as never, "alchemy", [], "2026-12-08");
     const columns = asked.map(returned);
-    expect(columns).toHaveLength(7);
+    // Never empty-handed adds its two queries once it has a start day.
+    expect(columns).toHaveLength(NEVER_EMPTY_FROM === null ? 7 : 9);
     expect(columns.filter((c) => c === "" || identifier.test(c))).toEqual([]);
     expect(returned("WITH c AS (SELECT 1) SELECT day, p.public_id, count(*) AS n FROM c")).toMatch(identifier); // the check can see one
     // Counter keys of per-player and per-address rules hold player ids and IP hashes: only the daily stats and the global budgets are read.
     expect(asked.find((sql) => sql.includes(".counters"))).toMatch(/ WHERE key LIKE 'stat:%' OR key LIKE 'rl:budget\.%'$/);
-    // Never empty-handed ships switched off: no start day, so its queries are not asked.
-    expect(NEVER_EMPTY_FROM).toBeNull();
-    expect(out.neverEmpty).toBeNull();
+    expect(out.neverEmpty?.from ?? null).toBe(NEVER_EMPTY_FROM);
+    const none = await collect(db as never, "alchemy", [], "2026-12-08", null);
+    expect(none.neverEmpty).toBeNull();
+    expect(asked).toHaveLength(columns.length + 7);
+  });
+
+  it("have a start day for never empty-handed whenever it ships switched on", () => {
+    // The flag and the day are set together (server/game/arm.ts); the day stays once it is off again.
+    expect(SHIPPED_ON && NEVER_EMPTY_FROM === null).toBe(false);
+    expect(NEVER_EMPTY_FROM ?? "2026-12-07").toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
   it("read never empty-handed by arm once it has a start day, still as aggregates", async () => {
@@ -445,8 +459,8 @@ describe("never empty-handed and the lab key", () => {
     { arm: "treatment", players: 400, mean: 0.7, sd: 0.2 },
   ];
   const day0: ArmDay0[] = [
-    { arm: "control", players: 90, found_mean: 38.26, found_median: 21, minutes_mean: 14.2, minutes_median: 9.5 },
-    { arm: "treatment", players: 96, found_mean: 45.06, found_median: 26.5, minutes_mean: 14.96, minutes_median: 10 },
+    { arm: "control", players: 90, found_median: 21, minutes_median: 9.5 },
+    { arm: "treatment", players: 96, found_median: 26.5, minutes_median: 10 },
   ];
   const running: Raw = {
     ...empty,
@@ -454,9 +468,11 @@ describe("never empty-handed and the lab key", () => {
     counters: [
       stat("neh:reask", "2026-12-07", 3_000),
       stat("neh:converted", "2026-12-07", 2_100),
+      stat("neh:new", "2026-12-07", 700),
       stat("neh:kept", "2026-12-07", 1_000),
       stat("neh:reask", "2026-12-08", 2_000),
       stat("neh:converted", "2026-12-08", 1_300),
+      stat("neh:new", "2026-12-08", 500),
       stat("neh:kept", "2026-12-08", 800),
       { key: `rl:budget.llm:all:${index("2026-12-08")}`, count: 10_000 },
     ],
@@ -503,14 +519,14 @@ describe("never empty-handed and the lab key", () => {
       school_days_left: 8,
       yield: { control: yields[0], treatment: yields[1], difference: { diff: expect.closeTo(0.1, 6), low: expect.closeTo(0.07228, 5), high: expect.closeTo(0.12772, 5) } },
       day0: { control: day0[0], treatment: day0[1] },
-      counters: { reask: 5_000, converted: 3_400, kept: 1_800, no_time: 200 },
+      counters: { reask: 5_000, converted: 3_400, new: 1_200, kept: 1_800, not_asked: 200 },
     });
-    expect(c.stats.neh).toHaveLength(6);
+    expect(c.stats.neh).toHaveLength(8);
     // A second ask is a model call that budget.llm does not count: the cost line adds it.
     expect(c.cost.model_calls).toBe(15_000); // 10,000 charged and 5,000 second asks
     // Before any day is complete there is no arm yet.
     const first = build({ ...empty, neverEmpty: { from: "2026-12-09", yield: [], day0: [] } }, now, opts);
-    expect(first.never_empty).toMatchObject({ yield: { control: null, treatment: null, difference: null }, day0: { control: null, treatment: null }, counters: { reask: 0, no_time: 0 } });
+    expect(first.never_empty).toMatchObject({ yield: { control: null, treatment: null, difference: null }, day0: { control: null, treatment: null }, counters: { reask: 0, new: 0, not_asked: 0 } });
   });
 
   it("prints the block once the experiment has a start day", () => {
@@ -519,13 +535,13 @@ describe("never empty-handed and the lab key", () => {
       "Experiment: never empty-handed (stop 2026-12-18, then 2027-02-26)",
       "Since 12-07, on complete local days: 400 control and 400 treatment players combined.",
       "Discoveries per answered combine, mean over players: 0.600 control, 0.700 treatment, difference +0.100 (95% interval +0.072 to +0.128).",
-      "Day 0 of activated new players (90 control, 96 treatment): discoveries median 21 and 26.5, mean 38.3 and 45.1; active minutes median 9.5 and 10, mean 14.2 and 15.",
-      "Second asks: 5,000 made, 3,400 of them used (68%); 1,800 first answers kept, 200 of them with no time to ask.",
+      "Day 0 of activated new players (90 control, 96 treatment): discoveries median 21 and 26.5; active minutes median 9.5 and 10.", // no means: they have no interval
+      "Second asks: 5,000 made, 3,400 of them used (68%), 1,200 of those for a brand-new element; 1,800 first answers kept, 200 of them with no second ask (a slow first answer).",
       "8 school days left to 12-18.",
     ]);
     // Its own block: a blank line before it, after the one-line list.
     const page = render(build(running, now, opts)).split("\n");
-    expect(page.slice(page.findIndex((l) => l.startsWith("Experiment:")) - 2).slice(0, 2)).toEqual(["Lab key, last 7 days: none yet.", ""]);
+    expect(page.slice(page.findIndex((l) => l.startsWith("Experiment:")) - 2).slice(0, 2)).toEqual(["Your school today, last 7 days: none yet.", ""]);
     expect(page).toContain("  8 school days left to 12-18.");
   });
 
@@ -536,12 +552,12 @@ describe("never empty-handed and the lab key", () => {
       "Experiment: never empty-handed (stop 2026-12-18, then 2027-02-26)",
       "Since 12-09, on complete local days: - control and - treatment players combined.",
       "Discoveries per answered combine, mean over players: - control, - treatment.",
-      "Day 0 of activated new players (- control, - treatment): discoveries median - and -, mean - and -; active minutes median - and -, mean - and -.",
+      "Day 0 of activated new players (- control, - treatment): discoveries median - and -; active minutes median - and -.",
       "Second asks: none counted yet.",
       "8 school days left to 12-18.",
     ]);
     const kept: Raw = { ...first, counters: [stat("neh:kept", "2026-12-09", 1)] };
-    expect(block(lines(render(build(kept, now, opts))))).toContain("Second asks: 0 made, 0 of them used; 1 first answer kept, 1 of them with no time to ask.");
+    expect(block(lines(render(build(kept, now, opts))))).toContain("Second asks: 0 made, 0 of them used, 0 of those for a brand-new element; 1 first answer kept, 1 of them with no second ask (a slow first answer).");
     // The day after the first stop date, the second one counts; after both, nothing is left.
     expect(block(lines(render(build(running, at("2026-12-20T15:00:00Z"), opts)))).at(-1)).toBe("38 school days left to 02-26.");
     expect(block(lines(render(build(running, at("2027-03-01T15:00:00Z"), opts)))).at(-1)).toBe("Both stop dates have passed.");
@@ -560,12 +576,48 @@ describe("never empty-handed and the lab key", () => {
   it("adds up the lab keys of the last seven finished UTC days", () => {
     const keys = (...counters: Raw["counters"]) => build({ ...empty, counters }, now, opts);
     const both = keys(stat("labkey:issued", "2026-12-01", 100), stat("labkey:issued", "2026-12-02", 9), stat("labkey:issued", "2026-12-08", 5), stat("labkey:redeemed", "2026-12-08", 3), stat("labkey:issued", "2026-12-09", 50));
-    expect(both.lab_key).toEqual({ from: "2026-12-02", to: "2026-12-08", issued: 14, redeemed: 3 });
-    expect(lines(render(both))).toContain("Lab key, last 7 days: 14 issued, 3 redeemed.");
-    expect(lines(render(keys(stat("labkey:issued", "2026-12-08", 1_250))))).toContain("Lab key, last 7 days: 1,250 issued, 0 redeemed.");
+    expect(both.lab_key).toEqual({ from: "2026-12-02", to: "2026-12-08", issued: 14, redeemed: 3, failed: 0 });
+    expect(lines(render(both))).toContain("Lab key, last 7 days: 14 issued, 3 redeemed, 0 failed tries.");
+    expect(lines(render(keys(stat("labkey:issued", "2026-12-08", 1_250))))).toContain("Lab key, last 7 days: 1,250 issued, 0 redeemed, 0 failed tries.");
+    // Tries that opened nothing (labkey:failed), also when nothing else is counted.
+    const tried = keys(stat("labkey:issued", "2026-12-08", 5), stat("labkey:failed", "2026-12-01", 900), stat("labkey:failed", "2026-12-07", 39), stat("labkey:failed", "2026-12-08", 1));
+    expect(tried.lab_key).toMatchObject({ issued: 5, redeemed: 0, failed: 40 });
+    expect(lines(render(tried))).toContain("Lab key, last 7 days: 5 issued, 0 redeemed, 40 failed tries.");
+    expect(lines(render(keys(stat("labkey:failed", "2026-12-08", 1))))).toContain("Lab key, last 7 days: 0 issued, 0 redeemed, 1 failed try.");
     const none = keys(stat("labkey:issued", "2026-12-01", 100));
     expect(none.lab_key).toBeNull();
     expect(lines(render(none))).toContain("Lab key, last 7 days: none yet.");
     expect(none.stats.labkey).toEqual([{ day: "2026-12-01", name: "labkey:issued", n: 100 }]); // still in --json
+  });
+
+  it("adds up the loads that showed the school chip and the wall opens of the same seven days", () => {
+    const school = (...counters: Raw["counters"]) => build({ ...empty, counters }, now, opts);
+    const line = (c: ReturnType<typeof build>) => lines(render(c)).find((l) => l.startsWith("Your school today"));
+    const week = school(
+      stat("school:shown", "2026-12-01", 900),
+      stat("school:shown", "2026-12-02", 400),
+      stat("school:shown", "2026-12-08", 850),
+      stat("school:opened", "2026-12-03", 100),
+      stat("school:opened", "2026-12-08", 50),
+      stat("school:shown", "2026-12-09", 70),
+    );
+    expect(week.school_today).toEqual({ from: "2026-12-02", to: "2026-12-08", shown: 1_250, opened: 150, opens_per_100_loads: 12 });
+    expect(line(week)).toBe("Your school today, last 7 days: 1,250 loads showed the chip, 150 wall opens (12 per 100 loads).");
+    // Events, not players: reopened walls can outnumber the loads.
+    expect(line(school(stat("school:shown", "2026-12-08", 25), stat("school:opened", "2026-12-08", 30)))).toBe("Your school today, last 7 days: 25 loads showed the chip, 30 wall opens (120 per 100 loads).");
+    expect(line(school(stat("school:shown", "2026-12-08", 16), stat("school:opened", "2026-12-08", 1)))).toBe("Your school today, last 7 days: 16 loads showed the chip, 1 wall open (6.3 per 100 loads).");
+    expect(line(school(stat("school:shown", "2026-12-08", 1)))).toBe("Your school today, last 7 days: 1 load showed the chip, 0 wall opens (0 per 100 loads).");
+    const opensOnly = school(stat("school:opened", "2026-12-08", 2));
+    expect(opensOnly.school_today).toMatchObject({ shown: 0, opened: 2, opens_per_100_loads: null });
+    expect(line(opensOnly)).toBe("Your school today, last 7 days: 0 loads showed the chip, 2 wall opens (- per 100 loads).");
+    const none = school(stat("school:shown", "2026-12-01", 900));
+    expect(none.school_today).toBeNull();
+    expect(line(none)).toBe("Your school today, last 7 days: none yet.");
+    expect(none.stats.school).toEqual([{ day: "2026-12-01", name: "school:shown", n: 900 }]); // still in --json
+    // It follows the lab key line and comes before the experiment.
+    const page = lines(render(week));
+    const i = page.indexOf(line(week)!);
+    expect(page[i - 1]).toMatch(/^Lab key, last 7 days: /);
+    expect(page[i + 1]).toMatch(/^Experiment: /);
   });
 });

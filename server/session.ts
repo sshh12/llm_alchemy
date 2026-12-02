@@ -1,5 +1,6 @@
 // Anonymous sessions: a signed cookie naming the player and their session_version.
-// Bumping players.session_version revokes every cookie and transfer code for that player.
+// Bumping players.session_version revokes every cookie and transfer code for that player. A lab
+// key (server/game/labKey.ts) is not revoked by it: also set players.lab_key to NULL.
 import { q1, t, type Queryable } from "./db.ts";
 import { env } from "./env.ts";
 import { sign, verifySignature } from "./crypto.ts";

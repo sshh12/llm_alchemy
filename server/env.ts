@@ -85,14 +85,17 @@ export const env = {
     return int("PLAYER_DAILY_CAP", 20_000);
   },
   /**
-   * E2E only, ignored in production (SCHOOL_MIN_FLEET). The suite runs every player from one
-   * address with assorted device user agents, on any day of the week, so no network there could
-   * pass the real school rule. When set, a network counts as a school once this many players
-   * have combined on it today, whatever their devices and the weekday, and the school lookups
-   * are not cached (server/game/school.ts). Unset (null) = the real rule.
+   * E2E only (SCHOOL_MIN_FLEET): honoured only on the alchemy_e2e schema, so it can never switch
+   * the real rule off in production. The suite runs every player from one address with assorted
+   * device user agents, on any day of the week, so no network there could pass the real school
+   * rule. When set, a network counts as a school once this many players have combined on it
+   * today, whatever their devices and the weekday, and the school lookups are not cached
+   * (server/game/school.ts). Unset, or any other schema (null) = the real rule.
    */
   get schoolTestFleet(): number | null {
-    if (process.env.CONTEXT === "production") return null;
+    // Fail closed. Netlify does not give CONTEXT to functions at runtime, so that check alone
+    // would let the variable through on the deployed site; it stays as a second line.
+    if (process.env.DB_SCHEMA !== "alchemy_e2e" || process.env.CONTEXT === "production") return null;
     const n = int("SCHOOL_MIN_FLEET", 0);
     return n > 0 ? n : null;
   },

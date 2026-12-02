@@ -69,6 +69,16 @@ export default function AboutSheet({ open }: { open: boolean }) {
       }
       description="How to play Infinite Alchemy."
       testId={onboarding ? "onboarding" : "about-sheet"}
+      headerExtra={
+        onboarding && (
+          // From 640 px the title line has room for the way back in, so it is on screen the moment
+          // the welcome opens. On a phone the title fills its line: the link under the button stays.
+          <LabKeyEntry
+            className="hidden h-11 flex-none items-center text-[13px] font-semibold text-accent underline-offset-2 hover:underline min-[640px]:inline-flex"
+            onOpen={onLink("lab_key")}
+          />
+        )
+      }
     >
       <HeritageBadge />
       <p className="mt-3 text-[15px]">Start with five elements. Combine them into anything at all: steam, a volcano, Isaac Newton, a time machine.</p>
@@ -114,7 +124,8 @@ export default function AboutSheet({ open }: { open: boolean }) {
       </Dialog.Close>
       {onboarding && (
         // A returning player on a computer that forgot them (or a new one): the way back in.
-        <div className="mt-1 flex justify-center">
+        // Phones only; from 640 px it is in the title line (headerExtra above).
+        <div className="mt-1 flex justify-center min-[640px]:hidden">
           <LabKeyEntry
             className="inline-flex h-11 items-center px-3 text-[14px] font-semibold text-accent underline-offset-2 hover:underline"
             onOpen={onLink("lab_key")}

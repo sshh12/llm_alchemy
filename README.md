@@ -30,7 +30,8 @@ and everyone's progress carried over.
   kitchen") or sort it into groups (Animals · Food · Weather). Pick **Custom…** in the sort menu,
   or press **S**.
 - **Lab key:** Stats shows four words you can write down. Type them on any other computer
-  ("Have a lab key?" on the welcome screen or in Settings) and your lab opens there.
+  ("Have a lab key?" on the welcome screen or in Settings) and your lab opens there. Anyone
+  who has the words can open your lab, so keep them to yourself.
 - **Your school today:** on a school network on a school day, a chip in the top bar shows how
   many alchemists are mixing at your school today, and a sheet shows what they discovered.
   Elements and counts only: no names, no chat.
@@ -65,8 +66,11 @@ stops), proof-of-work on new players, and ownership checks (you can only combine
 you've discovered).
 
 For classrooms: the places that show a player what others made (the "Fresh from the lab" feed,
-the "Your school today" wall and the daily challenge targets) only show names that pass a
-school-safety word list (`src/shared/schoolSafety.ts`), and none of them says who made an element.
+the "Your school today" wall and the daily challenge targets) only show elements whose name
+passes a school-safety word list and whose emoji is not on a short deny list
+(`src/shared/schoolSafety.ts`), and none of them says who made an element. Any element shown
+in the feed or on the wall can be reported from its details ("Report this element"), whether
+or not you have it.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the data model, API, and design decisions.
 

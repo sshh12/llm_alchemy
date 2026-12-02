@@ -113,10 +113,10 @@ describe("createPlayer", () => {
 });
 
 describe("fresh feed", () => {
-  const el = (id: number, name: string) => ({
+  const el = (id: number, name: string, emoji = "✨") => ({
     id: String(id),
     name,
-    emoji: "✨",
+    emoji,
     description: null,
     notable: false,
     depth: 3,
@@ -153,6 +153,20 @@ describe("fresh feed", () => {
     newest([el(1, "Volcano"), el(2, "Machine Gun"), el(3, "Killer Whale"), el(4, "Cinnamon Whisky"), el(5, "zombies"), el(6, "Seaweed"), el(7, "Self-Harm")]);
     expect(await names()).toEqual(["Volcano", "Killer Whale", "Seaweed"]);
     expect(hidden()).toEqual([4]);
+  });
+
+  it("never shows an alcohol, tobacco, coffin or headstone emoji, whatever the name", async () => {
+    newest([
+      el(1, "Volcano", "🌋"),
+      el(2, "Hard Cider", "🍺"),
+      el(3, "Smoker", "🚬"),
+      el(4, "Lemonade", "🍋"),
+      el(5, "Crypt", "⚰️"),
+      el(6, "Speakeasy", "🍸"),
+      el(7, "Machine Gun", "🔫"),
+    ]);
+    expect(await names()).toEqual(["Volcano", "Lemonade"]);
+    expect(hidden()).toEqual([5]); // four by emoji and one by name, in the one counter
   });
 
   it("still returns the limit, in order, when some of the newest rows are filtered", async () => {

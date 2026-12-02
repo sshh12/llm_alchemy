@@ -28,16 +28,16 @@ const undefinedColumn = () => Object.assign(new Error('column "net" does not exi
 interface World {
   fleet?: { players: number; chromeos: number; mac: number };
   /** Wall rows, newest first, as the statement returns them. */
-  wall?: { id: string | null; name: string }[];
+  wall?: { id: string | null; name: string; emoji?: string }[];
   discoveries?: number;
   firsts?: number;
 }
 
-const element = (id: string | null, name: string, discoveries: number) => ({
+const element = (id: string | null, name: string, discoveries: number, emoji = "✨") => ({
   discoveries: String(discoveries),
   id,
   name,
-  emoji: "✨",
+  emoji,
   description: `About ${name}.`,
   notable: false,
   depth: 3,
@@ -53,7 +53,7 @@ function serve(world: World): void {
   const fleet = world.fleet ?? { players: 0, chromeos: 0, mac: 0 };
   m.db.mockImplementation(async (sql: string) => {
     if (isCount(sql)) return [{ players: String(fleet.players), chromeos: String(fleet.chromeos), mac: String(fleet.mac) }];
-    if (isWall(sql)) return (world.wall ?? []).map((w) => element(w.id, w.name, world.discoveries ?? world.wall!.length));
+    if (isWall(sql)) return (world.wall ?? []).map((w) => element(w.id, w.name, world.discoveries ?? world.wall!.length, w.emoji));
     if (isFirsts(sql)) return [{ n: String(world.firsts ?? 0) }];
     return [];
   });
@@ -67,11 +67,13 @@ beforeEach(() => {
   SCHOOL_TODAY.minFleet = 5;
   delete process.env.SCHOOL_MIN_FLEET;
   delete process.env.CONTEXT;
+  delete process.env.DB_SCHEMA;
 });
 
 afterEach(() => {
   delete process.env.SCHOOL_MIN_FLEET;
   delete process.env.CONTEXT;
+  delete process.env.DB_SCHEMA;
 });
 
 describe("the school rule", () => {
@@ -116,28 +118,52 @@ describe("the school rule", () => {
 });
 
 describe("the e2e knob (SCHOOL_MIN_FLEET)", () => {
-  it("lets one player on any device and any day qualify, outside production only", () => {
-    const one = { players: 1, chromeos: 0, mac: 0 };
+  const one = { players: 1, chromeos: 0, mac: 0 };
+
+  it("lets one player on any device and any day qualify, on the e2e schema only", () => {
     expect(isSchool(SATURDAY, one)).toBe(false);
+    process.env.DB_SCHEMA = "alchemy_e2e";
     process.env.SCHOOL_MIN_FLEET = "1";
     expect(isSchoolDay(SATURDAY)).toBe(true);
     expect(isSchool(SATURDAY, one)).toBe(true);
     expect(isSchool(MONDAY, { players: 0, chromeos: 0, mac: 0 })).toBe(false);
-    process.env.CONTEXT = "production";
+    process.env.CONTEXT = "production"; // the second line: never in a production context either
     expect(isSchoolDay(SATURDAY)).toBe(false);
     expect(isSchool(MONDAY, one)).toBe(false);
     expect(isSchool(MONDAY, { players: 5, chromeos: 5, mac: 0 })).toBe(true); // the real rule still applies
   });
 
-  it("does not cache, so a test's own combine shows at once", async () => {
+  // Netlify gives functions no CONTEXT at runtime, so the deployed site looks like this: the
+  // variable set, CONTEXT unset, and the production schema (the default, or named).
+  it("is ignored on any other schema, so it cannot switch the real rule off in production", async () => {
     process.env.SCHOOL_MIN_FLEET = "1";
-    serve({ fleet: { players: 1, chromeos: 0, mac: 0 } });
+    for (const schema of [undefined, "alchemy", "alchemy_e2e_copy", ""]) {
+      if (schema === undefined) delete process.env.DB_SCHEMA;
+      else process.env.DB_SCHEMA = schema;
+      expect(isSchoolDay(SATURDAY), String(schema)).toBe(false);
+      expect(netForDay(SATURDAY, NET), String(schema)).toBeNull();
+      expect(isSchool(MONDAY, one), String(schema)).toBe(false);
+      expect(isSchool(MONDAY, { players: 5, chromeos: 5, mac: 0 }), String(schema)).toBe(true);
+    }
+    // One player is not a school, and the count stays cached.
+    delete process.env.DB_SCHEMA;
+    serve({ fleet: one });
+    expect(await schoolFor(MONDAY, NET, T0)).toBeNull();
+    expect(await schoolFor(MONDAY, NET, T0 + 1)).toBeNull();
+    expect(sqls().filter(isCount)).toHaveLength(1);
+  });
+
+  it("does not cache, so a test's own combine shows at once", async () => {
+    process.env.DB_SCHEMA = "alchemy_e2e";
+    process.env.SCHOOL_MIN_FLEET = "1";
+    serve({ fleet: one });
     expect(await schoolFor(MONDAY, NET, T0)).toEqual({ players: 1 });
     expect(await schoolFor(MONDAY, NET, T0 + 1)).toEqual({ players: 1 });
     expect(sqls().filter(isCount)).toHaveLength(2);
   });
 
   it("is off for garbage values", () => {
+    process.env.DB_SCHEMA = "alchemy_e2e";
     for (const v of ["0", "-3", "abc", ""]) {
       process.env.SCHOOL_MIN_FLEET = v;
       expect(isSchoolDay(SATURDAY), v).toBe(false);
@@ -246,6 +272,27 @@ describe("schoolWall", () => {
     expect(wall!.discoveries).toBe(5); // the totals count every discovery
   });
 
+  it("hides tiles whose emoji is alcohol, tobacco, a coffin or a headstone, whatever the name", async () => {
+    serve({
+      fleet: school,
+      wall: [
+        { id: "1", name: "Hard Cider", emoji: "🍺" },
+        { id: "2", name: "Rainbow", emoji: "🌈" },
+        { id: "3", name: "Smoker", emoji: "🚬" },
+        { id: "4", name: "Jack Daniel's", emoji: "🥃" },
+        { id: "5", name: "Crypt", emoji: "⚰️" },
+        { id: "6", name: "Liqueur", emoji: "🍸" },
+        { id: "7", name: "Cenotaph", emoji: "🪦" },
+        { id: "8", name: "Happy Hour", emoji: "🍻" },
+        { id: "9", name: "Vineyard", emoji: "🍷" },
+      ],
+      discoveries: 9,
+    });
+    const wall = await schoolWall(MONDAY, NET, T0);
+    expect(wall!.elements.map((e) => e.name)).toEqual(["Rainbow"]);
+    expect(wall!.discoveries).toBe(9); // the totals count every discovery
+  });
+
   it("shows at most 36 tiles, reading extra candidates so filtered names do not leave gaps", async () => {
     const names = Array.from({ length: 72 }, (_, i) => (i % 9 === 0 ? `Sword ${i}` : `Lantern ${i}`));
     serve({ fleet: school, wall: names.map((name, i) => ({ id: String(1000 - i), name })), discoveries: 400 });
@@ -300,6 +347,36 @@ describe("schoolWall", () => {
     await schoolFor(MONDAY, NET, T0);
     await schoolWall(MONDAY, NET, T0 + 5_000);
     expect(sqls().filter(isCount)).toHaveLength(1);
+  });
+
+  // Another instance has shown the chip; this one still holds the count from before the fifth player.
+  it("counts once more before answering no from a cached count, so a class that has just reached five keeps its chip", async () => {
+    serve({ fleet: { players: 4, chromeos: 4, mac: 0 } });
+    expect(await schoolFor(MONDAY, NET, T0)).toBeNull();
+    serve({ fleet: { players: 5, chromeos: 5, mac: 0 }, wall: [{ id: "1", name: "Steam" }] });
+    const wall = await schoolWall(MONDAY, NET, T0 + 15_000);
+    expect(wall).toMatchObject({ players: 5, discoveries: 1 });
+    expect(sqls().filter(isCount)).toHaveLength(2);
+    // The new count is the cached one now, for bootstrap too.
+    expect(await schoolFor(MONDAY, NET, T0 + 16_000)).toEqual({ players: 5 });
+    expect(sqls().filter(isCount)).toHaveLength(2);
+  });
+
+  it("answers no after that one new count, shared by players asking together, and reads no discovery", async () => {
+    serve({ fleet: { players: 4, chromeos: 4, mac: 0 }, wall: [{ id: "1", name: "Steam" }] });
+    expect(await schoolFor(MONDAY, NET, T0)).toBeNull();
+    const answers = await Promise.all(Array.from({ length: 20 }, () => schoolWall(MONDAY, NET, T0 + 15_000)));
+    expect(answers.every((w) => w === null)).toBe(true);
+    expect(sqls().filter(isCount)).toHaveLength(2);
+    expect(sqls().some(isWall)).toBe(false);
+  });
+
+  it("does not count again when its own count is new", async () => {
+    serve({ fleet: { players: 4, chromeos: 4, mac: 0 } });
+    expect(await schoolWall(MONDAY, NET, T0)).toBeNull(); // nothing cached: this count is current
+    expect(sqls().filter(isCount)).toHaveLength(1);
+    expect(await schoolWall(MONDAY, NET, T0 + 61_000)).toBeNull(); // expired: counted again, once
+    expect(sqls().filter(isCount)).toHaveLength(2);
   });
 
   it("throws on a database failure (the sheet says so) and tries again next time", async () => {

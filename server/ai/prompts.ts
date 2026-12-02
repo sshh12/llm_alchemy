@@ -208,8 +208,23 @@ export function buildCombineInput(ingredientNames: string[]): string {
   return JSON.stringify(c) + (reps.length ? `\nRepeated: ${reps.join(", ")}` : "");
 }
 
-/** Corrective follow-up after a rejected answer (sent once, after the rejected answer itself). */
+/**
+ * Why an answer is on the avoid list when nothing is wrong with it except that the player already
+ * owns the element (the second ask of "never empty-handed", server/game/combine.ts neverEmpty).
+ * validateProposal (common.ts) gives it back as the whole reason, and buildCombineRetry then
+ * words the follow-up for it.
+ */
+export const ALREADY_OWNED = "the player already has that; give the next most natural result";
+
+/**
+ * Corrective follow-up after a rejected answer (sent once, after the rejected answer itself).
+ * An answer the player already owns (ALREADY_OWNED alone) broke no rule: its follow-up does not
+ * call it rejected and leaves out the drop-test reminder, which would point back at that answer.
+ */
 export function buildCombineRetry(reasons: string[], userMessage: string): string {
+  if (reasons.length === 1 && reasons[0] === ALREADY_OWNED) {
+    return `That answer is fine, but ${ALREADY_OWNED}. It must be a different thing, not another name for the same one, and follow the same rules:\n${userMessage}`;
+  }
   return `Rejected by the game's checker: ${reasons.join("; ")}. Give a different, better result for the same ingredients. Use every ingredient, and remember the drop test: if the famous candidate explains every ingredient, it wins:\n${userMessage}`;
 }
 

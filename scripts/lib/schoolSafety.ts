@@ -1,17 +1,28 @@
 // School-safety filter for daily-challenge TARGETS (scripts/lib/challenges.ts buildPools and
 // scripts/check-challenges.ts). A target is a prompt every player sees ("make Murder"), so it
-// must pass the name check and the challenge-only rules below. The name check (DENYLIST, ALLOWED,
-// schoolSafety, isSchoolSafe) lives in src/shared/schoolSafety.ts, where the server uses it for
-// the feed, and is re-exported here; its header has the bar, the matching rules and the words
-// that are deliberately allowed.
+// must pass the name check, the emoji check and the challenge-only rules below. The name check
+// (DENYLIST, ALLOWED, schoolSafety, isSchoolSafe) and the emoji check (EMOJI_DENY, emojiKey,
+// emojiSafety) live in src/shared/schoolSafety.ts, where the server uses them for the feed and
+// the school wall, and are re-exported here; its header has the bar, the matching rules and the
+// words that are deliberately allowed.
 //
 // Emoji: EMOJI_DENY (tobacco, alcohol, coffin, headstone) denies a target whatever its name, with no
-// false positive among the Nov 2026 candidates; EMOJI_REVIEW is a broader set with real false
+// false positive among the Nov 2026 candidates; EMOJI_REVIEW (here) is a broader set with real false
 // positives (Pirate ☠️, Medicine 💊, Laser 🔫), so it only feeds the generator's review printout.
 import { cleanName, foldKey, nameKey } from "../../src/shared/names.ts";
-import type { SafetyCategory, SafetyVerdict } from "../../src/shared/schoolSafety.ts";
+import { emojiKey } from "../../src/shared/schoolSafety.ts";
 
-export { ALLOWED, DENYLIST, isSchoolSafe, schoolSafety, type SafetyCategory, type SafetyVerdict } from "../../src/shared/schoolSafety.ts";
+export {
+  ALLOWED,
+  DENYLIST,
+  EMOJI_DENY,
+  emojiKey,
+  emojiSafety,
+  isSchoolSafe,
+  schoolSafety,
+  type SafetyCategory,
+  type SafetyVerdict,
+} from "../../src/shared/schoolSafety.ts";
 
 /**
  * Exact target names a human reviewer rejected, compared by foldKey(nameKey(name)). The fast fix
@@ -47,36 +58,10 @@ export const CHALLENGE_DENY: ReadonlySet<string> = new Set(
 
 export const isChallengeDenied = (name: string): boolean => CHALLENGE_DENY.has(foldKey(nameKey(name)));
 
-/** Emoji compared without variation selectors ("⚰️" = "⚰"). */
-export const emojiKey = (emoji: string): string => emoji.replace(/[\uFE0E\uFE0F]/g, "").trim();
-
-/** Target emoji denied outright (tobacco, alcohol, coffin, headstone): no false positive in the Nov 2026 candidates. */
-export const EMOJI_DENY: Readonly<Record<string, SafetyCategory>> = Object.fromEntries(
-  (
-    [
-      ["🚬", "tobacco"],
-      ["🍺", "alcohol"],
-      ["🍻", "alcohol"],
-      ["🍷", "alcohol"],
-      ["🥃", "alcohol"],
-      ["🍸", "alcohol"],
-      ["⚰️", "death"],
-      ["🪦", "death"],
-    ] as const
-  ).map(([e, c]) => [emojiKey(e), c]),
-);
-
 /** Emoji worth a human look (real false positives: Pirate ☠️, Medicine 💊, Laser 🔫, Bracelet 📿): review printout only. */
 export const EMOJI_REVIEW: ReadonlySet<string> = new Set(
   ["☠️", "💊", "🔫", "📿", "🥂", "🍾", "💣", "⚔️", "🗡️", "🪓", "🪖", "👹", "😈", "🕉️", "🛐", "🩸", "💉"].map(emojiKey),
 );
-
-/** The EMOJI_DENY verdict for a target's emoji (null/empty emoji: ok here; the generator requires one separately). */
-export function emojiSafety(emoji: string | null | undefined): SafetyVerdict {
-  if (!emoji) return { ok: true };
-  const category = EMOJI_DENY[emojiKey(emoji)];
-  return category ? { ok: false, category, match: emoji } : { ok: true };
-}
 
 /**
  * Stems of denied words that also start harmless compounds (Warehouse, Swordfish, Deadlock), so

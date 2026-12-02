@@ -527,7 +527,8 @@ export class Game {
 
   /** Tap "Have a lab key?" (welcome sheet or Settings): the four empty word boxes are up. */
   async openLabKeyEntry(from: Locator): Promise<Locator> {
-    const link = from.getByTestId("lab-key-link");
+    // The welcome sheet has two, one of them hidden: the title line from 640 px, under "Start mixing" below that.
+    const link = from.getByTestId("lab-key-link").filter({ visible: true });
     await link.scrollIntoViewIfNeeded();
     await tap(link, this.device.touch);
     await expect(this.labKeyEntry).toBeVisible();

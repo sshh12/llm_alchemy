@@ -2,12 +2,14 @@
 // (server/game/labKey.ts). Two pieces:
 //   LabKeyCard   "Your lab key" in Stats and Settings. The words appear only after a tap (other
 //                children can see the screen) and never in a toast or the address bar. A closed
-//                sheet unmounts its content, so they are gone the next time one opens.
+//                sheet unmounts its content, so they are gone the next time one opens, and they
+//                hide when the page does (another tab, Back, a closed lid).
 //   LabKeyEntry  "Have a lab key?" on the welcome sheet and in Settings: four word boxes that
 //                complete from the word list (its own chunk, fetched when the boxes open), then
 //                the confirm step and reload a transfer link uses.
 import { Dialog } from "radix-ui";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { STARTER_ORDER } from "../../../shared/starters.ts";
 import { track } from "../../lib/analytics.ts";
 import { ApiFailure, playerAction } from "../../lib/api.ts";
@@ -20,6 +22,23 @@ export function LabKeyCard() {
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const wordList = useRef<HTMLOListElement>(null);
+  const showButton = useRef<HTMLButtonElement>(null);
+
+  // Another tab, a link and Back, a closed lid: whoever sees this page next has to tap again.
+  // Rendered at once (flushSync), because the page can be frozen right after either event.
+  useEffect(() => {
+    if (!shown) return;
+    const hide = (e: Event) => {
+      if (e.type === "pagehide" || document.hidden) flushSync(() => setShown(false));
+    };
+    document.addEventListener("visibilitychange", hide);
+    window.addEventListener("pagehide", hide);
+    return () => {
+      document.removeEventListener("visibilitychange", hide);
+      window.removeEventListener("pagehide", hide);
+    };
+  }, [shown]);
 
   const show = async () => {
     setError(null);
@@ -37,8 +56,12 @@ export function LabKeyCard() {
       }
     }
     if (!key) return;
-    setWords(key);
-    setShown(true);
+    // Rendered at once, so focus can go to the words: the button that had it is gone.
+    flushSync(() => {
+      setWords(key);
+      setShown(true);
+    });
+    wordList.current?.focus();
     track("lab_key", { action: "show" });
   };
 
@@ -47,27 +70,37 @@ export function LabKeyCard() {
       <p className="font-semibold">Your lab key</p>
       {shown && words ? (
         <>
-          <ol className="mt-3 grid grid-cols-2 gap-2" data-testid="lab-key-words" aria-label="Your lab key, four words in order">
+          <ol ref={wordList} tabIndex={-1} className="mt-3 grid grid-cols-2 gap-2 outline-none" data-testid="lab-key-words" aria-label="Your lab key, four words in order">
             {words.map((w, i) => (
               <li key={i} className="flex min-w-0 flex-col rounded-[14px] border border-border bg-surface px-3 py-2">
                 <span className="text-[12px] font-semibold text-ink-muted" aria-hidden="true">
                   {i + 1}
                 </span>
-                <span className="text-[22px] font-bold leading-tight tracking-[0.04em] min-[400px]:text-[24px]" data-testid="lab-key-word">
+                {/* Below 350 px a tile is too narrow for a six-letter word (MAMMAL, WOMBAT) at 22 px. */}
+                <span className="text-[19px] font-bold leading-tight tracking-[0.04em] min-[350px]:text-[22px] min-[400px]:text-[24px]" data-testid="lab-key-word">
                   {w}
                 </span>
               </li>
             ))}
           </ol>
           <p className="mt-3 text-[14px]">Write these four words down. They open your lab on any computer.</p>
-          <button type="button" className="btn btn-sm btn-quiet mt-3" data-testid="lab-key-hide" onClick={() => setShown(false)}>
+          <p className="mt-1 text-[14px]">Keep them to yourself: anyone who has these words can open your lab.</p>
+          <button
+            type="button"
+            className="btn btn-sm btn-quiet mt-3"
+            data-testid="lab-key-hide"
+            onClick={() => {
+              flushSync(() => setShown(false));
+              showButton.current?.focus();
+            }}
+          >
             Hide
           </button>
         </>
       ) : (
         <>
           <p className="mb-3 text-[13px] text-ink-muted">Four words that open your lab on any computer.</p>
-          <button type="button" className="btn btn-quiet w-full" data-testid="lab-key-show" disabled={busy} onClick={() => void show()}>
+          <button ref={showButton} type="button" className="btn btn-quiet w-full" data-testid="lab-key-show" disabled={busy} onClick={() => void show()}>
             {busy ? "Getting your key…" : "Show my lab key"}
           </button>
         </>
@@ -97,6 +130,7 @@ export function LabKeyEntry({ className, onOpen }: { className: string; onOpen?:
   const [list, setList] = useState<readonly string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
+  const link = useRef<HTMLButtonElement>(null);
   // With only the starters there is nothing on this browser to warn about losing.
   const nothingHere = useGame((s) => s.stats.mine) <= STARTER_ORDER.length;
 
@@ -129,14 +163,27 @@ export function LabKeyEntry({ className, onOpen }: { className: string; onOpen?:
     setError(null);
     if (i < LAST) focusBox(i + 1);
   };
-  /** Complete box `i` when what was typed is a word or only one word fits (never a guess among several). */
-  const settle = (i: number, typed: string, moveOn: boolean) => {
+  /** The word the letters stand for: themselves when they are a word, or the only word that fits (never a guess among several). */
+  const complete = (typed: string) => {
     const words = fits(typed);
-    const word = words.includes(typed) ? typed : words.length === 1 ? words[0]! : null;
-    if (!word) return;
-    if (moveOn) pick(i, word);
-    else put(i, word);
+    return words.includes(typed) ? typed : words.length === 1 ? words[0]! : null;
   };
+  /** Enter or a space: complete box `i` and move to the next one. */
+  const settle = (i: number, typed: string) => {
+    const word = complete(typed);
+    if (word) pick(i, word);
+  };
+  /**
+   * Leaving box `i`: complete what it holds when this applies, not what the last render saw. A
+   * chip tap or a paste fills the box and focuses another one in the same event, so this blur
+   * runs before the render, and settling the old letters would put them back.
+   */
+  const settleOnBlur = (i: number) =>
+    setBoxes((b) => {
+      const typed = b[i] ?? "";
+      const word = complete(typed);
+      return word && word !== typed ? b.map((v, k) => (k === i ? word : v)) : b;
+    });
 
   const onType = (i: number, raw: string) => {
     setError(null);
@@ -155,7 +202,7 @@ export function LabKeyEntry({ className, onOpen }: { className: string; onOpen?:
     const typed = parts[0] ?? "";
     put(i, typed);
     // A space (or a comma) after the letters means "that's the word".
-    if (typed && /[^A-Za-z]$/.test(raw)) settle(i, typed, true);
+    if (typed && /[^A-Za-z]$/.test(raw)) settle(i, typed);
   };
 
   const redeem = async () => {
@@ -175,13 +222,20 @@ export function LabKeyEntry({ className, onOpen }: { className: string; onOpen?:
 
   return (
     <>
-      <button type="button" className={className} data-testid="lab-key-link" onClick={start}>
+      <button ref={link} type="button" className={className} data-testid="lab-key-link" onClick={start}>
         Have a lab key?
       </button>
       <Dialog.Root open={step === "entry"} onOpenChange={(o) => !o && close()}>
         <Dialog.Portal>
           <Dialog.Overlay className="overlay card-overlay" />
-          <Dialog.Content className="card-dialog p-6 text-left" data-testid="lab-key-entry">
+          <Dialog.Content
+            className="card-dialog lab-key-dialog p-6 text-left"
+            data-testid="lab-key-entry"
+            // Closed for good (not on the way to the confirm step): focus goes back to the link.
+            onCloseAutoFocus={() => {
+              if (step === "closed") link.current?.focus();
+            }}
+          >
             <Dialog.Title className="font-display text-[24px] font-semibold">Enter your lab key</Dialog.Title>
             <Dialog.Description className="mt-1 text-[14.5px] text-ink-muted">Type the four words you wrote down, in order.</Dialog.Description>
             <form
@@ -214,12 +268,12 @@ export function LabKeyEntry({ className, onOpen }: { className: string; onOpen?:
                       enterKeyHint={i < LAST ? "next" : "go"}
                       onChange={(e) => onType(i, e.target.value)}
                       onFocus={() => setActive(i)}
-                      onBlur={() => settle(i, v, false)}
+                      onBlur={() => settleOnBlur(i)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && (i < LAST || !ready)) {
                           // Enter finishes this word. In the last box, with all four in, it opens the lab.
                           e.preventDefault();
-                          settle(i, v, true);
+                          settle(i, v);
                         } else if (e.key === "Backspace" && v === "" && i > 0) {
                           focusBox(i - 1);
                         }
@@ -228,7 +282,7 @@ export function LabKeyEntry({ className, onOpen }: { className: string; onOpen?:
                   </li>
                 ))}
               </ol>
-              <div className="mt-2 flex min-h-[40px] flex-wrap gap-1.5" role="group" aria-label="Words that match" data-testid="lab-key-suggestions">
+              <div className="mt-2 flex min-h-[40px] flex-wrap gap-1.5" role="group" aria-label="Words that match" aria-live="polite" data-testid="lab-key-suggestions">
                 {suggestions.map((w) => (
                   <button
                     key={w}

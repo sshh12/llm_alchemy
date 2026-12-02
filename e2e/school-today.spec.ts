@@ -1,11 +1,13 @@
-// "Your school today": the top-bar chip and the wall of what the school discovered.
+// "Your school today": the top-bar chip and the wall of what the school discovered, and a
+// classmate who reports an element on the wall that they do not have.
 // The e2e env sets SCHOOL_MIN_FLEET=1 (e2e/support/env.ts): every e2e player shares one address,
 // so that address counts as a school as soon as one player has combined today, whatever the
 // device or the weekday, and the server does not cache the answer.
-import { isSchoolSafe } from "../src/shared/schoolSafety.ts";
+import { emojiSafety, isSchoolSafe } from "../src/shared/schoolSafety.ts";
 import { recipePathTo, type Fixtures } from "./support/fixtures.ts";
+import { Game } from "./support/game.ts";
 import { tap } from "./support/gestures.ts";
-import { expect, test } from "./support/test.ts";
+import { expect, snapshot, test } from "./support/test.ts";
 
 /**
  * A combination nobody has made, distinct per project. Taken from the END of the list:
@@ -17,7 +19,8 @@ function schoolCombo(fx: Fixtures, projectIdx: number): string[] {
   return combo;
 }
 
-test("a discovery shows on the school chip and the school wall", async ({ page, game, fx, device, snap }) => {
+test("a discovery shows on the school chip and the school wall", async ({ browser, page, game, fx, device, snap, contextOptions, viewport: deviceViewport, userAgent, isMobile, hasTouch, deviceScaleFactor, baseURL }, testInfo) => {
+  test.slow(); // two players: a discovery and a wall, then a classmate's bootstrap, wall and report
   await game.startFresh();
 
   // A world-first, so it is new to the "school" (every e2e player today) and tops the wall.
@@ -26,6 +29,7 @@ test("a discovery shows on the school chip and the school wall", async ({ page, 
   const found = await game.combineByTap(combo);
   expect(found.newForPlayer).toBe(true);
   expect(isSchoolSafe(found.result.name), `the mock answer "${found.result.name}" must pass the school name filter to show on the wall`).toBe(true);
+  expect(emojiSafety(found.result.emoji).ok, `the mock answer's emoji ${found.result.emoji} must pass the school emoji filter to show on the wall`).toBe(true);
   await game.dismissCelebrations(found);
 
   // The chip arrives with bootstrap: this player has combined today, so the count is at least 1.
@@ -65,6 +69,7 @@ test("a discovery shows on the school chip and the school wall", async ({ page, 
   await expect(sheet.getByTestId("school-summary")).toHaveText(
     /^[\d,]+ alchemists? (is|are) mixing at your school today\. [\d,]+ discover(y|ies), [\d,]+ world firsts?\.$/,
   );
+  await expect(sheet.getByTestId("school-wall")).toHaveAttribute("data-state", "ready");
   const tile = sheet.locator(`[data-testid="school-tile"][data-name="${found.result.name}"]`);
   await expect(tile).toBeVisible();
   await expect(tile).toHaveAttribute("data-owned", "true");
@@ -78,4 +83,47 @@ test("a discovery shows on the school chip and the school wall", async ({ page, 
   const details = page.getByTestId("quick-actions");
   await expect(details).toBeVisible();
   await expect(details).toContainText(found.result.name);
+
+  // A classmate: a fresh browser (no cookie, no storage) on the same address. The discovery is on
+  // their wall as an element they do not have, and its details let them report it.
+  const context = await browser.newContext({ ...contextOptions, viewport: deviceViewport, userAgent, isMobile, hasTouch, deviceScaleFactor, baseURL });
+  try {
+    const mate = await context.newPage();
+    const errors: string[] = [];
+    mate.on("pageerror", (e) => errors.push(e.stack ?? e.message));
+    const mateGame = new Game(mate, device);
+    const mateBoot = await mateGame.startFresh();
+    expect(mateBoot.school?.players ?? 0, "the classmate has not combined, and still gets the chip").toBeGreaterThanOrEqual(1);
+    const mateChip = mate.getByTestId("school-chip");
+    await expect(mateChip).toBeVisible();
+    await tap(mateChip, device.touch);
+    const mateSheet = mate.getByTestId("school-sheet");
+    await expect(mateSheet.getByTestId("school-wall")).toHaveAttribute("data-state", "ready");
+    const theirs = mateSheet.locator(`[data-testid="school-tile"][data-name="${found.result.name}"]`);
+    await expect(theirs).toHaveAttribute("data-owned", "false");
+    await expect(theirs).toHaveAccessibleName(found.result.name);
+    await theirs.scrollIntoViewIfNeeded();
+    await tap(theirs, device.touch);
+    await expect(mateSheet).toBeHidden();
+    const mateDetails = mate.getByTestId("quick-actions");
+    await expect(mateDetails).toContainText(found.result.name);
+    await expect(mateDetails).toContainText("Discovered recently by another alchemist");
+    const report = mateDetails.getByTestId("quick-action-report");
+    await expect(report).toHaveText("Report this element");
+    await snapshot(mate, testInfo, "classmate-details");
+
+    // "Report this element", a reason, and the server takes it although they do not have the element.
+    await tap(report, device.touch);
+    const choices = mateDetails.getByTestId("report-choices");
+    await expect(choices).toContainText("What's wrong with it?");
+    const sent = mate.waitForResponse((r) => r.url().endsWith("/api/report"));
+    await tap(choices.getByRole("button", { name: "Not appropriate" }), device.touch);
+    const reported = await sent;
+    expect(reported.status(), `the report was refused: ${await reported.text()}`).toBe(200);
+    expect(reported.request().postDataJSON()).toMatchObject({ id: found.result.id, reason: "inappropriate" });
+    await expect(mateGame.toast("info").filter({ hasText: "Thanks for the report." })).toBeVisible();
+    expect(errors, "uncaught errors in the classmate's page").toEqual([]);
+  } finally {
+    await context.close();
+  }
 });

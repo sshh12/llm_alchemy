@@ -31,6 +31,7 @@ export default function SchoolSheet({ open }: { open: boolean }) {
   const [attempt, setAttempt] = useState(0);
   const last = useRef<{ wall: SchoolWall; at: number } | null>(null);
   const owned = useGame((s) => s.owned);
+  const catalog = useGame((s) => s.elements);
 
   useEffect(() => {
     if (!open) return;
@@ -118,7 +119,8 @@ export default function SchoolSheet({ open }: { open: boolean }) {
                           });
                         }}
                       >
-                        <Tile element={el} size={TILE}>
+                        {/* The catalog's copy when there is one: art painted after the wall loaded shows on the tile. */}
+                        <Tile element={catalog[el.id] ?? el} size={TILE}>
                           {have && (
                             <span className="school-have">
                               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">

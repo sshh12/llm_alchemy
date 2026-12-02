@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 const css = readFileSync(new URL("./school.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+const topBar = readFileSync(new URL("../features/shell/TopBar.tsx", import.meta.url), "utf8");
 
 describe("school.css", () => {
   it("adds no animation or transition of its own", () => {
@@ -18,6 +19,13 @@ describe("school.css", () => {
 
   it("frees the bar on phones: the wordmark gives way while the chip shows", () => {
     expect(css).toMatch(/@media \(max-width: 599px\)\s*\{\s*\.topbar\[data-school\] \.topbar-wordmark\s*\{\s*display:\s*none/);
+  });
+
+  // At 360px the icon, a two-digit count, a two-digit streak and a four-figure library are a few
+  // pixels too many, and settings shrinks under 44px (measured in e2e/layout.spec.ts).
+  it("shows the chip as its icon alone on narrow phones, and the count stays in its accessible name", () => {
+    expect(css).toMatch(/@media \(max-width: 399px\)\s*\{[^@]*\.school-chip \.pill > :not\(svg\)\s*\{\s*display:\s*none/);
+    expect(topBar).toMatch(/className="pill-hit school-chip"\s+aria-label=\{schoolChipLabel\(players\)\}/);
   });
 
   it("is loaded right after app.css, so its plain rules can use the tokens and win over them", () => {

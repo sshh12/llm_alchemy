@@ -11,6 +11,7 @@ import { expect, snapshot, test } from "./support/test.ts";
 test.skip(({ device }) => device.project !== "desktop-chrome" && device.project !== "iphone-15", "one desktop and one phone cover it");
 
 const WRITE_DOWN = "Write these four words down. They open your lab on any computer.";
+const KEEP_SECRET = "Keep them to yourself: anyone who has these words can open your lab.";
 const WRONG_KEY = "That lab key didn't work. Check the four words and try again.";
 const RESET_PAUSED = "Reset is paused for a day after a lab key is used.";
 
@@ -41,6 +42,9 @@ test.describe("lab key", () => {
     expect(words).toHaveLength(4);
     for (const w of words) expect(w).toMatch(/^[A-Z]{3,6}$/);
     await expect(card).toContainText(WRITE_DOWN);
+    await expect(card).toContainText(KEEP_SECRET);
+    // Focus follows the tap: the Show button is gone, so it goes to the words.
+    await expect(card.getByTestId("lab-key-words")).toBeFocused();
     await snap("stats-lab-key");
     // The words stay in the sheet: no toast, nothing in the address bar.
     await expect(game.toasts.filter({ hasText: words[0]! })).toHaveCount(0);
@@ -49,6 +53,7 @@ test.describe("lab key", () => {
     // Hide, and show again: the same four words.
     await tap(card.getByTestId("lab-key-hide"), game.device.touch);
     await expect(card.getByTestId("lab-key-words")).toHaveCount(0);
+    await expect(card.getByTestId("lab-key-show")).toBeFocused();
     expect(await game.showLabKey(stats)).toEqual(words);
     // Closing the sheet hides them: whoever opens Stats next has to tap again.
     await game.closeSheet(stats);
@@ -59,9 +64,14 @@ test.describe("lab key", () => {
     // Settings has the same card, and the same key.
     const settings = await game.openSettings();
     expect(await game.showLabKey(settings)).toEqual(words);
+    // Leaving the page (another tab, Back, a closed lid) hides them as well.
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await expect(game.labKeyCard(settings).getByTestId("lab-key-words")).toHaveCount(0);
+    await expect(game.labKeyCard(settings).getByTestId("lab-key-show")).toBeVisible();
     await game.closeSheet(settings);
 
-    // Device B: its first visit, the welcome sheet, and the small link under "Start mixing".
+    // Device B: its first visit, the welcome sheet, and its small link (in the title line on a
+    // computer, under "Start mixing" on a phone).
     const b = await freshDevice(browser, { ...contextOptions, viewport, userAgent, isMobile, hasTouch, deviceScaleFactor, baseURL }, game);
     try {
       const bBoot = await b.game.open();
@@ -87,6 +97,8 @@ test.describe("lab key", () => {
           completed = true;
         } else {
           await boxes.nth(i).fill(word.toLowerCase());
+          // Enter only settles a word once the word list (its own chunk) is in.
+          await expect(boxes.nth(i)).toHaveAttribute("data-state", "word");
           // Enter finishes a word and moves on (the last box keeps the focus).
           if (i < 3) {
             await boxes.nth(i).press("Enter");
@@ -130,6 +142,12 @@ test.describe("lab key", () => {
   test("a wrong key shows the friendly error and changes nothing", async ({ page, game, snap }) => {
     const boot = await game.open();
     await expect(game.onboarding).toBeVisible();
+    // On a computer or tablet the link is in the title line: on screen the moment the welcome
+    // opens, with nothing to scroll. (A phone's title fills its line; there the link is under
+    // "Start mixing", as before.)
+    if (game.device.project === "desktop-chrome") {
+      await expect(game.onboarding.getByTestId("lab-key-link").filter({ visible: true })).toBeInViewport({ ratio: 1 });
+    }
     const playerCalls: string[] = [];
     page.on("request", (r) => {
       if (r.url().endsWith("/api/player")) playerCalls.push(r.postDataJSON()?.action);
@@ -138,6 +156,17 @@ test.describe("lab key", () => {
     const entry = await game.openLabKeyEntry(game.onboarding);
     const open = entry.getByTestId("lab-key-open");
     await expect(open).toBeDisabled();
+    // A short word that also starts a longer one (CAT, CATNIP): the chip that was tapped is the
+    // word that stays, not the three letters the box held before.
+    const boxes = game.labKeyBoxes();
+    await boxes.nth(0).pressSequentially("cat");
+    await expect(boxes.nth(0)).toHaveValue("CAT");
+    const catnip = entry.locator('[data-testid="lab-key-suggestion"][data-word="CATNIP"]');
+    await expect(catnip).toBeVisible();
+    await tap(catnip, game.device.touch);
+    await expect(boxes.nth(1)).toBeFocused();
+    await expect(boxes.nth(0)).toHaveValue("CATNIP");
+    await expect(boxes.nth(0)).toHaveAttribute("data-state", "word");
     // A word that is not on the list: its box says so, and nothing can be sent.
     await game.fillLabKey(["zebra", "zebra", "zebra", "xyzzy"]);
     await expect(game.labKeyBoxes().nth(3)).toHaveAttribute("data-state", "unknown");
@@ -152,6 +181,9 @@ test.describe("lab key", () => {
     await expect(page.getByTestId("transfer-confirm")).toBeHidden();
     await expect(game.labKeyBoxes().nth(3)).toHaveValue("ZEBRA");
     await snap("wrong-key");
+    // A whole key pasted over the first box replaces all four words (the first one too).
+    await boxes.nth(0).fill("comet otter lava moon");
+    for (const [i, word] of ["COMET", "OTTER", "LAVA", "MOON"].entries()) await expect(boxes.nth(i)).toHaveValue(word);
 
     // Cancel: the welcome sheet is still there, and this browser keeps its own player.
     await tap(entry.getByRole("button", { name: "Cancel" }), game.device.touch);
@@ -168,6 +200,8 @@ test.describe("lab key", () => {
     await page.keyboard.press("Escape");
     await expect(game.labKeyEntry).toBeHidden();
     await expect(settings).toBeVisible();
+    // Focus is back on the link, not lost on the page.
+    await expect(settings.getByTestId("lab-key-link")).toBeFocused();
     await game.closeSheet(settings);
   });
 });

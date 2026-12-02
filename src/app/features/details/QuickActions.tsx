@@ -191,7 +191,8 @@ export default function QuickActions() {
               <CloseIcon size={19} /> Remove from workbench
             </button>
           )}
-          {(owned || target) &&
+          {/* Report: the player's own elements, today's targets, and the feed or school-wall elements they do not have. */}
+          {(owned || target || details.source === "feed") &&
             (reportingId === el.id ? (
               <div className="border-t border-border px-4 pb-3 pt-2.5" role="group" aria-label={`Report ${el.name}`} data-testid="report-choices">
                 <p className="text-[13.5px] font-semibold text-ink">What's wrong with it?</p>

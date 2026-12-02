@@ -1,6 +1,8 @@
-// (11) Layout sanity on every device: no sideways page scroll, finger-sized key controls, and
-// canvas tiles that stay inside the canvas when the viewport rotates or resizes.
+// (11) Layout sanity on every device: no sideways page scroll, finger-sized key controls,
+// canvas tiles that stay inside the canvas when the viewport rotates or resizes, and a top bar
+// that still fits a 360px phone at its fullest (the school chip, a streak, a big library).
 import type { Page } from "@playwright/test";
+import type { BootstrapResponse } from "../src/shared/api.ts";
 import type { Game } from "./support/game.ts";
 import { expect, test } from "./support/test.ts";
 
@@ -96,4 +98,51 @@ test("layout: no horizontal scroll, finger-sized targets, tiles stay in bounds o
   await expectNoHorizontalScroll(page);
   await expect(game.canvasTiles()).toHaveCount(7);
   await snap("rotated-back");
+});
+
+// The bar at its fullest: the school chip (a two-digit count), a two-digit streak and a
+// four-figure library. Bootstrap is patched on the way in, so the chip shows whoever else has
+// played today. At 360px the chip is its icon alone (styles/school.css); before that, these
+// contents were a few pixels too wide and settings shrank under 44px.
+test("layout: the top bar fits a 360px phone with the school chip showing @layout", async ({ page, game, snap }) => {
+  await page.route("**/api/bootstrap", async (route) => {
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response }); // the proof-of-work round trip
+    const body = (await response.json()) as BootstrapResponse;
+    body.school = { players: 14 };
+    body.stats = { ...body.stats, mine: 1234, streak: { current: 12, best: 12 } };
+    await route.fulfill({ response, json: body });
+  });
+  const WIDTH = 360;
+  await page.setViewportSize({ width: WIDTH, height: 740 });
+  await game.startFresh();
+
+  // The numbers are in: the count stays in the chip's accessible name, the streak and the library show.
+  const chip = page.getByTestId("school-chip");
+  await expect(chip).toBeVisible();
+  await expect(chip).toHaveAccessibleName("Your school today: 14 alchemists");
+  await expect(page.getByTestId("challenge-chip")).toContainText("12"); // the streak, beside the three pips
+  await expect(page.getByTestId("library-count")).toHaveAttribute("data-count", "1234");
+  await expect(page.getByTestId("library-count")).toHaveText("1,234");
+
+  // Left to right: each control is finger-sized (44px on any device at this width), on screen,
+  // and clear of its neighbour. Measured in the game's own font, not a fallback.
+  await page.evaluate(async () => void (await document.fonts.ready));
+  const bar = [
+    { name: "brand", box: await page.getByRole("button", { name: "Infinite Alchemy: about and how to play" }).boundingBox() },
+    { name: "school-chip", box: await chip.boundingBox() },
+    { name: "challenge-chip", box: await page.getByTestId("challenge-chip").boundingBox() },
+    { name: "stats-chip", box: await page.getByTestId("stats-chip").boundingBox() },
+    { name: "menu-button", box: await page.getByTestId("menu-button").boundingBox() },
+  ];
+  let edge = 0;
+  for (const { name, box } of bar) {
+    expect(box, `${name} is rendered`).not.toBeNull();
+    expect.soft(Math.min(box!.width, box!.height), `${name} is at least 44px`).toBeGreaterThanOrEqual(44);
+    expect.soft(box!.x, `${name} starts after the control before it`).toBeGreaterThanOrEqual(edge - 0.5);
+    edge = box!.x + box!.width;
+  }
+  expect.soft(edge, "settings ends inside the viewport").toBeLessThanOrEqual(WIDTH);
+  await expectNoHorizontalScroll(page);
+  await snap("narrow");
 });

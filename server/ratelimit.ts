@@ -98,7 +98,7 @@ const rule = (name: string, limit: number, windowMs: number): Limit => ({ name, 
 
 export const LIMITS = {
   bootstrapIp: rule("bootstrap.ip", 600, HOUR),
-  // CREATE_IP_HOURLY lets the e2e environment (one IP, ~60 players per full run) raise this.
+  // CREATE_IP_HOURLY lets the e2e environment (one IP, over 100 players per full run) raise this.
   createIp: rule("create.ip", Number(process.env.CREATE_IP_HOURLY) || 60, HOUR),
   createIpDay: rule("create.ip.day", 300, DAY),
   adoptIp: rule("adopt.ip", 10, HOUR),
@@ -374,12 +374,12 @@ export async function enforce(hits: Hit[], nowMs = Date.now()): Promise<void> {
  * denial), "fizzle:<reason>", "llm:<event>" and "llm:fail:<kind>" (server/game/combine.ts),
  * "art:<lane>:<outcome>", "pow:issued|redeemed:<audience>", "feed:hidden" (names the "Fresh from
  * the lab" filter skipped, added on each 60 s cache refresh per instance: server/game/players.ts
- * recentElements), "labkey:issued" (a lab key was created, server/game/labKey.ts) and
- * "labkey:redeemed" (a key opened a lab, server/game/player.ts), "neh:reask|converted|kept"
- * (server/game/combine.ts neverEmpty, only while that experiment is on), "school:shown" (a page
- * load that showed the "Your school today" chip) and "school:opened" (a wall request that
- * passed the rule). Best-effort and never throws, so callers can await it on any path without
- * risking the request.
+ * recentElements), "labkey:issued" (a lab key was created, server/game/labKey.ts),
+ * "labkey:redeemed" (a key opened a lab) and "labkey:failed" (a try that opened nothing; both
+ * server/game/player.ts), "neh:reask|converted|kept|new" (server/game/combine.ts neverEmpty, only
+ * while that experiment is on), "school:shown" (a page load that showed the "Your school today"
+ * chip) and "school:opened" (a wall request that passed the rule). Best-effort and never throws,
+ * so callers can await it on any path without risking the request.
  */
 export async function bumpStat(name: string, n = 1, nowMs = Date.now()): Promise<void> {
   const day = windowOf(nowMs, DAY);

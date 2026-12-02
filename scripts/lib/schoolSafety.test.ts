@@ -1,15 +1,18 @@
-// The name check itself is tested in src/shared/schoolSafety.test.ts; this covers what only
-// challenge targets use.
+// The name check and the emoji check are tested in src/shared/schoolSafety.test.ts; this covers
+// what only challenge targets use, and that scripts get the shared checks.
 import { describe, expect, it } from "vitest";
 import * as shared from "../../src/shared/schoolSafety.ts";
 import { ALLOWED, CHALLENGE_DENY, compoundHits, DENYLIST, EMOJI_DENY, EMOJI_REVIEW, emojiKey, emojiSafety, isChallengeDenied, isSchoolSafe, schoolSafety } from "./schoolSafety.ts";
 
 describe("schoolSafety (challenge targets)", () => {
-  it("re-exports the shared name check, so scripts and the server judge a name alike", () => {
+  it("re-exports the shared name and emoji checks, so scripts and the server judge an element alike", () => {
     expect(schoolSafety).toBe(shared.schoolSafety);
     expect(isSchoolSafe).toBe(shared.isSchoolSafe);
     expect(DENYLIST).toBe(shared.DENYLIST);
     expect(ALLOWED).toBe(shared.ALLOWED);
+    expect(emojiSafety).toBe(shared.emojiSafety);
+    expect(emojiKey).toBe(shared.emojiKey);
+    expect(EMOJI_DENY).toBe(shared.EMOJI_DENY);
     expect(schoolSafety("Machine Gun")).toEqual({ ok: false, category: "violence", match: "Machine Gun" });
     expect(isSchoolSafe("Volcano")).toBe(true);
   });

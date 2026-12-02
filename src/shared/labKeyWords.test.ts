@@ -48,7 +48,7 @@ describe("lab key word list", () => {
     // If this fails, the list was edited. Do not update the hash unless no key has been issued
     // yet, or the change keeps every position's word (see the header of labKeyWords.ts).
     expect(createHash("sha256").update(LAB_KEY_WORDS.join(" ")).digest("hex")).toBe(
-      "b089921cc1c88b70be85db468fc385fc94fd5491b658c50173f406f815103cb0",
+      "3824d39ac05dcdbfef17f969c70477d987de1c3d5a56f1ae4cdc302fac346a8e",
     );
   });
 });

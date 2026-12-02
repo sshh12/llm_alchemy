@@ -26,12 +26,14 @@ import {
   type CombineRun,
   type ElementProposal,
 } from "../ai/index.ts";
+import { HEDGE_AFTER_MS } from "../ai/llm.ts";
+import { ALREADY_OWNED } from "../ai/prompts.ts";
 import { safetyId } from "../crypto.ts";
 import { BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
 import { BUDGETS, LIMITS, bumpStat, enforce, hit } from "../ratelimit.ts";
 import { playerForClaims, sessionClaims } from "../session.ts";
 import { NEVER_EMPTY, armOf } from "./arm.ts";
-import { completeTiers, resolveDay } from "./challenges.ts";
+import { completeTiers, isTodayTarget, resolveDay } from "./challenges.ts";
 import { ELEMENT_COLS, isElementId, sortIds, toElementDTO, type ElementRow } from "./dto.ts";
 import { countActivity } from "./players.ts";
 import { SortSpecSchema } from "./sortSpec.ts";
@@ -366,8 +368,12 @@ export function fizzleKind(reason: string): string {
 
 /** Never empty-handed: no second ask with less than this left of the model deadline. */
 const REASK_MIN_MS = 3_500;
-/** Why the first answer is on the second ask's avoid list, worded like the other avoid reasons. */
-const ALREADY_OWNED = "the player already has that; give the next most natural result";
+
+/** Where a proposal would land for a player (standing), with the element's id when it exists. */
+interface Standing {
+  where: "new" | "lacked" | "owned" | "quarantined";
+  id?: string;
+}
 
 /**
  * Where a proposal would land for this player, found the way resolveElement finds it (the exact
@@ -375,35 +381,41 @@ const ALREADY_OWNED = "the player already has that; give the next most natural r
  * yet, "lacked" or "owned" for an active element, "quarantined" for a name that is not active
  * (the store refuses it, or revives an orphan). Read-only.
  */
-async function standing(playerId: string, proposal: ElementProposal): Promise<"new" | "lacked" | "owned" | "quarantined"> {
+async function standing(playerId: string, proposal: ElementProposal): Promise<Standing> {
   const found = (via: string, where: string) =>
-    `(SELECT '${via}' AS via, e.status, d.element_id IS NOT NULL AS owned
+    `(SELECT '${via}' AS via, e.id, e.status, d.element_id IS NOT NULL AS owned
         FROM ${t("elements")} e LEFT JOIN ${t("discoveries")} d ON d.player_id = $1 AND d.element_id = e.id
        WHERE ${where})`;
   // Two index lookups in one round trip.
-  const rows = await q<{ via: string; status: string; owned: boolean }>(
+  const rows = await q<{ via: string; id: string; status: string; owned: boolean }>(
     `${found("name", "e.name_key = $2")} UNION ALL ${found("fold", "e.fold_key = $3 AND e.status = 'active' ORDER BY e.id LIMIT 1")}`,
     [playerId, proposal.key, proposal.foldKey],
   );
   const row = rows.find((r) => r.via === "name") ?? rows[0];
-  if (!row) return "new";
-  if (row.status !== "active") return "quarantined";
-  return row.owned ? "owned" : "lacked";
+  if (!row) return { where: "new" };
+  return { where: row.status !== "active" ? "quarantined" : row.owned ? "owned" : "lacked", id: String(row.id) };
 }
 
 /**
  * Never empty-handed (NEVER_EMPTY, ./arm.ts), for a treatment-arm player's never-tried mix: when
  * the model's answer is an element the player already owns, ask once more with that answer on the
- * avoid list, and use the second answer if the player does not own it (an element they lack, or a
- * brand-new one). Otherwise the first answer stands, exactly as without the experiment: when the
- * second is owned too, quarantined, invalid or failed, or when less than REASK_MIN_MS is left of
- * the one deadline both asks share (`run`). Never throws and never asks a third time.
+ * avoid list (as ALREADY_OWNED, which has its own retry wording), and use the second answer if the
+ * player does not own it (an element they lack, or a brand-new one). Otherwise the first answer
+ * stands, exactly as without the experiment:
+ *   - it is a current challenge target: making a target completes its tier even for a player who
+ *     owns it (completeTiers), so it is never replaced, and nothing is counted;
+ *   - it took longer than HEDGE_AFTER_MS, or less than REASK_MIN_MS is left of the one deadline
+ *     both asks share (`run`): with a slow provider a second ask could hold the player to the
+ *     deadline for an answer they would have had already;
+ *   - the second answer is owned too, quarantined, invalid or failed.
+ * Never throws and never asks a third time.
  *
  * Daily stats pushed onto `stats`: "neh:reask" (a second ask was made), then "neh:converted" (its
- * answer is used) or "neh:kept" (the first answer stands). "neh:kept" is also counted when there
- * was no time to ask, so owned first answers = converted + kept. The second ask charges no limit
- * or budget and reports nothing to the llm:* stats. Each one logs a line with both names, for a
- * review of the naming.
+ * answer is used; with "neh:new" when that answer is a brand-new element, a world-first that
+ * draws on the art budget) or "neh:kept" (the first answer stands). "neh:kept" is also counted
+ * when no second ask was made for lack of time, so owned first answers other than a current
+ * challenge target = converted + kept. The second ask charges no limit or budget and reports
+ * nothing to the llm:* stats. Each one logs a line with both names, for a review of the naming.
  */
 async function neverEmpty(
   playerId: string,
@@ -413,28 +425,35 @@ async function neverEmpty(
   run: CombineRun,
   stats: string[],
 ): Promise<ElementProposal> {
+  const answeredIn = Date.now() - run.started; // the first ask alone, before the lookups below
   try {
-    if ((await standing(playerId, first)) !== "owned") return first;
+    const at = await standing(playerId, first);
+    if (at.where !== "owned") return first;
+    // isTodayTarget covers every day that is "today" somewhere, the player's own day among them
+    // (cached challenge rows). A failed lookup keeps the first answer too.
+    if (at.id !== undefined && (await isTodayTarget(at.id))) return first;
   } catch (e) {
     console.warn("[combine] reask lookup failed", e instanceof Error ? e.message : typeof e);
     return first;
   }
-  if (DEADLINE_MS - (Date.now() - run.started) < REASK_MIN_MS) {
+  if (answeredIn > HEDGE_AFTER_MS || DEADLINE_MS - (Date.now() - run.started) < REASK_MIN_MS) {
     stats.push("neh:kept");
     return first;
   }
   stats.push("neh:reask");
   let second: ElementProposal | undefined;
+  let where: Standing["where"] | undefined;
   let kept: string | undefined;
   try {
     second = await proposeElement(names, safetyId(playerId), [...avoid, { key: first.key, because: ALREADY_OWNED }], undefined, run);
-    const where = await standing(playerId, second);
+    ({ where } = await standing(playerId, second));
     if (where === "owned" || where === "quarantined") kept = where;
   } catch (e) {
     kept = e instanceof Fizzled ? `fizzled: ${e.reason}` : e instanceof AiUnavailable ? `failed: ${e.kind}` : `failed: ${e instanceof Error ? e.message : typeof e}`;
   }
   const used = second !== undefined && kept === undefined ? second : first;
   stats.push(used === first ? "neh:kept" : "neh:converted");
+  if (used !== first && where === "new") stats.push("neh:new");
   console.info("[combine] reask", `${names.join(" + ")}: ${first.name} -> ${second?.name ?? "nothing"}, ${kept === undefined ? "converted" : `kept (${kept})`}`);
   return used;
 }

@@ -59,6 +59,16 @@ describe("POST /api/report", () => {
     expect(m.enforce).toHaveBeenCalledWith([{ limit: expect.objectContaining({ name: "report.player", limit: 20 }), subject: "77" }]);
   });
 
+  // The feed and the "Your school today" wall show elements the player does not have.
+  it("lets anyone report a live element, owned or not, within the same daily limit", async () => {
+    await send({ id: ELEMENT, reason: "inappropriate" });
+    const sql = String(m.db.mock.calls[0]![0]);
+    expect(sql).toContain("FROM test.discoveries WHERE player_id = $1::INT8 AND element_id = $2::INT8");
+    expect(sql).toMatch(/OR EXISTS \(\s*SELECT 1 FROM test\.elements WHERE id = \$2::INT8 AND status = 'active'\s*\) AS allowed/);
+    expect(sql).toContain("FROM ok WHERE ok.allowed"); // nothing is stored for a refused id
+    expect(m.enforce).toHaveBeenCalledTimes(1);
+  });
+
   it("lets anyone report today's challenge targets", async () => {
     m.isTodayTarget.mockResolvedValue(true);
     await send({ id: ELEMENT });
@@ -71,9 +81,9 @@ describe("POST /api/report", () => {
     expect((m.db.mock.calls[0]![1] as unknown[])[3]).toBeNull();
   });
 
-  it("refuses elements the player doesn't have", async () => {
+  it("refuses an id that is not a live element (unknown or removed, and not in the player's library)", async () => {
     m.db.mockResolvedValue([{ allowed: false, inserted: 0 }]);
-    await expect(send({ id: ELEMENT })).rejects.toMatchObject({ status: 403, code: "forbidden" });
+    await expect(send({ id: ELEMENT })).rejects.toMatchObject({ status: 403, code: "forbidden", message: "That element can't be reported." });
   });
 
   it("needs a session and a valid id", async () => {

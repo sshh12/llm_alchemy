@@ -1920,6 +1920,22 @@
   .lab-key-box[data-state="unknown"] {
     border-color: var(--danger);
   }
+  /* On a touch screen the key entry card sits at the top: centred, the on-screen keyboard would
+     cover the word chips and "Open my lab". It fades in and out there, because card-in and
+     dialog-out animate the centred transform. */
+  @media (pointer: coarse) {
+    .lab-key-dialog {
+      top: max(12px, env(safe-area-inset-top));
+      max-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - 12px);
+      transform: translateX(-50%);
+    }
+    .lab-key-dialog[data-state="open"] {
+      animation: fade-in 0.2s ease-out;
+    }
+    .lab-key-dialog[data-state="closed"] {
+      animation: fade-out 0.16s ease-in forwards;
+    }
+  }
 
   /* Transfer QR code: dark modules on a light card in both themes, so any phone camera reads
      it. The code draws its own 4-module quiet zone, so the card needs no padding. */

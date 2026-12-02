@@ -187,7 +187,7 @@ export function latencyBand(ms: number): LatencyBand {
 export const REPORT_REASONS = ["inappropriate", "wrong", "other"] as const;
 export type ReportReason = (typeof REPORT_REASONS)[number];
 
-/** Flag an element the player owns (or a target of today's challenge) for review. */
+/** Flag any active element for review (one the player owns, a challenge target, or one seen on a feed). */
 export interface ReportRequest {
   id: ElementId;
   reason?: ReportReason;

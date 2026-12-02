@@ -30,12 +30,15 @@ export async function reportElement(req: Request, _context?: Context): Promise<R
     enforce([{ limit: LIMITS.reportPlayer, subject: claims.p }]),
   ]);
   if (!player) throw errors.unauthorized();
-  // Only elements the player has seen as theirs, or today's targets (shown to everyone): a report
-  // can't be filed against arbitrary ids. One statement checks and inserts.
+  // Any live element can be reported: the feed and the "Your school today" wall show a player
+  // elements they do not have. So can one in the player's library whatever its status, and
+  // today's targets. Any other id is refused. One statement checks and inserts.
   const row = await q1<{ allowed: boolean }>(
     `WITH ok AS (
        SELECT $3::BOOL OR EXISTS (
          SELECT 1 FROM ${t("discoveries")} WHERE player_id = $1::INT8 AND element_id = $2::INT8
+       ) OR EXISTS (
+         SELECT 1 FROM ${t("elements")} WHERE id = $2::INT8 AND status = 'active'
        ) AS allowed
      ), ins AS (
        INSERT INTO ${t("element_reports")} (player_id, element_id, reason)
@@ -47,6 +50,6 @@ export async function reportElement(req: Request, _context?: Context): Promise<R
        FROM ok`,
     [player.id, body.id, target, body.reason ?? null],
   );
-  if (!row?.allowed) throw errors.forbidden("You can only report elements in your library or today's challenge.");
+  if (!row?.allowed) throw errors.forbidden("That element can't be reported.");
   return json({ ok: true } satisfies ReportResponse);
 }

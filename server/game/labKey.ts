@@ -2,14 +2,19 @@
 // "redeem-key"). A key is 40 random bits in players.lab_key (migration 0011), shown as four
 // words of src/shared/labKeyWords.ts. It is a bearer code like a transfer code, so nothing here
 // logs a key or its words, and a wrong key gets the same answer whatever was wrong with it.
-// Daily stats (bumpStat): "labkey:issued" (a key created), "labkey:redeemed" (a key opened a lab).
+// Daily stats (bumpStat): "labkey:issued" (a key created), "labkey:redeemed" (a key opened a lab
+// on a browser that was not already in it), "labkey:failed" (a try that opened nothing; tries
+// have no global limit, so this count is how a spread-out guessing run shows up).
 import { randomInt } from "node:crypto";
 import { labKeyToWords, wordsToLabKey } from "../../src/shared/labKeyWords.ts";
 import { q1, t } from "../db.ts";
 import { errors } from "../http.ts";
 import { bumpStat } from "../ratelimit.ts";
 
-/** Reset progress is refused this long after a lab key opened the player. */
+/**
+ * Reset progress is refused this long after a lab key opened the player. It is a one-day delay,
+ * not a lock: once the day is over, any browser the key opened can reset the lab.
+ */
 export const LAB_KEY_RESET_PAUSE_MS = 24 * 3_600_000;
 export const RESET_PAUSED_MESSAGE = "Reset is paused for a day after a lab key is used.";
 
@@ -46,21 +51,33 @@ export async function labKeyFor(playerId: string): Promise<string[]> {
 }
 
 /**
- * The player the typed words open, stamped as opened by key just now (lab_key_used_at), or null.
- * Null covers everything that can be wrong: not four words, a word that is not on the list, a
- * key nobody holds.
+ * The player the typed words open, or null. Null covers everything that can be wrong: not four
+ * words, a word that is not on the list, a key nobody holds. The player is stamped as opened by
+ * key just now (lab_key_used_at), which starts the one-day reset delay, unless `session` (the
+ * request's signed session claims) is already that player at its current session_version.
+ * Typing your own key on your own browser opens nothing new (`own`): it does not delay your own
+ * reset and is not a redemption.
  */
-export async function redeemLabKey(words: readonly string[]): Promise<{ id: string; session_version: number } | null> {
+export async function redeemLabKey(
+  words: readonly string[],
+  session: { p: string; v: number } | null = null,
+): Promise<{ id: string; session_version: number; own: boolean } | null> {
   const key = wordsToLabKey(words);
   if (key === null) return null;
   const player = await q1<{ id: string; session_version: number }>(
-    `UPDATE ${t("players")} SET lab_key_used_at = now() WHERE lab_key = $1::INT8 RETURNING id, session_version`,
-    [key],
+    `UPDATE ${t("players")}
+        SET lab_key_used_at = CASE WHEN id = $2::INT8 AND session_version = $3::INT8 THEN lab_key_used_at ELSE now() END
+      WHERE lab_key = $1::INT8
+      RETURNING id, session_version`,
+    [key, session?.p ?? null, session?.v ?? null],
   );
-  return player ?? null;
+  if (!player) return null;
+  // The same test as the CASE above.
+  const own = session !== null && session.p === String(player.id) && session.v === Number(player.session_version);
+  return { id: player.id, session_version: player.session_version, own };
 }
 
-/** Whether a lab key opened this player in the last 24 hours (Reset progress is refused meanwhile). */
+/** Whether a lab key opened this player in the last 24 hours (Reset progress is refused until they are over). */
 export async function resetPausedByLabKey(playerId: string, nowMs = Date.now()): Promise<boolean> {
   const row = await q1<{ lab_key_used_at: Date | null }>(`SELECT lab_key_used_at FROM ${t("players")} WHERE id = $1`, [playerId]);
   const usedAt = row?.lab_key_used_at;

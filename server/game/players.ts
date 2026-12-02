@@ -1,6 +1,6 @@
 // Player lifecycle: creation, legacy adoption + inventory import, library, stats.
 import { MAX_LEGACY_IDS, type Acquisition, type BootEntry } from "../../src/shared/api.ts";
-import { isSchoolSafe } from "../../src/shared/schoolSafety.ts";
+import { emojiSafety, isSchoolSafe } from "../../src/shared/schoolSafety.ts";
 import type { UaClass } from "../ua.ts";
 import { q, q1, t, withTx } from "../db.ts";
 import { bumpStat } from "../ratelimit.ts";
@@ -356,7 +356,7 @@ export async function knownCount(): Promise<number> {
 }
 
 const RECENT_LIMIT = 20;
-/** Rows read per refresh: enough to fill the feed after the name filter, which fails about 1 name in 40. */
+/** Rows read per refresh: enough to fill the feed after the name and emoji filter, which fails about 1 element in 40. */
 const RECENT_FETCH = RECENT_LIMIT * 3;
 const RECENT_MS = 60_000;
 let recentCache: { rows: ElementRow[]; until: number } | null = null;
@@ -369,10 +369,11 @@ let recentCache: { rows: ElementRow[]; until: number } | null = null;
  * exactly these rows newest first, so this reads RECENT_FETCH of them. Without it the query is a
  * full scan of elements (the 20 newest painted ones sit ~1,700 rows into elements_created_at_idx).
  *
- * School-safe names only: the feed shows every player, classrooms included, what strangers just
- * made, so a name that fails isSchoolSafe (src/shared/schoolSafety.ts) is skipped and the next
- * newest takes its place. The daily stat "feed:hidden" adds up the skipped names on every
- * refresh, so a name that stays among the newest is counted again each minute on each instance:
+ * School-safe elements only: the feed shows every player, classrooms included, what strangers
+ * just made, so an element whose name fails isSchoolSafe or whose emoji fails emojiSafety
+ * (src/shared/schoolSafety.ts; the emoji shows until the art loads) is skipped and the next
+ * newest takes its place. The daily stat "feed:hidden" adds up the skipped elements on every
+ * refresh, so one that stays among the newest is counted again each minute on each instance:
  * it tells whether the filter does anything, not how many elements it hid.
  */
 export async function recentElements(): Promise<ElementRow[]> {
@@ -387,7 +388,7 @@ export async function recentElements(): Promise<ElementRow[]> {
   let hidden = 0;
   for (const row of newest) {
     if (rows.length === RECENT_LIMIT) break;
-    if (isSchoolSafe(row.name)) rows.push(row);
+    if (isSchoolSafe(row.name) && emojiSafety(row.emoji).ok) rows.push(row);
     else hidden++;
   }
   recentCache = { rows, until: Date.now() + RECENT_MS };

@@ -1,5 +1,6 @@
 // Types, errors and output validation shared by the live and mock AI backends.
 import { checkName, cleanName, foldKey, nameKey, titleCase } from "../../src/shared/names.ts";
+import { ALREADY_OWNED } from "./prompts.ts";
 
 /** A validated element proposal, ready to be stored. */
 export interface ElementProposal {
@@ -20,7 +21,7 @@ export interface ElementProposal {
 export interface AvoidResult {
   /** elements.name_key of the forbidden result. */
   key: string;
-  /** e.g. "that is what Fire + Water already makes". */
+  /** e.g. "that is what Fire + Water already makes"; ALREADY_OWNED (prompts.ts) when the result broke no rule. */
   because: string;
 }
 
@@ -328,7 +329,8 @@ export function validateProposal(raw: unknown, ingredientNames: string[], avoid:
   }
   const problems = ruleViolations(o.name, ingredientNames, { notable });
   const collision = avoid.find((a) => foldKey(a.key) === fold);
-  if (collision) problems.push(`${collision.because}; the result must need every ingredient`);
+  // A result the player already owns did need every ingredient: that reason goes out as it is.
+  if (collision) problems.push(collision.because === ALREADY_OWNED ? ALREADY_OWNED : `${collision.because}; the result must need every ingredient`);
   if (problems.length) return { ok: false, reason: problems.join("; ") };
   if (o.famous_fit === "forbidden") console.info("[llm] forbidden famous candidate", String(o.famous_candidate).slice(0, 60));
   return {

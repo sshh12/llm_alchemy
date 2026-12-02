@@ -146,7 +146,8 @@ function StatsChip() {
 
 /**
  * "Your school today": shown only while the server says this network is a school today
- * (game.school). A school icon and the number of alchemists; opens the school sheet.
+ * (game.school). A school icon and the number of alchemists (the icon alone below 400 px);
+ * opens the school sheet.
  */
 function SchoolChip() {
   const players = useGame((s) => s.school?.players);

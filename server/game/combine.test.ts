@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
   scoreElements: vi.fn(),
   playerForClaims: vi.fn(),
   completeTiers: vi.fn(),
+  isTodayTarget: vi.fn(),
   /** Pool queries (no client passed); queries on an explicit client go to the real q/q1. */
   db: vi.fn(),
   /** The store transaction of a new recipe: answers with its outcome, without running it. */
@@ -35,7 +36,11 @@ vi.mock("../ai/index.ts", async (orig) => ({
   proposeElement: m.proposeElement,
 }));
 vi.mock("../session.ts", async (orig) => ({ ...(await orig<typeof import("../session.ts")>()), playerForClaims: m.playerForClaims }));
-vi.mock("./challenges.ts", async (orig) => ({ ...(await orig<typeof import("./challenges.ts")>()), completeTiers: m.completeTiers }));
+vi.mock("./challenges.ts", async (orig) => ({
+  ...(await orig<typeof import("./challenges.ts")>()),
+  completeTiers: m.completeTiers,
+  isTodayTarget: m.isTodayTarget,
+}));
 vi.mock("../db.ts", async (orig) => {
   const real = await orig<typeof import("../db.ts")>();
   return {
@@ -521,6 +526,8 @@ describe("never empty-handed", () => {
     lookupFails = () => false;
     player(TREATMENT);
     m.completeTiers.mockResolvedValue([]);
+    m.isTodayTarget.mockReset();
+    m.isTodayTarget.mockResolvedValue(false);
     m.bumpStat.mockResolvedValue(undefined);
     m.proposeElement.mockReset();
     m.proposeElement.mockResolvedValueOnce(STEAM).mockResolvedValueOnce(GEYSER);
@@ -530,7 +537,7 @@ describe("never empty-handed", () => {
         lookups.push(key);
         if (lookupFails(key)) throw new Error("connection terminated");
         const e = world[key];
-        return e ? [{ via: "name", status: e.status, owned: e.owned }] : [];
+        return e ? [{ via: "name", id: "901", status: e.status, owned: e.owned }] : []; // the id the store's client gives it
       }
       if (/FROM \S+discoveries d\s+JOIN/.test(sql)) return [row({ id: "1", name: "Water", status: "active" }), row({ id: "2", name: "Earth", status: "active" })];
       if (/SELECT r\.id AS recipe_id/.test(sql)) return recipe;
@@ -593,6 +600,7 @@ describe("never empty-handed", () => {
     }
     expect(lookups).toEqual(["steam", "steam"]);
     expect(m.bumpStat).not.toHaveBeenCalled();
+    expect(m.isTodayTarget).not.toHaveBeenCalled();
     // A quarantined first answer fizzles in the store, as it always did.
     world = { steam: { name: "Steam", status: "quarantined", owned: true } };
     m.proposeElement.mockReset();
@@ -616,7 +624,9 @@ describe("never empty-handed", () => {
       expect(second[4]).toBe(first[4]); // the same run: one deadline for both asks
       expect(second[4]).toEqual({ started: expect.any(Number) });
       expect(lookups).toEqual(["steam", "geyser"]);
-      expect(stats()).toEqual(["neh:converted", "neh:reask"]);
+      expect(m.isTodayTarget.mock.calls).toEqual([["901"]]); // the first answer only
+      // A used second answer that is a brand-new element is counted as that too.
+      expect(stats()).toEqual(geyser ? ["neh:converted", "neh:reask"] : ["neh:converted", "neh:new", "neh:reask"]);
       expect(reaskLines()).toEqual(["Water + Earth: Steam -> Geyser, converted"]);
       // One combine, one charge: the second ask goes through no limit or budget.
       expect(m.enforce.mock.calls.filter(([hits]) => hits.some((h) => h.limit.name === BUDGETS.llm.name))).toHaveLength(1);
@@ -648,22 +658,38 @@ describe("never empty-handed", () => {
     }
   });
 
-  it("skips the second ask with less than 3.5 s of the 12 s deadline left", async () => {
+  it("asks again only after a quick first answer: within 3 s, and with 3.5 s of the 12 s deadline left", async () => {
     vi.useFakeTimers();
-    const firstTakes = (ms: number) => {
+    /** The first ask takes `ms`, and the lookup of its answer `lookupMs` more. */
+    const firstTakes = (ms: number, lookupMs = 0) => {
       vi.clearAllMocks();
       m.proposeElement.mockReset();
       m.proposeElement.mockImplementationOnce(async () => (vi.setSystemTime(Date.now() + ms), STEAM)).mockResolvedValueOnce(GEYSER);
+      lookupFails = (key) => (key === "steam" && vi.setSystemTime(Date.now() + lookupMs), false);
     };
+    const skipped = async () => {
+      expect(await mixed()).toMatchObject({ result: { name: "Steam" } });
+      expect(asks()).toBe(1);
+      expect(stats()).toEqual(["neh:kept"]); // an owned first answer that is not asked about again
+      expect(reaskLines()).toEqual([]);
+    };
+    const asked = async () => {
+      expect(await mixed()).toMatchObject({ result: { name: "Geyser" } });
+      expect(asks()).toBe(2);
+      expect(stats()).toEqual(["neh:converted", "neh:new", "neh:reask"]);
+    };
+    // Past 3 s (HEDGE_AFTER_MS) the provider is slow: a second ask could run to the deadline.
+    firstTakes(3_001);
+    await skipped();
     firstTakes(8_501);
-    expect(await mixed()).toMatchObject({ result: { name: "Steam" } });
-    expect(asks()).toBe(1);
-    expect(stats()).toEqual(["neh:kept"]); // an owned first answer with no time to ask again
-    expect(reaskLines()).toEqual([]);
-    firstTakes(8_500);
-    expect(await mixed()).toMatchObject({ result: { name: "Geyser" } });
-    expect(asks()).toBe(2);
-    expect(stats()).toEqual(["neh:converted", "neh:reask"]);
+    await skipped();
+    firstTakes(3_000);
+    await asked();
+    // The lookups are not part of that 3 s, but they do use up the deadline.
+    firstTakes(3_000, 5_501);
+    await skipped();
+    firstTakes(3_000, 5_500);
+    await asked();
   });
 
   it("counts what the first ask reported, and hears nothing from the second", async () => {
@@ -673,12 +699,33 @@ describe("never empty-handed", () => {
       return asks() === 1 ? STEAM : GEYSER;
     });
     expect(await mixed()).toMatchObject({ result: { name: "Geyser" } });
-    expect(stats()).toEqual(["llm:hedged", "neh:converted", "neh:reask"]);
+    expect(stats()).toEqual(["llm:hedged", "neh:converted", "neh:new", "neh:reask"]);
   });
 
   it("leaves a first answer that cannot be looked up as it is", async () => {
     lookupFails = () => true;
     expect(await mixed()).toMatchObject({ result: { name: "Steam" } });
+    expect(asks()).toBe(1);
+    expect(m.bumpStat).not.toHaveBeenCalled();
+    expect(console.warn).toHaveBeenCalledWith("[combine] reask lookup failed", "connection terminated");
+  });
+
+  it("keeps an owned first answer that is a challenge target, so the mix still completes the tier", async () => {
+    m.isTodayTarget.mockImplementation(async (id: string) => id === "901");
+    m.completeTiers.mockResolvedValue(["easy"]);
+    expect(await mixed()).toMatchObject({ result: { name: "Steam" }, recipeNew: true, completed: ["easy"] });
+    expect(asks()).toBe(1);
+    expect(lookups).toEqual(["steam"]);
+    expect(m.isTodayTarget.mock.calls).toEqual([["901"]]);
+    expect(m.completeTiers).toHaveBeenCalledWith("77", expect.any(String), "901");
+    // Not an answer the experiment would change, so no neh stat: a "neh:kept" here would read as a slow first answer in the check-in.
+    expect(m.bumpStat).not.toHaveBeenCalled();
+    expect(reaskLines()).toEqual([]);
+  });
+
+  it("leaves the first answer as it is when the challenge cannot be read", async () => {
+    m.isTodayTarget.mockRejectedValue(new Error("connection terminated"));
+    expect(await mixed()).toMatchObject({ result: { name: "Steam" }, completed: [] });
     expect(asks()).toBe(1);
     expect(m.bumpStat).not.toHaveBeenCalled();
     expect(console.warn).toHaveBeenCalledWith("[combine] reask lookup failed", "connection terminated");

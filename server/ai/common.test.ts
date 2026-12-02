@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ruleViolations, sanitizeDescription, sanitizeEmoji, validateProposal } from "./common.ts";
-import { buildCombineInput, buildImagePrompt, buildImagePromptFromHint, genericImageHint } from "./prompts.ts";
+import { type AvoidResult, ruleViolations, sanitizeDescription, sanitizeEmoji, validateProposal } from "./common.ts";
+import { ALREADY_OWNED, buildCombineInput, buildCombineRetry, buildImagePrompt, buildImagePromptFromHint, genericImageHint } from "./prompts.ts";
 
 const ok = (raw: unknown, ingredients = ["Fire", "Water"]) => {
   const r = validateProposal(raw, ingredients);
@@ -83,6 +83,43 @@ describe("prompts", () => {
     expect(reason({ name: "Mega Steam", emoji: "♨️", description: "", notable: false })).toMatch(/hype/);
     expect(reason({ name: "Earth", emoji: "🌍", description: "", notable: false }, ["Mud", "Sun"])).toMatch(/starter/);
     expect(reason({ name: "Fire Water", emoji: "🔥", description: "", notable: false }, ["Fire", "Water"])).toMatch(/glues/);
+  });
+
+  it("words the follow-up for an answer the player already owns on its own, and every other one as before", () => {
+    const names = ["Fire", "Water", "Leaf"];
+    const input = buildCombineInput(names);
+    const steam = { name: "Steam", emoji: "♨️", description: "Hot vapor.", notable: false };
+    const why = (avoid: AvoidResult[], raw: unknown = steam) => {
+      const r = validateProposal(raw, names, avoid);
+      return r.ok ? null : r.reason;
+    };
+    /** The follow-up as it has always been worded, byte for byte. */
+    const ordinary = (reasons: string) =>
+      `Rejected by the game's checker: ${reasons}. Give a different, better result for the same ingredients. Use every ingredient, and remember the drop test: if the famous candidate explains every ingredient, it wins:\n["Fire","Leaf","Water"]`;
+    const subset: AvoidResult = { key: "steam", because: "that is what Fire + Water already makes" };
+    const owned: AvoidResult = { key: "steam", because: ALREADY_OWNED };
+
+    // What a smaller mix already makes, and any rule the answer broke: unchanged.
+    expect(why([subset])).toBe("that is what Fire + Water already makes; the result must need every ingredient");
+    expect(buildCombineRetry([why([subset])!], input)).toBe(ordinary("that is what Fire + Water already makes; the result must need every ingredient"));
+    expect(buildCombineRetry(["the name just glues ingredient words together"], input)).toBe(ordinary("the name just glues ingredient words together"));
+    expect(buildCombineRetry(["no hype", "not a thing"], input)).toBe(ordinary("no hype; not a thing"));
+
+    // An owned answer broke no rule: the reason stands alone, and the follow-up does not send the model back to it.
+    expect(ALREADY_OWNED).toBe("the player already has that; give the next most natural result");
+    expect(why([owned])).toBe(ALREADY_OWNED);
+    const retry = buildCombineRetry([why([owned])!], input);
+    expect(retry).toBe(
+      'That answer is fine, but the player already has that; give the next most natural result. It must be a different thing, not another name for the same one, and follow the same rules:\n["Fire","Leaf","Water"]',
+    );
+    expect(retry).not.toMatch(/Rejected|drop test|famous candidate|must need every ingredient/);
+
+    // Only that reason on its own: a smaller mix's result listed first, or a second problem, gets the ordinary wording.
+    expect(why([subset, owned])).toBe("that is what Fire + Water already makes; the result must need every ingredient");
+    const both = why([{ key: "mega steam", because: ALREADY_OWNED }], { ...steam, name: "Mega Steam" })!;
+    expect(both).toMatch(/hype.*; the player already has that; give the next most natural result$/);
+    expect(buildCombineRetry([both], input)).toBe(ordinary(both));
+    expect(buildCombineRetry([ALREADY_OWNED, "not a thing"], input)).toBe(ordinary(`${ALREADY_OWNED}; not a thing`));
   });
 });
 

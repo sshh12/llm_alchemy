@@ -31,13 +31,18 @@
     justify-content: center;
   }
 }
-/* Narrow phones: a little tighter, so a streak and a four-figure library still fit beside it. */
+/* Narrow phones: a little tighter, and the chip is its icon alone, so a two-digit streak and a
+   four-figure library fit beside it at 360px with settings at its full 44px. The count stays in
+   the chip's accessible name (TopBar.tsx) and in the sheet. */
 @media (max-width: 399px) {
   .topbar[data-school] {
     gap: 4px;
   }
   .school-chip .pill {
     padding: 0 9px;
+  }
+  .school-chip .pill > :not(svg) {
+    display: none;
   }
 }
 

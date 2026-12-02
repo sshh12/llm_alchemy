@@ -1,11 +1,16 @@
-// School-safety check for an element NAME, for the places that show a name to players who did
-// not make it: daily-challenge targets (scripts/lib/schoolSafety.ts re-exports this and adds the
-// challenge-only rules) and the "fresh from the lab" feed (server/game/players.ts
-// recentElements). A large share of players are under-13 classrooms on school iPads and
-// Chromebooks, where one teacher-visible name ("make Murder", or Murder in the feed) can get the
-// site blocked for a whole district. So the bar is "fine to project in a primary-school
-// classroom", and when in doubt a name is excluded: that only shrinks a candidate pool or skips
-// a feed row; the element itself stays fully playable.
+// School-safety check for an element's NAME and its EMOJI, for the places that show an element
+// to players who did not make it: daily-challenge targets (scripts/lib/schoolSafety.ts re-exports
+// this and adds the challenge-only rules), the "fresh from the lab" feed (server/game/players.ts
+// recentElements) and the "Your school today" wall (server/game/school.ts). A large share of
+// players are under-13 classrooms on school iPads and Chromebooks, where one teacher-visible name
+// ("make Murder", or Murder in the feed) can get the site blocked for a whole district. So the
+// bar is "fine to project in a primary-school classroom", and when in doubt an element is
+// excluded: that only shrinks a candidate pool or skips a feed row or a wall tile; the element
+// itself stays fully playable.
+//
+// Emoji: EMOJI_DENY (tobacco, alcohol, coffin, headstone) excludes an element whatever its name
+// ("Hard Cider" with a beer mug, "Smoker" with a cigarette): the emoji is the tile's picture
+// until its art is painted, and the name list misses most alcohol and tobacco names.
 //
 // Server and scripts only. Never import this from src/app: the game bundle would then carry the
 // whole word list to every player's browser (schoolSafety.test.ts checks that nothing does).
@@ -177,3 +182,29 @@ export function schoolSafety(name: string): SafetyVerdict {
 }
 
 export const isSchoolSafe = (name: string): boolean => schoolSafety(name).ok;
+
+/** Emoji compared without variation selectors ("⚰️" = "⚰"). */
+export const emojiKey = (emoji: string): string => emoji.replace(/[\uFE0E\uFE0F]/g, "").trim();
+
+/** Emoji denied outright (tobacco, alcohol, coffin, headstone): no false positive in the Nov 2026 challenge candidates. */
+export const EMOJI_DENY: Readonly<Record<string, SafetyCategory>> = Object.fromEntries(
+  (
+    [
+      ["🚬", "tobacco"],
+      ["🍺", "alcohol"],
+      ["🍻", "alcohol"],
+      ["🍷", "alcohol"],
+      ["🥃", "alcohol"],
+      ["🍸", "alcohol"],
+      ["⚰️", "death"],
+      ["🪦", "death"],
+    ] as const
+  ).map(([e, c]) => [emojiKey(e), c]),
+);
+
+/** The EMOJI_DENY verdict for an element's emoji (null/empty emoji: ok here; the challenge generator requires one separately). */
+export function emojiSafety(emoji: string | null | undefined): SafetyVerdict {
+  if (!emoji) return { ok: true };
+  const category = EMOJI_DENY[emojiKey(emoji)];
+  return category ? { ok: false, category, match: emoji } : { ok: true };
+}
