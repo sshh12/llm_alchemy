@@ -1,15 +1,10 @@
 // Transient UI state: open sheet, phone shelf snap, toasts, celebration queue, quick
-// actions, library view (filter/sort/search), pins, the first-run welcome card and coach,
-// and screen-reader announcements.
-import { useMemo } from "react";
+// actions, library view (filter/sort/search), pins and screen-reader announcements.
 import { create } from "zustand";
 import type { ElementId, Tier } from "../../shared/api.ts";
-import type { Arm, ExperimentName } from "../../shared/experiments.ts";
 import { track } from "../lib/analytics.ts";
 import { readStoredSort, type BuiltInSort } from "../lib/customSort.ts";
-import { arm } from "../lib/experiments.ts";
 import { KEYS, readJSON, writeJSON } from "../lib/storage.ts";
-import { useGame } from "./game.ts";
 
 export type SheetName = "challenges" | "stats" | "settings" | "about" | "customSort";
 export type ShelfSnap = "peek" | "half" | "full";
@@ -26,7 +21,7 @@ export interface Toast {
   id: number;
   /**
    * new: a discovery (element chip). first: a world-first shown inline instead of the full card
-   * (gold chip). milestone: a library goal reached (experiment goals). undo: the bottom snackbar.
+   * (gold chip). milestone: a library goal reached. undo: the bottom snackbar.
    */
   kind: "new" | "first" | "milestone" | "info" | "error" | "undo";
   text: string;
@@ -76,13 +71,6 @@ interface UiState {
   live: { polite: string; assertive: string; n: number };
   /** A drag is hovering the shelf/rail (canvas tile → "return to library" zone). */
   shelfDropActive: boolean;
-  /**
-   * First-run treatment (experiment firstRun): the non-blocking welcome card that replaces the
-   * modal welcome sheet; null when it isn't shown (features/workbench/firstRun.ts).
-   */
-  welcome: "collapsed" | "expanded" | null;
-  /** First-run coach: the seeded demo pair's canvas tile uids, until the first combine. */
-  coach: { a: string; b: string; at: number } | null;
 }
 
 const view = readJSON<Partial<LibraryView>>(KEYS.libraryView, {});
@@ -102,8 +90,6 @@ export const useUi = create<UiState>(() => ({
   pins: new Set(Array.isArray(pins) ? pins.filter((p): p is string => typeof p === "string") : []),
   live: { polite: "", assertive: "", n: 0 },
   shelfDropActive: false,
-  welcome: null,
-  coach: null,
 }));
 
 let toastSeq = 1;
@@ -169,14 +155,4 @@ export function announce(text: string, assertive = false): void {
       n: s.live.n + 1,
     },
   }));
-}
-
-/**
- * The current player's arm in an experiment, for rendering: re-read when bootstrap names the
- * player (control until then) or a transfer switches it.
- */
-export function useArm(name: ExperimentName): Arm {
-  const id = useGame((s) => s.player?.id ?? null);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `arm` reads the player id itself
-  return useMemo(() => arm(name), [id, name]);
 }

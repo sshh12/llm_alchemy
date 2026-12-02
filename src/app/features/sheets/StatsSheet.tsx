@@ -1,9 +1,9 @@
-// Stats: your elements, share of everything known (or, in experiment goals, progress toward
-// the next goal), world firsts (+ list), challenges.
+// Stats: your elements, progress toward the next goal, world firsts (+ list), challenges, and
+// how many elements the whole world has found.
 import { useMemo } from "react";
-import { formatCount, formatGoal, formatPercent, nextMilestone } from "../../lib/format.ts";
+import { formatCount, formatGoal, nextMilestone } from "../../lib/format.ts";
 import { useGame } from "../../state/game.ts";
-import { openDetails, openSheet, useArm } from "../../state/ui.ts";
+import { openDetails, openSheet } from "../../state/ui.ts";
 import { Tile } from "../../components/Tile.tsx";
 import { Sheet } from "./Sheet.tsx";
 
@@ -27,7 +27,6 @@ const FIRSTS_SHOWN = 60;
 export default function StatsSheet({ open }: { open: boolean }) {
   const stats = useGame((s) => s.stats);
   const owned = useGame((s) => s.owned);
-  const goals = useArm("goals") === "treatment";
   const firsts = useMemo(() => {
     const els = useGame.getState().elements;
     return Object.entries(owned)
@@ -40,16 +39,15 @@ export default function StatsSheet({ open }: { open: boolean }) {
     <Sheet open={open} onOpenChange={(o) => !o && openSheet(null)} title="Your stats" description="Your elements, world firsts and challenge record." testId="stats-sheet">
       <div className="grid grid-cols-2 gap-2.5">
         <Stat value={formatCount(stats.mine)} label="Your elements" />
-        {goals ? (
-          <Stat value={formatGoal(stats.mine)} label={`Next goal: ${formatCount(nextMilestone(stats.mine))} elements`} testId="stat-goal" />
-        ) : (
-          <Stat value={formatPercent(stats.mine, stats.known)} label={`of ${formatCount(stats.known)} known`} />
-        )}
+        <Stat value={formatGoal(stats.mine)} label={`Next goal: ${formatCount(nextMilestone(stats.mine))} elements`} testId="stat-goal" />
         <Stat value={formatCount(stats.firsts)} label="World firsts" accent="var(--gold)" />
         <Stat value={formatCount(stats.challengesCompleted)} label="Challenges completed" />
       </div>
       <p className="mt-3 text-[13px] text-ink-muted">
         Best streak: <span className="font-semibold text-ink">{stats.streak.best} day{stats.streak.best === 1 ? "" : "s"}</span>
+      </p>
+      <p className="mt-1 text-[13px] text-ink-muted">
+        Found by all alchemists: <span className="font-semibold text-ink">{formatCount(stats.known)} elements</span>
       </p>
 
       <h3 className="section-title mb-1 mt-6">World firsts</h3>

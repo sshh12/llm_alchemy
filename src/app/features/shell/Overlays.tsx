@@ -5,10 +5,8 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { bootGame, useGame } from "../../state/game.ts";
 import { openSheet, showToast, useUi, type SheetName } from "../../state/ui.ts";
 import { KEYS, readString, writeString } from "../../lib/storage.ts";
-import { arm } from "../../lib/experiments.ts";
 import { useOnline } from "../../lib/hooks.ts";
 import { capturedTransferLink } from "../../lib/transferLink.ts";
-import { enterFirstRun } from "../workbench/firstRun.ts";
 
 const loaders = {
   challenges: () => import("../sheets/ChallengesSheet.tsx"),
@@ -50,12 +48,7 @@ function SheetHost() {
   );
 }
 
-/**
- * First-run onboarding + the one-time legacy "welcome back" message. Experiment firstRun:
- * control opens the modal welcome sheet; treatment gets the non-blocking welcome card, and a
- * brand-new player the seeded demo pair with its coach (features/workbench/firstRun.ts).
- * Neither applies to legacy arrivals or a transfer link.
- */
+/** First-run onboarding + the one-time legacy "welcome back" message. */
 function useFirstRun(): void {
   const ready = useGame((s) => s.status === "ready");
   const welcome = useGame((s) => s.legacyWelcome);
@@ -82,16 +75,11 @@ function useFirstRun(): void {
         duration: 8_000,
       });
       writeString(KEYS.onboarded, "1");
-    } else if (!capturedTransferLink()) {
+    } else if (readString(KEYS.onboarded) !== "1" && !capturedTransferLink()) {
       // (Opened from a transfer link: the visitor is continuing their own game, so the
       // switch prompt comes first and there is no onboarding on this load.)
-      const notOnboarded = readString(KEYS.onboarded) !== "1";
-      if (arm("firstRun") === "treatment") {
-        enterFirstRun({ welcome: notOnboarded });
-      } else if (notOnboarded) {
-        useUi.setState({ onboarding: true });
-        openSheet("about");
-      }
+      useUi.setState({ onboarding: true });
+      openSheet("about");
     }
     const idle = (window as Window & { requestIdleCallback?: (cb: () => void) => number }).requestIdleCallback;
     if (idle) idle(prefetchOverlays);

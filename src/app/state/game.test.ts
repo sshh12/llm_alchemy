@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BootstrapResponse } from "../../shared/api.ts";
+import { latencyBand, type BootstrapResponse } from "../../shared/api.ts";
 import { localDay } from "../../shared/dates.ts";
 import { ApiFailure, setTransport } from "../lib/api.ts";
-import { bootBand, bootGame, classifyEntry, refreshIfNewDay, retryDelayMs, shouldRetryBoot, useGame } from "./game.ts";
+import { bootGame, classifyEntry, refreshIfNewDay, retryDelayMs, shouldRetryBoot, useGame } from "./game.ts";
 
 const PLAYER = { id: "0b3e5a1c-7d2f-4c8e-9a6b-1f2e3d4c5a01", createdAt: "2026-11-30T00:00:00.000Z", legacy: false };
 
@@ -56,8 +56,8 @@ describe("boot retry decision", () => {
     expect(retryDelayMs(1)).toBe(3_000);
   });
 
-  it("buckets boot time in the server's boot_abandon bands", () => {
-    expect([0, 1_999, 2_000, 3_999, 4_000, 7_999, 8_000, 14_999, 15_000, 29_999, 30_000, 90_000].map(bootBand)).toEqual([
+  it("bands boot time for app_ready's boot_band", () => {
+    expect([0, 1_999, 2_000, 3_999, 4_000, 7_999, 8_000, 14_999, 15_000, 29_999, 30_000, 90_000].map(latencyBand)).toEqual([
       "<2s",
       "<2s",
       "2-4s",
@@ -143,12 +143,11 @@ describe("bootGame", () => {
   });
 
   it("recovers on the automatic retry and sends the client hints", async () => {
-    serve(jsonResponse({ error: "server_error", message: "oops" }, 500), jsonResponse(bootResponse({ tomorrow: { img: null, letters: 6 } })));
+    serve(jsonResponse({ error: "server_error", message: "oops" }, 500), jsonResponse(bootResponse()));
     await settle(bootGame());
     expect(calls).toHaveLength(2);
-    expect(useGame.getState()).toMatchObject({ status: "ready", player: PLAYER, tomorrow: { img: null, letters: 6 } });
-    const hint = calls[1]!.body.hint as Record<string, unknown>;
-    expect(hint).toMatchObject({ touch: false, standalone: false, wide: false, prior: false, entry: "direct" });
+    expect(useGame.getState()).toMatchObject({ status: "ready", player: PLAYER });
+    expect(calls[1]!.body.hint).toEqual({ touch: false, standalone: false, entry: "direct" });
   });
 
   it("shares one run between overlapping calls", async () => {
@@ -165,7 +164,7 @@ describe("resumed tab on a new day", () => {
   const yesterday = "2000-01-01";
   let calls: Record<string, unknown>[];
   const ready = () =>
-    useGame.setState({ status: "ready", player: PLAYER, day: yesterday, challenge: null, owned: {}, elements: {}, tomorrow: null });
+    useGame.setState({ status: "ready", player: PLAYER, day: yesterday, challenge: null, owned: {}, elements: {} });
 
   beforeEach(() => {
     calls = [];
@@ -180,11 +179,11 @@ describe("resumed tab on a new day", () => {
 
   it("loads the new day's challenge silently", async () => {
     const challenge = { day: localDay(), targets: [] };
-    serve(jsonResponse(bootResponse({ challenge, tomorrow: { img: "/img/1/a.webp", letters: 4 } })));
+    serve(jsonResponse(bootResponse({ challenge })));
     await refreshIfNewDay();
     // No PoW, no legacy, no hint; `refresh` so the server counts no load (not a return day).
     expect(calls).toEqual([{ clientDate: localDay(), refresh: true }]);
-    expect(useGame.getState()).toMatchObject({ status: "ready", day: localDay(), challenge, tomorrow: { img: "/img/1/a.webp", letters: 4 } });
+    expect(useGame.getState()).toMatchObject({ status: "ready", day: localDay(), challenge });
   });
 
   it("never solves a proof-of-work (so it can't create a player)", async () => {
@@ -201,53 +200,5 @@ describe("resumed tab on a new day", () => {
     useGame.setState({ day: localDay() });
     await refreshIfNewDay();
     expect(calls).toHaveLength(1);
-  });
-});
-
-describe("abandon beacon", () => {
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("is taken back when a page hidden mid-boot comes back, and sent again on a real exit", async () => {
-    vi.resetModules();
-    const listeners = new Map<string, ((e: Event) => void)[]>();
-    const on = (type: string, fn: (e: Event) => void) => listeners.set(type, [...(listeners.get(type) ?? []), fn]);
-    const fire = (type: string, e: Event = new Event(type)) => listeners.get(type)?.forEach((fn) => fn(e));
-    const doc = { visibilityState: "visible", referrer: "", addEventListener: on };
-    const beacons: Record<string, unknown>[] = [];
-    const gtag = vi.fn();
-    vi.stubGlobal("document", doc);
-    vi.stubGlobal("addEventListener", on);
-    vi.stubGlobal("navigator", {
-      onLine: true,
-      maxTouchPoints: 0,
-      sendBeacon: (_url: string, body: string) => beacons.push(JSON.parse(body) as Record<string, unknown>) > 0,
-    });
-    vi.stubGlobal("window", { gtag });
-    const api = await import("../lib/api.ts");
-    const fresh = await import("./game.ts");
-    api.setTransport(() => new Promise<Response>(() => {})); // the boot never answers
-    void fresh.bootGame();
-    const plain = (b: Record<string, unknown>) => ({ phase: b.phase, resumed: b.resumed });
-
-    doc.visibilityState = "hidden";
-    fire("visibilitychange");
-    fire("pagehide"); // hidden, then closed: still one abandon
-    expect(beacons.map(plain)).toEqual([{ phase: "bootstrap1", resumed: undefined }]);
-
-    doc.visibilityState = "visible";
-    fire("visibilitychange");
-    expect(beacons).toHaveLength(2);
-    expect(beacons[1]).toEqual({ ...beacons[0], resumed: true }); // same phase and ms: nets out
-
-    doc.visibilityState = "hidden";
-    fire("visibilitychange");
-    fire("pageshow", Object.assign(new Event("pageshow"), { persisted: true })); // restored from the back/forward cache
-    expect(beacons.map(plain).slice(2)).toEqual([
-      { phase: "bootstrap1", resumed: undefined },
-      { phase: "bootstrap1", resumed: true },
-    ]);
-    // GA hears it once per page, with app_ready's boot_ms name.
-    const ga = gtag.mock.calls.filter((c) => c[0] === "event" && c[1] === "boot_abandon").map((c) => c[2] as Record<string, unknown>);
-    expect(ga).toEqual([{ phase: "bootstrap1", boot_ms: beacons[0]!.ms }]);
   });
 });

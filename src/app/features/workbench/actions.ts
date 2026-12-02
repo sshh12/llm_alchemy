@@ -5,7 +5,6 @@ import type { CombineResponse, ElementDTO, ElementId, Tier } from "../../../shar
 import { localDay } from "../../../shared/dates.ts";
 import { track, trackOncePerSession } from "../../lib/analytics.ts";
 import { ApiFailure, combine } from "../../lib/api.ts";
-import { arm } from "../../lib/experiments.ts";
 import { formatCount, milestoneReached, nextMilestone } from "../../lib/format.ts";
 import { findSpawn, type Pt } from "../../lib/geometry.ts";
 import { haptic } from "../../lib/haptics.ts";
@@ -35,9 +34,8 @@ import {
 import { customSortForCombine, ingestSortScore } from "../../state/customSort.ts";
 import { applyCombine, openTargetIds, useGame } from "../../state/game.ts";
 import { announce, celebrate, dismissToast, showToast, useUi } from "../../state/ui.ts";
-import { chooseCelebration, combineFailedParams, FollowupTracker } from "./celebrate.ts";
-import { noteCombine } from "./firstRun.ts";
-import { rateLimitCopy } from "./limitCopy.ts";
+import { chooseCelebration } from "./celebrate.ts";
+import { combineFailedParams, rateLimitCopy } from "./limitCopy.ts";
 import { canvasRect, layoutEls, libraryEdge } from "./layout.ts";
 import { nextMove } from "./poses.ts";
 
@@ -231,7 +229,8 @@ const ERROR_COPY: Partial<Record<ApiFailure["code"], string>> = {
 
 function failureMessage(e: unknown): { text: string; until?: number; spoken?: string } {
   const f = e instanceof ApiFailure ? e : new ApiFailure("network", "network");
-  // Short waits count down; long ones (hour/day rules) name the local time they end (limitCopy.ts).
+  // Short waits count down; long ones (hour/day rules) name the local time they end; the
+  // platform rule names the shared network (limitCopy.ts).
   if (f.code === "rate_limited") return rateLimitCopy(f.retryAfterMs, f.limit);
   if (f.code === "network") {
     return {
@@ -261,7 +260,6 @@ export async function mergeTiles(uids: readonly string[], at: Pt, opts: MergeOpt
     .filter((t): t is NonNullable<typeof t> => !!t && !t.pending && !t.leaving && !!t.elementId)
     .slice(0, 4);
   if (inputs.length < 2) return;
-  followup.combine(); // the outcome of a pending world-first: play continued
   if (opts.snapshot !== false) commit();
   const undoEntry = useCanvas.getState().undo.at(-1);
 
@@ -300,7 +298,7 @@ export async function mergeTiles(uids: readonly string[], at: Pt, opts: MergeOpt
   const minPending = local ? 420 : 260;
   const elapsed = performance.now() - started;
   if (elapsed < minPending) await sleep(minPending - elapsed);
-  succeedMerge(pendingUid, ids, saved.map((t) => t.uid), res, local);
+  succeedMerge(pendingUid, ids, res, local);
 }
 
 function failMerge(pendingUid: string, saved: SavedTile[], at: Pt, e: unknown, undoEntry: SavedTile[] | undefined): void {
@@ -318,7 +316,7 @@ function failMerge(pendingUid: string, saved: SavedTile[], at: Pt, e: unknown, u
     kind: "error",
     text,
     until,
-    // A long-wait message is a sentence to read, not a countdown: give it a little longer.
+    // A rate-limit message without a countdown is a sentence to read: give it a little longer.
     duration: until ? Math.min(60_000, until - Date.now()) : spoken ? 8_000 : 4_500,
     action: e instanceof ApiFailure && e.code === "unauthorized" ? { label: "Reload", run: () => location.reload() } : undefined,
   });
@@ -327,10 +325,8 @@ function failMerge(pendingUid: string, saved: SavedTile[], at: Pt, e: unknown, u
   announce(spoken ?? text, true);
 }
 
-function succeedMerge(pendingUid: string, ids: ElementId[], inputs: string[], res: CombineResponse, local: boolean): void {
+function succeedMerge(pendingUid: string, ids: ElementId[], res: CombineResponse, local: boolean): void {
   const result = res.result;
-  // Before the pending tile turns into the result, while the inputs still count as on the board.
-  noteCombine(inputs);
   const mineBefore = useGame.getState().stats.mine;
   if (!local) applyCombine(res);
   const rung = milestoneReached(mineBefore, useGame.getState().stats.mine);
@@ -379,55 +375,34 @@ function succeedMerge(pendingUid: string, ids: ElementId[], inputs: string[], re
 
 // ------------------------------------------------------------------ world-firsts and goals
 
-/** One wf_followup per world-first (celebrate.ts): did play continue within 60 s? */
-const followup = new FollowupTracker((p) => track("wf_followup", p));
-let watchingHide = false;
-
-function watchHide(): void {
-  if (watchingHide || typeof document === "undefined") return;
-  watchingHide = true;
-  addEventListener("pagehide", () => followup.hidden());
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") followup.hidden();
-  });
-}
-
-/** sessionStorage: this tab session has had its first world-first (always the full card). */
-const SESSION_FIRST_KEY = "ia:wfSeen";
+/** In memory too, so a browser that can't store anything still gets the toast after its first card. */
 let sessionFirstSeen = false;
 
+/** True once per tab session (KEYS.wfSeen), for its first world-first. */
 function takeSessionFirst(): boolean {
-  if (sessionFirstSeen || readString(SESSION_FIRST_KEY, "session") === "1") return false;
+  if (sessionFirstSeen || readString(KEYS.wfSeen, "session") === "1") return false;
   sessionFirstSeen = true;
-  writeString(SESSION_FIRST_KEY, "1", "session");
+  writeString(KEYS.wfSeen, "1", "session");
   return true;
 }
 
 /**
- * The full card for the tab session's first world-first, notable names and epic or legendary
- * finds; every other world-first draws Math.random() between the card and an inline gold toast
- * (celebrate.ts). Either way the tile keeps its gold seal and Share stays in its menu.
+ * The full card or an inline gold toast (celebrate.ts). Either way the tile keeps its gold seal
+ * and Share stays in its menu.
  */
 function celebrateFirst(result: ElementDTO, ids: ElementId[]): void {
-  const choice = chooseCelebration({ sessionFirst: takeSessionFirst(), notable: result.notable, rarity: result.rarity });
-  if (choice.kind === "card") {
+  if (chooseCelebration({ sessionFirst: takeSessionFirst(), notable: result.notable, rarity: result.rarity }) === "card") {
     celebrate({ kind: "first", elementId: result.id, ingredients: ids, at: new Date().toISOString() });
   } else {
     showToast({ kind: "first", text: `First discovery! You're the first to make ${result.name}`, elementId: result.id, notable: result.notable, duration: 5_000 });
   }
-  track("celebration", { kind: choice.kind, reason: choice.reason, rarity: result.rarity });
-  watchHide();
-  followup.start(choice);
 }
 
 /**
- * A library goal was reached (experiment goals). Tracked in both arms, so GA can compare how
- * many players reach each rung; only treatment shows it, as an inline toast (never a modal).
- * Returns a sentence for the screen-reader announcement ("" in control).
+ * A library goal was reached: an inline toast (never a modal). Returns a sentence for the
+ * screen-reader announcement.
  */
 function reachedMilestone(rung: number): string {
-  track("milestone", { rung });
-  if (arm("goals") !== "treatment") return "";
   const next = nextMilestone(rung);
   showToast({
     kind: "milestone",

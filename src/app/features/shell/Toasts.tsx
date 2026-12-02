@@ -39,8 +39,8 @@ function NewChip({ toast }: { toast: Toast }) {
 }
 
 /**
- * A world-first shown inline instead of the full card (celebration throttle, actions.ts). Tap
- * opens the element's menu, where Share lives.
+ * A world-first shown inline instead of the full card (actions.ts celebrateFirst). Tap opens the
+ * element's menu, where Share lives.
  */
 function FirstChip({ toast }: { toast: Toast }) {
   const el = useGame((s) => (toast.elementId ? s.elements[toast.elementId] : undefined));
@@ -68,7 +68,7 @@ function FirstChip({ toast }: { toast: Toast }) {
   );
 }
 
-/** A library goal reached (experiment goals). */
+/** A library goal reached. */
 function MilestoneView({ goal }: { goal: NonNullable<Toast["milestone"]> }) {
   return (
     <span className="flex min-w-0 items-center gap-2.5 py-0.5" data-testid="milestone-toast" data-rung={goal.rung}>

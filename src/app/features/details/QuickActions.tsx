@@ -6,7 +6,6 @@ import { Popover } from "radix-ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ElementId, ReportReason } from "../../../shared/api.ts";
 import { RARITY_LABEL } from "../../../shared/rarity.ts";
-import { track } from "../../lib/analytics.ts";
 import { ApiFailure, reportElement } from "../../lib/api.ts";
 import { formatDay } from "../../lib/format.ts";
 import { recipeCache } from "../../lib/recipes.ts";
@@ -34,8 +33,7 @@ const FlagIcon = ({ size = 19 }: { size?: number }) => (
 async function sendReport(id: ElementId, reason: ReportReason): Promise<void> {
   try {
     await reportElement({ id, reason });
-    showToast({ kind: "info", text: "Thanks. We'll take a look.", duration: 3_500 });
-    track("report", { reason, outcome: "sent" });
+    showToast({ kind: "info", text: "Thanks for the report.", duration: 3_500 });
   } catch (e) {
     const limited = e instanceof ApiFailure && e.code === "rate_limited";
     showToast({
@@ -43,7 +41,6 @@ async function sendReport(id: ElementId, reason: ReportReason): Promise<void> {
       text: limited ? "Thanks for all your reports today. You can send more tomorrow." : "Couldn't send the report. Please try again later.",
       duration: 4_000,
     });
-    track("report", { reason, outcome: limited ? "limited" : "failed" });
   }
 }
 

@@ -6,7 +6,6 @@ import {
   API_HEADER,
   type ApiError,
   type ApiErrorCode,
-  type BootBeacon,
   type BootPhase,
   type BootstrapRequest,
   type BootstrapResponse,
@@ -154,30 +153,12 @@ async function solvePowChallenge(ch: PowChallenge): Promise<string> {
 
 let bootPromise: Promise<BootstrapResponse> | null = null;
 
-/**
- * Where one bootstrap attempt is and how long its parts took (for app_ready / load_failed and
- * the abandon beacon). `bootstrap` updates it as it goes; "render" means the response is in.
- */
+/** Where one bootstrap attempt is, for load_failed `phase`. "render" means the response is in. */
 export interface BootTrace {
   phase: BootPhase;
-  /** Time spent solving the proof-of-work (0 when none was asked for). */
-  powMs: number;
-  /** Time spent waiting on /api/bootstrap responses, both POSTs together. */
-  apiMs: number;
 }
 
-export const newBootTrace = (): BootTrace => ({ phase: "bootstrap1", powMs: 0, apiMs: 0 });
-
-const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
-
-async function timedBootstrap(req: BootstrapRequest, trace: BootTrace): Promise<BootstrapResponse> {
-  const t0 = now();
-  try {
-    return await post<BootstrapResponse>("/api/bootstrap", req, { timeoutMs: 30_000 });
-  } finally {
-    trace.apiMs += now() - t0;
-  }
-}
+export const newBootTrace = (): BootTrace => ({ phase: "bootstrap1" });
 
 /**
  * POST /api/bootstrap, at most once per page load (a failed attempt may be retried).
@@ -188,18 +169,16 @@ export function bootstrap(req: BootstrapRequest, onPow?: () => void, trace: Boot
   bootPromise ??= (async () => {
     trace.phase = "bootstrap1";
     try {
-      const res = await timedBootstrap(req, trace);
+      const res = await post<BootstrapResponse>("/api/bootstrap", req, { timeoutMs: 30_000 });
       trace.phase = "render";
       return res;
     } catch (e) {
       if (!(e instanceof ApiFailure) || e.code !== "pow_required" || !e.pow) throw e;
       trace.phase = "pow";
       onPow?.();
-      const p0 = now();
       const nonce = await solvePowChallenge(e.pow);
-      trace.powMs = now() - p0;
       trace.phase = "bootstrap2";
-      const res = await timedBootstrap({ ...req, pow: { salt: e.pow.salt, nonce } }, trace);
+      const res = await post<BootstrapResponse>("/api/bootstrap", { ...req, pow: { salt: e.pow.salt, nonce } }, { timeoutMs: 30_000 });
       trace.phase = "render";
       return res;
     }
@@ -221,21 +200,6 @@ export const refreshBootstrap = (req: BootstrapRequest) =>
 
 /** POST /api/report: flag an element for review. */
 export const reportElement = (req: ReportRequest) => post<ReportResponse>("/api/report", req, { timeoutMs: 15_000 });
-
-/**
- * POST /api/beacon with navigator.sendBeacon, which survives the page unloading. The body goes
- * as text/plain (a beacon can't set the API header; the endpoint checks same-origin instead).
- * Returns false when the browser has no beacon or refused to queue it.
- */
-export function sendBootBeacon(body: BootBeacon): boolean {
-  try {
-    return typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function"
-      ? navigator.sendBeacon("/api/beacon", JSON.stringify(body))
-      : false;
-  } catch {
-    return false;
-  }
-}
 
 export const combine = (req: CombineRequest, signal?: AbortSignal) =>
   post<CombineResponse>("/api/combine", req, { signal, timeoutMs: 15_000 });

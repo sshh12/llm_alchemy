@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { COUNTDOWN_MAX_MS, localWhen, rateLimitCopy } from "./limitCopy.ts";
+import { ApiFailure } from "../../lib/api.ts";
+import { COUNTDOWN_MAX_MS, combineFailedParams, localWhen, rateLimitCopy, retryBucket } from "./limitCopy.ts";
 
 // Dates are built in the test machine's local time zone, so the expectations hold in any zone.
 const at = (d: number, h: number, m = 0) => new Date(2026, 10, d, h, m).getTime(); // Nov 2026
@@ -43,13 +44,56 @@ describe("rateLimitCopy", () => {
     expect(c.spoken).toBe(c.text);
   });
 
-  it("uses the generic copy for long non-AI limits and the platform rule", () => {
+  it("uses the generic copy for long non-AI limits", () => {
     expect(rateLimitCopy(40 * 60_000, "combine.player.hour", now, "en-US").text).toMatch(/^Easy there, alchemist\. You can mix again at /);
-    expect(rateLimitCopy(undefined, "platform", now).until).toBe(now + 20_000);
+  });
+
+  it("names the shared network for the platform rule, with no countdown", () => {
+    for (const retryAfterMs of [undefined, 20_000, 40 * 60_000]) {
+      const c = rateLimitCopy(retryAfterMs, "platform", now);
+      expect(c.text).toBe("Lots of alchemists on your network. Try again in a few seconds.");
+      expect(c.until).toBeUndefined();
+      expect(c.spoken).toBe(c.text);
+    }
   });
 
   it("switches at two minutes", () => {
     expect(rateLimitCopy(COUNTDOWN_MAX_MS, "llm.player.hour", now).until).toBeDefined();
     expect(rateLimitCopy(COUNTDOWN_MAX_MS + 1_000, "llm.player.hour", now).until).toBeUndefined();
+  });
+});
+
+describe("combine_failed params", () => {
+  it("buckets the retry hint", () => {
+    expect(retryBucket(undefined)).toBeUndefined();
+    expect(retryBucket(-1)).toBeUndefined();
+    expect(retryBucket(0)).toBe("<5");
+    expect(retryBucket(4_999)).toBe("<5");
+    expect(retryBucket(5_000)).toBe("5-30");
+    expect(retryBucket(29_999)).toBe("5-30");
+    expect(retryBucket(30_000)).toBe("30-120");
+    expect(retryBucket(120_000)).toBe("120+");
+  });
+
+  it("names the rule, platform for a bare 429, and the retry bucket", () => {
+    expect(combineFailedParams(new ApiFailure("rate_limited", "x", 429, 20_000, undefined, "combine.player"))).toEqual({
+      code: "rate_limited",
+      limit: "combine.player",
+      retry_s: "5-30",
+    });
+    expect(combineFailedParams(new ApiFailure("rate_limited", "x", 429, 3_000, undefined, "platform"))).toEqual({
+      code: "rate_limited",
+      limit: "platform",
+      retry_s: "<5",
+    });
+    // A 429 without a limit field still reads as the platform rule.
+    expect(combineFailedParams(new ApiFailure("rate_limited", "x", 429))).toEqual({ code: "rate_limited", limit: "platform" });
+    expect(combineFailedParams(new ApiFailure("budget_exhausted", "x", 503, 600_000, undefined, "budget.llm"))).toEqual({
+      code: "budget_exhausted",
+      limit: "budget.llm",
+      retry_s: "120+",
+    });
+    expect(combineFailedParams(new ApiFailure("fizzled", "x", 422))).toEqual({ code: "fizzled" });
+    expect(combineFailedParams(new Error("boom"))).toEqual({ code: "network" });
   });
 });

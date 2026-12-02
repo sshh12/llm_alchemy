@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_LEGACY_IDS } from "../../shared/api.ts";
 import { compareIds, isCanonicalId, recipeKey, sortIds } from "./ids.ts";
-import { formatCountdown, formatPercent, labelLength, msUntilLocalMidnight } from "./format.ts";
+import { formatCountdown, labelLength, msUntilLocalMidnight } from "./format.ts";
 import { LEGACY_CLAIM_KEY, LEGACY_ELEMENTS_KEY, LEGACY_IMPORTED_KEY, LEGACY_USER_KEY, readLegacy } from "./legacy.ts";
 import { fnv1a, placeholderFor } from "./placeholder.ts";
 
@@ -109,13 +109,6 @@ describe("readLegacy", () => {
 });
 
 describe("format", () => {
-  it("formats share of known elements with one decimal and a floor", () => {
-    expect(formatPercent(0, 100)).toBe("0%");
-    expect(formatPercent(5, 54_000)).toBe("<0.1%");
-    expect(formatPercent(312, 22_000)).toBe("1.4%");
-    expect(formatPercent(99_999, 100_000)).toBe("99.9%");
-    expect(formatPercent(10, 10)).toBe("100%");
-  });
   it("formats countdowns", () => {
     expect(formatCountdown(5 * 3_600_000 + 12 * 60_000)).toBe("5h 12m");
     expect(formatCountdown(90_000)).toBe("1m");

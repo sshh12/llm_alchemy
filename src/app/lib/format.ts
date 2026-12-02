@@ -1,25 +1,16 @@
 // Display formatting helpers.
 
-/** Share of all known elements, one decimal, with a "<0.1%" floor (never rounds up to 1%). */
-export function formatPercent(mine: number, known: number): string {
-  if (known <= 0 || mine <= 0) return "0%";
-  const pct = (mine / known) * 100;
-  if (pct < 0.1) return "<0.1%";
-  if (pct >= 100) return "100%";
-  return `${(Math.floor(pct * 10) / 10).toFixed(1)}%`;
-}
-
 const nf = new Intl.NumberFormat("en-US");
 export const formatCount = (n: number) => nf.format(n);
 
-// ------------------------------------------------------------------ goals ladder (experiment goals)
+// ------------------------------------------------------------------ goals ladder
 
 /**
  * Library-size goals: these rungs, then every 250. Day-0 return rates are flat below ~80
  * discoveries and climb from there, so the ladder is weighted toward 100 and up rather than
- * stepping through the flat region (docs/ARCHITECTURE.md "Experiments").
+ * stepping through the flat region.
  */
-export const MILESTONES = [25, 50, 100, 150, 250, 500] as const;
+const MILESTONES = [25, 50, 100, 150, 250, 500] as const;
 const STEP_AFTER = 250;
 const LAST = MILESTONES[MILESTONES.length - 1]!;
 
