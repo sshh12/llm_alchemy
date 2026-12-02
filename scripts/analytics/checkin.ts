@@ -149,11 +149,11 @@ export function median(xs: readonly number[]): number | null {
   return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 }
 
-interface Range {
+interface NormalRange {
   min?: number;
   max?: number;
 }
-export const outside = (v: number, r: Range): boolean => (r.min !== undefined && v < r.min) || (r.max !== undefined && v > r.max);
+export const outside = (v: number, r: NormalRange): boolean => (r.min !== undefined && v < r.min) || (r.max !== undefined && v > r.max);
 
 /** Real new players who share a first day, referrer class and device. */
 export interface CohortCell {
@@ -518,7 +518,7 @@ interface Line<T> {
   value: (x: T) => number | null;
   show: (v: number) => string;
   /** The normal range, given the median of the reference columns (null when there are none). */
-  normal?: (reference: number | null) => Range | null;
+  normal?: (reference: number | null) => NormalRange | null;
   /** Columns whose value may be marked; every column when absent. */
   marks?: (x: T) => boolean;
   /** Columns shown with "~". */
@@ -529,7 +529,7 @@ interface Cell {
   mark?: boolean;
 }
 
-function rangeText(r: Range, show: (v: number) => string): string {
+function rangeText(r: NormalRange, show: (v: number) => string): string {
   const end = (v: number) => show(v).replace(".0%", "%");
   return r.min !== undefined && r.max !== undefined ? `${end(r.min)} to ${end(r.max)}` : r.min !== undefined ? `at least ${end(r.min)}` : `up to ${end(r.max!)}`;
 }
@@ -557,7 +557,7 @@ function align(rows: readonly Cell[][]): string[] {
   );
 }
 
-const againstReference = (range: (ref: number) => Range) => (ref: number | null) => (ref === null ? null : range(ref));
+const againstReference = (range: (ref: number) => NormalRange) => (ref: number | null) => (ref === null ? null : range(ref));
 const fullWeek = (w: Week): boolean => w.complete && w.school_days === 5;
 const threeDays = (w: Week): boolean => w.school_days_done >= 3;
 const WEEK_LINES: readonly Line<Week>[] = [
