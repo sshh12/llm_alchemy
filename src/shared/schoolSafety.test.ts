@@ -102,9 +102,9 @@ describe("schoolSafety", () => {
 
   // Server and scripts only: an import from src/app, or from a shared module the app imports,
   // would ship the whole word list in the game bundle.
-  it("is imported by nothing under src", () => {
+  it("is imported by no module under src (test files are not bundled)", () => {
     const src = fileURLToPath(new URL("..", import.meta.url));
-    const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f) && !/schoolSafety(\.test)?\.ts$/.test(f));
+    const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !/schoolSafety\.ts$/.test(f));
     expect(files.filter((f) => /^app[\\/]/.test(f)).length).toBeGreaterThan(20);
     for (const f of files) expect(readFileSync(join(src, f), "utf8"), f).not.toMatch(/["'][^"'\n]*schoolSafety(\.ts)?["']/);
   });
