@@ -1,7 +1,9 @@
 // Player lifecycle: creation, legacy adoption + inventory import, library, stats.
 import { MAX_LEGACY_IDS, type Acquisition, type BootEntry } from "../../src/shared/api.ts";
+import { isSchoolSafe } from "../../src/shared/schoolSafety.ts";
 import type { UaClass } from "../ua.ts";
 import { q, q1, t, withTx } from "../db.ts";
+import { bumpStat } from "../ratelimit.ts";
 import { PLAYER_COLS, type PlayerRow } from "../session.ts";
 import { ELEMENT_COLS, isElementId, type ElementRow, type LibraryRow } from "./dto.ts";
 
@@ -325,6 +327,8 @@ export async function knownCount(): Promise<number> {
 }
 
 const RECENT_LIMIT = 20;
+/** Rows read per refresh: enough to fill the feed after the name filter, which fails about 1 name in 40. */
+const RECENT_FETCH = RECENT_LIMIT * 3;
 const RECENT_MS = 60_000;
 let recentCache: { rows: ElementRow[]; until: number } | null = null;
 
@@ -333,17 +337,31 @@ let recentCache: { rows: ElementRow[]; until: number } | null = null;
  * cached ~60 s. Art-ready only: the newest elements usually have none yet (art is painted on
  * demand, and feed tiles the player doesn't own may not ask for it), so the raw newest 20 showed
  * only emoji placeholders. The partial covering index elements_fresh_idx (migration 0009) holds
- * exactly these rows newest first, so this reads about 20 of them. Without it the query is a full
- * scan of elements (the 20 newest painted ones sit ~1,700 rows into elements_created_at_idx).
+ * exactly these rows newest first, so this reads RECENT_FETCH of them. Without it the query is a
+ * full scan of elements (the 20 newest painted ones sit ~1,700 rows into elements_created_at_idx).
+ *
+ * School-safe names only: the feed shows every player, classrooms included, what strangers just
+ * made, so a name that fails isSchoolSafe (src/shared/schoolSafety.ts) is skipped and the next
+ * newest takes its place. The daily stat "feed:hidden" adds up the skipped names on every
+ * refresh, so a name that stays among the newest is counted again each minute on each instance:
+ * it tells whether the filter does anything, not how many elements it hid.
  */
 export async function recentElements(): Promise<ElementRow[]> {
   if (recentCache && recentCache.until > Date.now()) return recentCache.rows;
-  const rows = await q<ElementRow>(
+  const newest = await q<ElementRow>(
     `SELECT ${ELEMENT_COLS} FROM ${t("elements")} e
       WHERE e.status = 'active' AND NOT e.is_starter AND e.image_status = 'ready' AND e.image_key IS NOT NULL
       ORDER BY e.created_at DESC LIMIT $1`,
-    [RECENT_LIMIT],
+    [RECENT_FETCH],
   );
+  const rows: ElementRow[] = [];
+  let hidden = 0;
+  for (const row of newest) {
+    if (rows.length === RECENT_LIMIT) break;
+    if (isSchoolSafe(row.name)) rows.push(row);
+    else hidden++;
+  }
   recentCache = { rows, until: Date.now() + RECENT_MS };
+  if (hidden > 0) await bumpStat("feed:hidden", hidden); // best-effort, never throws
   return rows;
 }

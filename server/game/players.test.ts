@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({ db: vi.fn() }));
 vi.mock("../db.ts", async (orig) => ({
@@ -113,9 +113,79 @@ describe("createPlayer", () => {
 });
 
 describe("fresh feed", () => {
-  it("lists only elements whose art is ready, newest first", async () => {
+  const el = (id: number, name: string) => ({
+    id: String(id),
+    name,
+    emoji: "✨",
+    description: null,
+    notable: false,
+    depth: 3,
+    steps: 3,
+    is_starter: false,
+    status: "active",
+    image_status: "ready",
+    image_key: `art/${id}`,
+  });
+  /** The newest painted elements the database returns (newest first); every other statement returns nothing. */
+  const newest = (rows: ReturnType<typeof el>[]) => m.db.mockImplementation(async (sql: string) => (sql.includes("FROM test.elements") ? rows : []));
+  const names = async () => (await recentElements()).map((r) => r.name);
+  /** What was added to the daily stat "feed:hidden". */
+  const hidden = () => m.db.mock.calls.map((c) => c[1] as unknown[]).filter((p) => /^stat:feed:hidden:\d+$/.test(String(p[0]))).map((p) => p[1]);
+
+  // The feed is cached in the module for a minute, so every test starts five minutes later.
+  let clock = Date.now();
+  beforeEach(() => {
+    clock += 5 * 60_000;
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+  });
+  afterEach(() => {
+    vi.mocked(Date.now).mockRestore();
+  });
+
+  it("lists only elements whose art is ready, newest first, reading three times the limit", async () => {
     await recentElements();
     expect(sqls()[0]).toContain("e.image_status = 'ready'");
     expect(sqls()[0]).toContain("ORDER BY e.created_at DESC LIMIT $1");
+    expect(m.db.mock.calls[0]![1]).toEqual([60]);
+  });
+
+  it("never shows a name that fails the school-safety check", async () => {
+    newest([el(1, "Volcano"), el(2, "Machine Gun"), el(3, "Killer Whale"), el(4, "Cinnamon Whisky"), el(5, "zombies"), el(6, "Seaweed"), el(7, "Self-Harm")]);
+    expect(await names()).toEqual(["Volcano", "Killer Whale", "Seaweed"]);
+    expect(hidden()).toEqual([4]);
+  });
+
+  it("still returns the limit, in order, when some of the newest rows are filtered", async () => {
+    const rows = Array.from({ length: 60 }, (_, i) => el(i, i % 5 === 0 ? `War ${i}` : `Cloud ${i}`));
+    newest(rows);
+    const feed = await recentElements();
+    expect(feed).toHaveLength(20);
+    expect(feed).toEqual(rows.filter((r) => r.name.startsWith("Cloud")).slice(0, 20));
+    // Rows 0, 5, 10, 15 and 20 were skipped; row 25 is past the last one shown.
+    expect(hidden()).toEqual([5]);
+  });
+
+  it("returns fewer than the limit rather than a denied name", async () => {
+    newest(Array.from({ length: 60 }, (_, i) => el(i, i < 3 ? `Cloud ${i}` : `Bomb ${i}`)));
+    expect(await names()).toEqual(["Cloud 0", "Cloud 1", "Cloud 2"]);
+  });
+
+  it("counts nothing when no name is skipped", async () => {
+    newest(Array.from({ length: 60 }, (_, i) => el(i, `Cloud ${i}`)));
+    expect(await names()).toHaveLength(20);
+    expect(hidden()).toEqual([]);
+    expect(sqls()).toHaveLength(1);
+  });
+
+  it("answers from its cache for a minute", async () => {
+    newest([el(1, "Volcano"), el(2, "Gun")]);
+    expect(await names()).toEqual(["Volcano"]);
+    newest([el(3, "Geyser")]);
+    clock += 59_000;
+    m.db.mockClear();
+    expect(await names()).toEqual(["Volcano"]);
+    expect(sqls()).toHaveLength(0);
+    clock += 2_000;
+    expect(await names()).toEqual(["Geyser"]);
   });
 });
