@@ -203,6 +203,8 @@ describe("the page", () => {
     ],
     recipes: firstWeek.map((day) => ({ day, n: 9_700 })),
     worldFirsts: [...firstWeek.map((day) => ({ day, n: 1_000, painted: 500 })), { day: "2026-12-07", n: 1_000, painted: 300 }, { day: "2026-12-08", n: 500, painted: 250 }],
+    // 12-08: under 100 players met an unpainted tile, so its rate is shown and never marked.
+    artPlayers: [...firstWeek.map((day) => ({ day, players: 400, given: 380 })), { day: "2026-12-07", players: 500, given: 440 }, { day: "2026-12-08", players: 90, given: 45 }],
     neverEmpty: null,
     reports: [
       { name: "Mud Pie", status: "active", reason: "inappropriate" },
@@ -221,7 +223,7 @@ describe("the page", () => {
   const opts = { weeks: 4, imageCap: 2_000 };
   const checkin = build(raw, now, opts);
   const lines = (page: string) => page.split("\n").map((l) => l.replace(/\s+/g, " ").trim());
-  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], reports: [], neverEmpty: null, ga: null, gaNote: null };
+  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], neverEmpty: null, ga: null, gaNote: null };
 
   it("builds the weeks, the school days and the lines", () => {
     expect(checkin.plan).toEqual({ reference: ["2026-11-09", "2026-11-16"], current: "2026-11-30", so_far: "2026-12-07" });
@@ -234,6 +236,22 @@ describe("the page", () => {
     ]);
     expect(checkin.weeks[3]).toMatchObject({ new_players: 320, activated: 240, google_share_pct: 75, any7_n: 270, any7_y: 48, any7_complete: false, schools: 3, llm_calls: 50_000, llm_failed: 350 });
     expect(checkin.weeks[4]).toMatchObject({ new_players: 80, schools: null, llm_calls: 20_000, llm_failed: 280, llm_failed_pct: 1.4 });
+    // Row 8 adds up the players of the week's school days: 5 × 380 of 5 × 400, then 440 + 45 of 500 + 90.
+    expect(checkin.weeks.slice(3).map((w) => [w.players_needing_art, w.players_given_art_pct])).toEqual([[2_000, 95], [590, 82.2]]);
+    expect(checkin.weeks[0]).toMatchObject({ players_needing_art: 0, players_given_art_pct: null }); // before art had times
+    expect(checkin.days.map((d) => [d.day.slice(5), d.players_needing_art, d.players_given_art_pct])).toEqual([
+      ["12-02", 400, 95],
+      ["12-03", 400, 95],
+      ["12-04", 400, 95],
+      ["12-07", 500, 88],
+      ["12-08", 90, 50],
+    ]);
+    expect(checkin.art_players_by_day.at(-1)).toEqual({ day: "2026-12-08", players_needing_art: 90, players_given_art: 45, players_given_art_pct: 50 });
+    // World-firsts painted within an hour stay in the data, off the page.
+    expect(checkin.weeks.slice(3).map((w) => [w.world_firsts, w.painted_1h_pct])).toEqual([[5_000, 50], [1_500, 36.7]]);
+    expect(checkin.art_by_day.at(-1)).toEqual({ day: "2026-12-08", world_firsts: 500, painted_1h: 250, painted_1h_pct: 50 });
+    expect(checkin.days.at(-2)).toMatchObject({ world_firsts: 1_000, painted_1h_pct: 30 });
+    expect(render(checkin)).not.toMatch(/world-first/i);
     expect(checkin.llm_by_day.map((x) => [x.day.slice(5), x.failed, x.source])).toEqual([
       ["11-30", 50, "derived"],
       ["12-01", 50, "derived"],
@@ -282,14 +300,14 @@ describe("the page", () => {
       "5 Returning players per school day 10 20 30 40 at least 11",
       "6 Schools active (10+ combining) 5 8 3 ! - at least 4",
       "7 Failed model calls - - 0.7% 1.4% ! up to 1%",
-      "8 World-firsts painted within 1 h - - 50% 37% at least 35%",
+      "8 Players given art (of those who met an unpainted tile) - - 95% 82% ! at least 90%",
       "",
       "School day (UTC) 12-02 12-03 12-04 12-07 12-08 Normal",
       "7 Model calls 10,000 10,000 10,000 12,000 8,000",
       "failed 0.5% 0.5% 1.5% ! 2.0% ! 0.5% up to 1%",
       "GA users with a real error 10% 15% 20% 40%~ ! 22%~ up to 35%",
       "GA platform-limited users 0 0 0 12~ ! 0~ up to 9",
-      "8 World-firsts painted within 1 h 50% 50% 50% 30% ! 50% at least 35%",
+      "8 Players given art (of those who met an unpainted tile) 95% 95% 95% 88% ! 50% at least 90%",
       "images used of 2,000 2,000 2,000 2,000 2,000 1,500",
       "",
       "Model hedging, 12-03 to 12-08: 2.0% of calls hedged, the hedge won 50% of those, 1.0% answered after 5 s.",
@@ -406,7 +424,7 @@ describe("the queries", () => {
     const out = await collect(db as never, "alchemy", [], "2026-12-08");
     const columns = asked.map(returned);
     // Never empty-handed adds its two queries once it has a start day.
-    expect(columns).toHaveLength(NEVER_EMPTY_FROM === null ? 7 : 9);
+    expect(columns).toHaveLength(NEVER_EMPTY_FROM === null ? 8 : 10);
     expect(columns.filter((c) => c === "" || identifier.test(c))).toEqual([]);
     expect(returned("WITH c AS (SELECT 1) SELECT day, p.public_id, count(*) AS n FROM c")).toMatch(identifier); // the check can see one
     // Counter keys of per-player and per-address rules hold player ids and IP hashes: only the daily stats and the global budgets are read.
@@ -414,7 +432,24 @@ describe("the queries", () => {
     expect(out.neverEmpty?.from ?? null).toBe(NEVER_EMPTY_FROM);
     const none = await collect(db as never, "alchemy", [], "2026-12-08", null);
     expect(none.neverEmpty).toBeNull();
-    expect(asked).toHaveLength(columns.length + 7);
+    expect(asked).toHaveLength(columns.length + 8);
+  });
+
+  it("read row 8 from real players' discoveries by combining: unpainted then, not blocked, painted within the hour", async () => {
+    const asked: { sql: string; params: unknown[] }[] = [];
+    const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: [] }) };
+    const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-08", null);
+    expect(out.artPlayers).toEqual([]);
+    const { sql, params } = asked.find((a) => / AS given\b/.test(a.sql))!;
+    expect(params).toEqual([["internal-id"], "2026-11-23"]); // elements.image_ready_at exists from then
+    expect(sql).toContain("d.source = 'combine'");
+    expect(sql).toContain("NOT (e.image_status = 'ready' AND (e.image_ready_at IS NULL OR e.image_ready_at <= d.discovered_at))");
+    expect(sql).toContain("e.image_status <> 'blocked'");
+    expect(sql).toContain("count(*) FILTER (WHERE e.image_ready_at <= d.discovered_at + INTERVAL '1 hour') AS painted");
+    expect(sql).toContain("d.discovered_at < now() - INTERVAL '1 hour'"); // the last hour has not had its hour
+    expect(sql).toMatch(/coalesce\(p\.acq_ua_class, ''\) <> 'bot' AND p\.switched_away_at IS NULL AND NOT \(p\.public_id::STRING = ANY\(\$1::STRING\[\]\)\)/);
+    // One row per day: the players, and those with at least one such tile painted.
+    expect(returned(sql)).toBe("day::STRING AS day, count::INT4 AS players, count FILTER ::INT4 AS given");
   });
 
   it("have a start day for never empty-handed whenever it ships switched on", () => {
@@ -427,7 +462,7 @@ describe("the queries", () => {
     const asked: { sql: string; params: unknown[] }[] = [];
     const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: [] }) };
     const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-08", "2026-12-04");
-    expect(asked).toHaveLength(9);
+    expect(asked).toHaveLength(10);
     expect(asked.map((a) => returned(a.sql)).filter((c) => c === "" || identifier.test(c))).toEqual([]);
     const mine = asked.slice(-2);
     expect(mine.map((a) => returned(a.sql).split(",")[0])).toEqual(["arm", "arm"]);
@@ -453,7 +488,7 @@ describe("never empty-handed and the lab key", () => {
   const index = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY;
   const stat = (name: string, day: string, count: number) => ({ key: `stat:${name}:${index(day)}`, count });
   const lines = (page: string) => page.split("\n").map((l) => l.replace(/\s+/g, " ").trim());
-  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], reports: [], neverEmpty: null, ga: null, gaNote: null };
+  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], neverEmpty: null, ga: null, gaNote: null };
   const yields: ArmYield[] = [
     { arm: "control", players: 400, mean: 0.6, sd: 0.2 },
     { arm: "treatment", players: 400, mean: 0.7, sd: 0.2 },

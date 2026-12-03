@@ -4,9 +4,10 @@
 // Spending is split into two lanes (docs/ARCHITECTURE.md "Images"). fresh: this player
 // discovered the element in the last FRESH_MS, or it is a challenge target that is "today"
 // somewhere. backlog: anything else (old library tiles). Both lanes charge the same paced image
-// budget (server/ratelimit.ts imageBudget), but fresh may run ahead of pace while backlog only
-// spends when spending is behind it, under a small per-player backlog cap. A denial is a
-// "deferred" reply: the tile keeps its emoji placeholder and the client asks again later.
+// budget (server/ratelimit.ts imageBudget), but fresh may run ahead of pace (furthest for a
+// player's first image of the day, not at all from the sixth) while backlog only spends when
+// spending is behind it, under a small per-player backlog cap. A denial is a "deferred" reply:
+// the tile keeps its emoji placeholder and the client asks again later.
 import type { Context } from "@netlify/functions";
 import { z } from "zod";
 import type { ArtDeferReason, ArtLane, ImageResponse } from "../../src/shared/api.ts";
@@ -15,7 +16,7 @@ import { imgPath, newImageKey, putArt } from "../blobs.ts";
 import { safetyId } from "../crypto.ts";
 import { q, q1, t } from "../db.ts";
 import { BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
-import { LIMITS, bumpStat, hit, imageBudget, type HitResult } from "../ratelimit.ts";
+import { LIMITS, bumpStat, counterKey, hit, imageBudget, type HitResult } from "../ratelimit.ts";
 import { requirePlayer } from "../session.ts";
 import { getChallenge, plausibleDays, tiersFor } from "./challenges.ts";
 import { isElementId } from "./dto.ts";
@@ -53,6 +54,8 @@ interface ArtRow {
   leased: boolean;
   /** When the requesting player discovered it; null if they don't own it. */
   discovered_at: Date | null;
+  /** The player's image.player.day count (INT8): images started for them this UTC day; null before the first. */
+  had: string | null;
 }
 
 /** Elements a player may trigger art for: their own, or a target of a challenge that is "today" somewhere. */
@@ -91,9 +94,10 @@ export async function requestImage(req: Request, context: Context): Promise<Resp
   const el = await q1<ArtRow>(
     `SELECT e.id, e.name, e.description, e.art_hint, e.notable, e.status, e.image_status, e.image_key, e.image_attempts,
             COALESCE(e.image_lease_until > now(), false) AS leased,
-            (SELECT d.discovered_at FROM ${t("discoveries")} d WHERE d.player_id = $2 AND d.element_id = e.id) AS discovered_at
+            (SELECT d.discovered_at FROM ${t("discoveries")} d WHERE d.player_id = $2 AND d.element_id = e.id) AS discovered_at,
+            (SELECT c.count FROM ${t("counters")} c WHERE c.key = $3) AS had
        FROM ${t("elements")} e WHERE e.id = $1`,
-    [id, player.id],
+    [id, player.id, counterKey(LIMITS.imagePlayerDay, player.id, Date.now())],
   );
   if (!el || el.status !== "active") throw errors.notFound("No such element.");
   if (el.image_status === "ready" && el.image_key) return reply({ state: "ready", img: imgPath(el.id, el.image_key) });
@@ -120,6 +124,8 @@ export async function requestImage(req: Request, context: Context): Promise<Resp
 
   // Limits and budgets are charged only for generations we actually start (not polls or ready
   // art), and a denial refunds them (server/ratelimit.ts), so they count started work only.
+  // That makes image.player.day, read with the element above, the images this player has had
+  // started today, which sets how far ahead of pace their fresh art may spend.
   const ip = ipHash(clientIp(req, context));
   const allowed = await hit([
     { limit: LIMITS.imagePlayerHour, subject: player.id },
@@ -127,7 +133,7 @@ export async function requestImage(req: Request, context: Context): Promise<Resp
     ...(lane === "backlog" ? [{ limit: LIMITS.imageBacklogPlayerDay, subject: player.id }] : []),
     { limit: LIMITS.imageIpHour, subject: ip },
     { limit: LIMITS.imageIpDay, subject: ip },
-    { limit: imageBudget(lane), subject: "all" },
+    { limit: imageBudget(lane, Number(el.had ?? 0)), subject: "all" },
   ]);
   if (!allowed.ok) {
     const reason = deferReason(allowed);

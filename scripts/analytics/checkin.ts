@@ -11,7 +11,8 @@
 //   5 active players first seen 7 or more days earlier, per school day
 //   6 schools: networks with 10 or more players who combined on a weekday
 //   7 failed model calls as a share of model calls
-//   8 world-firsts painted within an hour
+//   8 players given art: of the players who met an unpainted tile on a UTC day (they discovered,
+//     by combining, an element with no ready art), those with one painted within an hour
 // then rows 7 and 8 for the last school days (with GA's users who saw a real combine error and
 // users refused by the platform rate limit, when the Google key in .env exists), and one line
 // each for model hedging, server denials, element reports, cost, function calls, the lab key
@@ -19,8 +20,9 @@
 // Last, the "never empty-handed" experiment: one line while it is off, and its reads by arm once
 // NEVER_EMPTY_FROM below is set.
 // --json also writes what the page is built from: every week, cohorts by day, referrer class and
-// device, daily activity, budgets and the server's stat counters. --weeks shows more reference
-// weeks; marks always compare with the last four.
+// device, daily activity, budgets, the server's stat counters and world-firsts painted within an
+// hour (row 8 until 2026-12-02; under a fixed image cap it can only fall as players grow).
+// --weeks shows more reference weeks; marks always compare with the last four.
 //
 // Read-only: one database session with default_transaction_read_only = on, plus GA4's Data API.
 // Aggregates only: no player id, public id or IP hash is ever output (inside SQL, the IP hash
@@ -94,8 +96,12 @@ const NORMAL = {
   gaErrorUsers: { max: 35 },
   /** Classrooms behind one address: 17-52 users a school day before the rule went to 300 a minute. */
   platformLimitedUsers: { max: 9 },
-  /** Row 8: 44-57%. */
-  paintedInHour: { min: 35 },
+  /**
+   * Row 8: 89-91% on the school days 11-23 to 11-30, then 79% and 81% on 12-01 and 12-02, all
+   * with one 10% fresh lead for every player. Leading by a player's images of the day
+   * (server/ratelimit.ts imageBudget) gave 100% on the last three of those days in simulation.
+   */
+  playersGivenArt: { min: 90 },
 };
 /** A rate over fewer players than this is shown but never marked. */
 const MIN_RATE_N = 100;
@@ -345,6 +351,11 @@ export interface Raw {
   recipes: { day: string; n: number }[];
   /** World-firsts per UTC day, and those painted within an hour. */
   worldFirsts: { day: string; n: number; painted: number }[];
+  /**
+   * Per UTC day: players who met an unpainted tile (a discovery by combining of an element with
+   * no ready art then, blocked art aside), and those with one such tile painted within an hour.
+   */
+  artPlayers: { day: string; players: number; given: number }[];
   /** Element reports of the last 7 days. */
   reports: { name: string; status: string; reason: string | null }[];
   /** Never empty-handed by arm, over the complete local days since `from`; null while NEVER_EMPTY_FROM is. */
@@ -394,6 +405,8 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const llmOn = new Map(llm.map((x) => [x.day, x]));
   const art = raw.worldFirsts.map((x) => ({ day: x.day, world_firsts: x.n, painted_1h: x.painted, painted_1h_pct: pct(x.painted, x.n) }));
   const artOn = new Map(art.map((x) => [x.day, x]));
+  const artPlayers = raw.artPlayers.map((x) => ({ day: x.day, players_needing_art: x.players, players_given_art: x.given, players_given_art_pct: pct(x.given, x.players) }));
+  const artPlayersOn = new Map(artPlayers.map((x) => [x.day, x]));
   const activityOn = new Map(raw.activity.map((a) => [a.day, a]));
   const schoolsOn = new Map(raw.schools.map((x) => [x.week, x.schools]));
   const cells = raw.cohort.filter((c) => c.day0 <= through);
@@ -410,6 +423,7 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     const direct = cohortStats(mine.filter((c) => c.ref === "direct"), through);
     const calls = done.map((d) => llmOn.get(d)).filter(defined);
     const painted = done.map((d) => artOn.get(d)).filter(defined);
+    const needing = done.map((d) => artPlayersOn.get(d)).filter(defined);
     return {
       week,
       school_days: schoolDays(week).length,
@@ -428,6 +442,10 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       llm_calls: sum(calls.map((x) => x.calls)),
       llm_failed: sum(calls.map((x) => x.failed)),
       llm_failed_pct: pct(sum(calls.map((x) => x.failed)), sum(calls.map((x) => x.calls))),
+      /** Row 8 over the week's school days: each player counts once per day they met an unpainted tile. */
+      players_needing_art: sum(needing.map((x) => x.players_needing_art)),
+      players_given_art_pct: pct(sum(needing.map((x) => x.players_given_art)), sum(needing.map((x) => x.players_needing_art))),
+      /** Not on the page. */
       world_firsts: sum(painted.map((x) => x.world_firsts)),
       painted_1h_pct: pct(sum(painted.map((x) => x.painted_1h)), sum(painted.map((x) => x.world_firsts))),
     };
@@ -444,6 +462,9 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       ga_platform_users: g ? (g.limits.find((l) => l.limit === "platform")?.users ?? 0) : null,
       /** GA keeps processing a day for about 48 hours. */
       ga_processing: day > addDays(today, -3),
+      players_needing_art: artPlayersOn.get(day)?.players_needing_art ?? null,
+      players_given_art_pct: artPlayersOn.get(day)?.players_given_art_pct ?? null,
+      /** Not on the page. */
       world_firsts: artOn.get(day)?.world_firsts ?? null,
       painted_1h_pct: artOn.get(day)?.painted_1h_pct ?? null,
       images_used: budgets.get(day)?.image ?? null,
@@ -629,6 +650,9 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     daily_activity: raw.activity.map((a) => ({ ...a, complete: a.day <= through })),
     schools_by_week: raw.schools.filter((x) => addDays(x.week, 6) <= through),
     llm_by_day: llm,
+    /** Row 8 by UTC day. */
+    art_players_by_day: artPlayers,
+    /** World-firsts painted within an hour, by UTC day: here only, no longer on the page. */
     art_by_day: art,
     budgets_by_day: [...budgets].sort(byKey).map(([day, used]) => ({ day, ...used })),
     /** The server's stat counters by family (the name's first part): denied, fizzle, art, pow, llm. */
@@ -696,6 +720,8 @@ function align(rows: readonly Cell[][]): string[] {
   );
 }
 
+/** Row 8's label, by week and by school day. */
+const GIVEN_ART = "8 Players given art (of those who met an unpainted tile)";
 const againstReference = (range: (ref: number) => NormalRange) => (ref: number | null) => (ref === null ? null : range(ref));
 const fullWeek = (w: Week): boolean => w.complete && w.school_days === 5;
 const threeDays = (w: Week): boolean => w.school_days_done >= 3;
@@ -710,7 +736,7 @@ const WEEK_LINES: readonly Line<Week>[] = [
   { label: "5 Returning players per school day", value: (w) => w.returning_per_school_day, show: int, normal: againstReference((ref) => ({ min: Math.round(NORMAL.playersFloor * ref) })), marks: threeDays },
   { label: "6 Schools active (10+ combining)", value: (w) => w.schools, show: int, normal: againstReference((ref) => ({ min: Math.floor(ref - NORMAL.schoolsDrop) + 1 })), marks: fullWeek },
   { label: "7 Failed model calls", value: (w) => w.llm_failed_pct, show: pc1, normal: () => NORMAL.failedCalls },
-  { label: "8 World-firsts painted within 1 h", value: (w) => w.painted_1h_pct, show: pc0, normal: () => NORMAL.paintedInHour },
+  { label: GIVEN_ART, value: (w) => w.players_given_art_pct, show: pc0, normal: () => NORMAL.playersGivenArt, marks: (w) => w.players_needing_art >= MIN_RATE_N },
 ];
 
 const dayLines = (c: Checkin): Line<SchoolDay>[] => [
@@ -722,7 +748,7 @@ const dayLines = (c: Checkin): Line<SchoolDay>[] => [
         { label: "    GA platform-limited users", value: (d: SchoolDay) => d.ga_platform_users, show: int, normal: () => NORMAL.platformLimitedUsers, partial: (d: SchoolDay) => d.ga_processing },
       ]
     : []),
-  { label: "8 World-firsts painted within 1 h", value: (d) => d.painted_1h_pct, show: pc0, normal: () => NORMAL.paintedInHour },
+  { label: GIVEN_ART, value: (d) => d.players_given_art_pct, show: pc0, normal: () => NORMAL.playersGivenArt, marks: (d) => (d.players_needing_art ?? 0) >= MIN_RATE_N },
   { label: `    images used of ${int(c.image_daily_cap)}`, value: (d) => d.images_used, show: int },
 ];
 
@@ -911,6 +937,25 @@ export async function collect(
       GROUP BY 1 ORDER BY 1`,
     [ART_TIMES_FROM],
   );
+  // One row per real player and UTC day with an unpainted tile: a discovery by combining of an
+  // element whose art was not ready then (art from before image_ready_at existed has no time and
+  // counts as ready) and is not blocked. `painted` counts those painted within an hour of the
+  // discovery. The last hour is left out, as above.
+  const artPlayers = await query<Raw["artPlayers"][number]>(
+    `WITH need AS (
+       SELECT d.discovered_at::DATE AS day, d.player_id,
+              count(*) FILTER (WHERE e.image_ready_at <= d.discovered_at + INTERVAL '1 hour') AS painted
+         FROM ${s}.discoveries d JOIN ${s}.elements e ON e.id = d.element_id JOIN ${s}.players p ON p.id = d.player_id
+        WHERE d.source = 'combine' AND d.discovered_at >= greatest($2::TIMESTAMPTZ, now() - INTERVAL '91 days')
+          AND d.discovered_at < now() - INTERVAL '1 hour'
+          AND NOT (e.image_status = 'ready' AND (e.image_ready_at IS NULL OR e.image_ready_at <= d.discovered_at))
+          AND e.image_status <> 'blocked' AND ${real}
+        GROUP BY 1, 2
+     )
+     SELECT day::STRING AS day, count(*)::INT4 AS players, count(*) FILTER (WHERE painted > 0)::INT4 AS given
+       FROM need GROUP BY 1 ORDER BY 1`,
+    [internal, ART_TIMES_FROM],
+  );
   // Element names only, never who reported.
   const reports = await query<Raw["reports"][number]>(
     `SELECT e.name, e.status, r.reason FROM ${s}.element_reports r JOIN ${s}.elements e ON e.id = r.element_id
@@ -963,7 +1008,7 @@ export async function collect(
     );
     neverEmpty = { from: neverEmptyFrom, yield: yields, day0 };
   }
-  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, reports, neverEmpty };
+  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, neverEmpty };
 }
 
 /** GA4, one request of three reports per day: combining users, users with a real error, users by limit. */

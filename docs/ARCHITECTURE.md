@@ -356,7 +356,8 @@ not again for a hedge or a retry.
    (default 200,000 new recipes ≈ $20; the busiest school day so far, 2026-12-01, made 44,600)
    and `IMAGE_DAILY_CAP` (default 2,000 images ≈ $10.60). `IMAGE_DAILY_CAP` is the only art
    money setting: 30 days cost at most 30 × the cap (≈ $318 at 2,000; about $260-280 expected,
-   as only school days reach it). It is **paced** through the day (see "Images"). Over budget →
+   as only school days reach it). It is **paced** through the day, and each player's first images
+   of the day are let furthest ahead of that pace (see "Images"). Over budget →
    combine of *known* recipes still works; new recipes return `budget_exhausted`; images return
    `deferred`.
    Budgets are charged only after the per-player/per-IP limits pass (and, for new players,
@@ -407,18 +408,34 @@ counter (UTC day), each against an allowance that grows through the day. With `s
 cumulative weekday share of world-first discoveries by UTC hour (GA 2026-11-16..20: 28% by
 12:00, 91% by 21:00), linear within the hour:
 
-- fresh: `IMAGE_DAILY_CAP × (share + 0.10 × (1 − share))`. The lead is 10% of the cap at 00:00
-  UTC and tapers to nothing as the day's traffic completes, so the cap lasts to 24:00 UTC (a
-  constant lead would spend it by 21:00 and leave 1-4 pm Pacific without new art);
-- backlog: `IMAGE_DAILY_CAP × max(0, share − 0.05)`.
+- fresh: `IMAGE_DAILY_CAP × (share + lead × (1 − share))` with
+  `lead = max(0, 0.45 − 0.09 × had)`, where `had` is the number of images this player has
+  already had started this UTC day: 0.45 for their first image, then 0.36, 0.27, 0.18, 0.09, and
+  0 from the sixth on, which is the plain pace line `IMAGE_DAILY_CAP × share`. The lead tapers
+  to nothing as the day's traffic completes, so the cap lasts to 24:00 UTC (a constant lead
+  would spend it early and leave 1-4 pm Pacific without new art);
+- backlog: `IMAGE_DAILY_CAP × max(0, share − 0.05)`, whatever the player has had.
 
-So fresh art may run a little ahead of pace and backlog art only spends while spending is behind
-it: the day's art lasts through US school hours (an unpaced 2,000 ran out around 12:00 UTC on
-weekdays). Per player: `image.player.hour` 30 and `image.player.day` 60 (generations started), plus `image.backlog.player.day` 20 on backlog art;
+`had` is the player's `image.player.day` count before the request (that rule counts generations
+started in either lane, since a denial refunds it; no row is 0). `/api/image` reads it as a
+scalar subquery in the statement that loads the element, so it costs no round trip. Two requests
+of one player in flight together can read the same count (a tab sends at most two at a time).
+
+So the first images of every player's day go first, a player's later images wait for the pace
+line, and backlog art only spends while spending is behind it: the day's art lasts through US
+school hours (an unpaced 2,000 ran out around 12:00 UTC on weekdays). The lead is graded because
+school-day demand is about three times the cap (about 6,000 discoveries needing art on
+2026-12-02) and one 10% lead for everyone was first come, first served: that day 31 heavy
+players took 48% of the images and 19% of the players who met an unpainted tile got none. A
+replay of the discoveries of three school days (11-30 to 12-02) under the graded lead used the
+same 2,000 images, gave every player who met an unpainted tile some art (82% on 12-02 with the
+old lead, in the same replay) and painted all of every player's first three finds (39%); at 2.5
+times that demand every player still got some. The caps below are unchanged.
+Per player: `image.player.hour` 30 and `image.player.day` 60 (generations started), plus `image.backlog.player.day` 20 on backlog art;
 per IP: `image.ip.hour` 300 and `image.ip.day` 1,500. Any denial gives the lease and the attempt
 back and answers `{state: "deferred", retryAfterMs, limited: true, lane, reason}` (`pace` |
 `budget` | `player` | `ip`); for a pace denial `retryAfterMs` is the time until the allowance
-reaches the count (at least a minute), otherwise the window end, capped at 15 minutes in the
+(for fresh art, the line of that player's `had`) reaches the count (at least a minute), otherwise the window end, capped at 15 minutes in the
 backlog lane (clients from before the lanes paused their whole art queue for that hint). A failed
 generation that can be retried answers `{state: "pending", retryAfterMs}`, like a held lease.
 
@@ -681,7 +698,12 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   players who combined on day 0, with the Google-referred share; day-0 activation of
   Google-referred and of direct new players; new players back on any of days 1-7; players first
   seen 7 or more days earlier, per school day; schools (networks with 10 or more players who
-  combined); failed model calls as a share of model calls; world-firsts painted within an hour.
+  combined); failed model calls as a share of model calls; players given art: of the players
+  who met an unpainted tile on a UTC day (a discovery by combining of an element with no ready
+  art then, blocked art aside), the share with one of those painted within an hour of the
+  discovery (normal: at least 90%; never marked under 100 such players). Until 2026-12-02 the
+  eighth row was world-firsts painted within an hour, which under a fixed image cap can only
+  fall as players grow; it is still in the `--json` output (`art_by_day`), unmarked.
   Then the last two for the latest school days (with GA's users who saw a real combine error or
   were refused by the platform rule, when the Google key in `.env` exists) and a line each for
   model hedging, server denials, element reports, cost, function calls, the lab key (daily

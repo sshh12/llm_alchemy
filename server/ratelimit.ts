@@ -35,7 +35,8 @@
 // | llm.ip.hour             | ip      | 8,000     | 1 h    | a school behind one IP: a class makes ~125-150 LLM/min     |
 // | llm.ip.day              | ip      | 25,000    | 1 d    | the largest iPad school used 70-81% of the old 6,000       |
 // | image.player.hour       | player  | 30        | 1 h    | generations actually started (not polls, not ready art,    |
-// | image.player.day        | player  | 60        | 1 d    | not deferrals); fairness: the top 10 made 69% of requests  |
+// | image.player.day        | player  | 60        | 1 d    | not deferrals); fairness: the top 10 made 69% of requests; |
+// |                         |         |           |        | the day count also sets the player's fresh lead (below)    |
 // | image.backlog.player.day| player  | 20        | 1 d    | backlog-lane art only (not discovered in the last 20 min)  |
 // | image.ip.hour           | ip      | 300       | 1 h    | binds a classroom first: ~11 starts per seat per hour for  |
 // |                         |         |           |        | 26 seats on one IP, below image.player.hour                |
@@ -67,8 +68,11 @@
 // piggybacks on a discovery; when it runs out only custom sorting stops.
 //
 // The image budget is PACED (imageBudget): its allowance rises through the UTC day with the
-// hours players discover things in, so the day's art is not spent by mid-morning. A request
-// over pace is deferred, not failed: the tile keeps its emoji placeholder and asks again later.
+// hours players discover things in, so the day's art is not spent by mid-morning. Fresh art may
+// run ahead of that pace, furthest for a player's first image of the day and not at all from
+// the sixth (freshLead, counted by image.player.day), so every player's first images go first.
+// A request over pace is deferred, not failed: the tile keeps its emoji placeholder and asks
+// again later.
 import type { ArtLane } from "../src/shared/api.ts";
 import { q, t } from "./db.ts";
 import { env } from "./env.ts";
@@ -139,7 +143,7 @@ export const BUDGETS = {
   get llm() {
     return rule("budget.llm", env.llmDailyCap, DAY);
   },
-  /** Un-paced; image generations charge the paced variant from imageBudget(lane). */
+  /** Un-paced; image generations charge the paced variant from imageBudget(lane, had). */
   get image() {
     return rule("budget.image", env.imageDailyCap, DAY);
   },
@@ -177,28 +181,40 @@ export function dayTrafficShare(nowMs: number): number {
 }
 
 /**
- * How far ahead of (or behind) the day's traffic each art lane (ArtLane, server/game/images.ts)
- * may spend, as a share of the daily cap. Fresh art starts the day 10% ahead; backlog only
- * spends while spending is at least 5% behind, so it fills quiet hours and never crowds out
- * fresh results.
+ * How far ahead of the day's traffic fresh art (ArtLane, server/game/images.ts) may spend, in
+ * percent of the daily cap: 45 for a player's first image of the UTC day, 9 less for each image
+ * already started for them (45, 36, 27, 18, 9, then none from the sixth on). So the first images
+ * of every player's day go first: with one 10% lead for all, 31 heavy players took 48% of a
+ * day's images and 19% of the players who met an unpainted tile got none (2026-12-02).
  */
-const ART_LEAD: Record<ArtLane, number> = { fresh: 0.1, backlog: -0.05 };
+const FRESH_LEAD_FIRST_PCT = 45;
+const FRESH_LEAD_STEP_PCT = 9;
+/**
+ * Backlog art only spends while spending is at least 5% of the cap behind the day's traffic, so
+ * it fills quiet hours and never crowds out fresh results.
+ */
+const BACKLOG_LEAD = -0.05;
+
+/** The fresh lead, as a share of the cap, of a player with `had` images started today. */
+const freshLead = (had: number): number => Math.max(0, FRESH_LEAD_FIRST_PCT - FRESH_LEAD_STEP_PCT * had) / 100;
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
 /**
  * The image budget as `lane` sees it: the BUDGETS.image counter with a paced allowance, where
- * share = dayTrafficShare(t):
- *   fresh:   cap × (share + lead × (1 − share))
- *   backlog: cap × max(0, share + lead)
+ * share = dayTrafficShare(t) and `had` = the images this player has had started today (the
+ * image.player.day count before this request; only the fresh lane uses it):
+ *   fresh:   cap × (share + freshLead(had) × (1 − share)), the pace line cap × share from the sixth image on
+ *   backlog: cap × max(0, share − 0.05)
  * The fresh lead tapers to nothing as the day's traffic completes, so the cap lasts to 24:00
- * UTC: a constant lead would spend it by 21:00 (share 0.9) and leave 1-4 pm Pacific without
- * new art. Both lines only rise through the day, which the retry hint (paceReachedAt) relies on.
+ * UTC: a constant lead would spend it early and leave 1-4 pm Pacific without new art. For any
+ * `had`, a line only rises through the day and never passes the cap, which the retry hint
+ * (paceReachedAt) relies on.
  */
-export function imageBudget(lane: ArtLane): Limit {
-  const lead = ART_LEAD[lane];
+export function imageBudget(lane: ArtLane, had = 0): Limit {
+  const lead = lane === "fresh" ? freshLead(had) : BACKLOG_LEAD;
   const day = BUDGETS.image;
-  const pace = (share: number) => clamp01(lead > 0 ? share + lead * (1 - share) : share + lead);
+  const pace = (share: number) => clamp01(lead >= 0 ? share + lead * (1 - share) : share + lead);
   return { ...day, allowance: (nowMs) => day.limit * pace(dayTrafficShare(nowMs)) };
 }
 

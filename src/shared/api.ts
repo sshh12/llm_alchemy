@@ -239,7 +239,8 @@ export interface ImageRequest {
 export type ArtLane = "fresh" | "backlog";
 
 /**
- * Why art was deferred. pace: the day's image budget is ahead of pace for this lane; budget: the
+ * Why art was deferred. pace: the day's image budget is ahead of pace for this lane and this
+ * player (a player's first images of the day may run further ahead); budget: the
  * day's image budget is spent; player / ip: a per-player or per-IP art limit; gave_up:
  * generation failed too often, check back much later.
  */

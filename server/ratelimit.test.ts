@@ -285,85 +285,135 @@ describe("bumpStat", () => {
 
 describe("art pacing", () => {
   const at = (iso: string) => Date.parse(iso);
-  const fresh = imageBudget("fresh");
+  /** Fresh art for a player's first image of the day (none started yet) and for their sixth. */
+  const first = imageBudget("fresh", 0);
+  const sixth = imageBudget("fresh", 5);
   const backlog = imageBudget("backlog");
+  const midnight = at("2026-11-23T00:00:00Z");
   const noon = at("2026-11-23T12:00:00Z");
 
-  it("shares the un-paced budget's counter across both lanes", () => {
+  it("shares the un-paced budget's counter across both lanes, whatever the player has had", () => {
     const now = at("2026-11-23T15:00:00Z");
-    for (const paced of [fresh, backlog]) expect(counterKey(paced, "all", now)).toBe(counterKey(BUDGETS.image, "all", now));
+    for (const paced of [first, sixth, backlog]) expect(counterKey(paced, "all", now)).toBe(counterKey(BUDGETS.image, "all", now));
   });
 
   it("weights the daily allowance by when players discover things", () => {
-    expect(dayTrafficShare(at("2026-11-23T00:00:00Z"))).toBe(0);
+    expect(dayTrafficShare(midnight)).toBe(0);
     expect(dayTrafficShare(at("2026-11-23T01:00:00Z"))).toBeCloseTo(0.03, 6);
     expect(dayTrafficShare(at("2026-11-23T00:30:00Z"))).toBeCloseTo(0.015, 6); // linear within the hour
     expect(dayTrafficShare(noon)).toBeCloseTo(0.28, 6);
     expect(dayTrafficShare(at("2026-11-23T21:00:00Z"))).toBeCloseTo(0.911, 6);
     expect(dayTrafficShare(at("2026-11-23T23:59:59.999Z"))).toBeCloseTo(1, 4);
-    // Fresh starts the day 10% of the cap ahead: 2,000 × (28% + 10% × 72%) by 12:00 UTC; backlog 5% behind.
-    expect(allowedAt(fresh, at("2026-11-23T00:00:00Z"))).toBeCloseTo(200, 6);
-    expect(allowedAt(fresh, noon)).toBeCloseTo(704, 6);
+    // A player's first image starts the day 45% of the cap ahead: 2,000 × (28% + 45% × 72%) by
+    // 12:00 UTC; their sixth is on the pace line, 2,000 × 28%; backlog is 5% behind it.
+    expect(allowedAt(first, midnight)).toBeCloseTo(900, 6);
+    expect(allowedAt(first, noon)).toBeCloseTo(1_208, 6);
+    expect(allowedAt(sixth, noon)).toBeCloseTo(560, 6);
     expect(allowedAt(backlog, noon)).toBeCloseTo(460, 6);
     expect(allowedAt(backlog, at("2026-11-23T00:30:00Z"))).toBe(0); // backlog waits for the day's traffic
   });
 
+  it("leads by 45% of the cap for a player's first image, 9 points less for each one had, none from the sixth", () => {
+    // At 00:00 UTC the day's share is 0, so the allowance is the lead alone.
+    const leads = [0, 1, 2, 3, 4, 5, 6].map((had) => allowedAt(imageBudget("fresh", had), midnight) / 2_000);
+    [0.45, 0.36, 0.27, 0.18, 0.09].forEach((lead, had) => expect(leads[had]).toBeCloseTo(lead, 12));
+    expect(leads.slice(5)).toEqual([0, 0]);
+    expect(allowedAt(imageBudget("fresh", 60), midnight)).toBe(0);
+    // With no lead the line is exactly the pace line, cap × share.
+    for (const t of [noon, at("2026-11-23T15:20:00Z"), at("2026-11-23T21:00:00Z")]) {
+      for (const had of [5, 6, 59]) expect(allowedAt(imageBudget("fresh", had), t)).toBe(2_000 * dayTrafficShare(t));
+    }
+    // Each image had lowers the line by 9% of what is left of the day: 2,000 × 9% × 72% at 12:00.
+    const atNoon = [0, 1, 2, 3, 4, 5].map((had) => allowedAt(imageBudget("fresh", had), noon));
+    atNoon.slice(1).forEach((allowed, i) => expect(atNoon[i]! - allowed).toBeCloseTo(129.6, 6));
+    // A caller that passes no count gets the first image's line.
+    expect(allowedAt(imageBudget("fresh"), noon)).toBe(allowedAt(first, noon));
+  });
+
+  it("leaves the backlog lane as it was, whatever the player has had", () => {
+    for (const t of [midnight, at("2026-11-23T02:00:00Z"), noon, at("2026-11-23T21:00:00Z"), at("2026-11-23T23:59:00Z")]) {
+      const line = 2_000 * Math.max(0, dayTrafficShare(t) - 0.05);
+      for (const had of [0, 1, 5, 6, 20]) expect(allowedAt(imageBudget("backlog", had), t)).toBeCloseTo(line, 9);
+    }
+  });
+
   it("tapers the fresh lead, so the cap is not spent before the day ends", () => {
-    // 21:00 UTC (1 pm Pacific): 2,000 × (91.1% + 10% × 8.9%). A constant lead allowed all 2,000 by now.
-    expect(allowedAt(fresh, at("2026-11-23T21:00:00Z"))).toBeCloseTo(1_839.8, 6);
-    expect(allowedAt(fresh, at("2026-11-23T23:00:00Z"))).toBeCloseTo(1_953.2, 6);
-    expect(allowedAt(fresh, at("2026-11-23T23:59:59.999Z"))).toBeCloseTo(2_000, 2);
+    // 21:00 UTC (1 pm Pacific): 2,000 × (91.1% + 45% × 8.9%). A constant 45% lead allowed all 2,000 from about 16:20.
+    expect(allowedAt(first, at("2026-11-23T21:00:00Z"))).toBeCloseTo(1_902.1, 6);
+    expect(allowedAt(first, at("2026-11-23T23:00:00Z"))).toBeCloseTo(1_971.4, 6);
+    expect(allowedAt(first, at("2026-11-23T23:59:59.999Z"))).toBeCloseTo(2_000, 2);
+    expect(allowedAt(sixth, at("2026-11-23T21:00:00Z"))).toBeCloseTo(1_822, 6);
+    expect(allowedAt(sixth, at("2026-11-23T23:59:59.999Z"))).toBeCloseTo(2_000, 2);
     expect(allowedAt(backlog, at("2026-11-23T23:59:59.999Z"))).toBeCloseTo(1_900, 2);
   });
 
-  it("only ever raises a lane's allowance through the day (the retry hint searches on it)", () => {
-    const start = at("2026-11-23T00:00:00Z");
-    for (const lane of [fresh, backlog]) {
+  it("only ever raises a line through the day and never passes the cap (the retry hint searches on it)", () => {
+    const lines = [...[0, 1, 2, 3, 4, 5, 6, 60].map((had) => imageBudget("fresh", had)), backlog];
+    for (const line of lines) {
       let prev = -1;
-      for (let t = start; t < start + DAY; t += MIN) {
-        const allowed = allowedAt(lane, t);
+      for (let t = midnight; t < midnight + DAY; t += MIN) {
+        const allowed = allowedAt(line, t);
         expect(allowed).toBeGreaterThanOrEqual(prev);
         expect(allowed).toBeLessThan(2_000);
         prev = allowed;
       }
+      expect(allowedAt(line, midnight + DAY - 1)).toBeLessThanOrEqual(2_000);
     }
   });
 
-  it("lets fresh art through at 01:00 UTC while backlog waits, deferred by pace and refunded", async () => {
+  it("puts a player's first image ahead of a heavy player's and of backlog art, deferred by pace and refunded", async () => {
     const now = at("2026-11-23T01:00:00Z");
     const key = counterKey(BUDGETS.image, "all", now);
     db.counts.set(key, 150);
-    // Fresh: 2,000 × (3% + 10% × 97%) = 254 by now.
-    expect(await hit([{ limit: imageBudget("fresh"), subject: "all" }], now)).toEqual({ ok: true });
+    // First image: 2,000 × (3% + 45% × 97%) = 933 by now.
+    expect(await hit([{ limit: imageBudget("fresh", 0), subject: "all" }], now)).toEqual({ ok: true });
     expect(db.counts.get(key)).toBe(151);
-    // Backlog is behind on the day (2,000 × (3% − 5%) < 0) and is deferred by pace, not budget.
+    // A player with five started today is on the pace line (2,000 × 3% = 60): deferred by pace, not budget.
+    const heavy = await hit([{ limit: imageBudget("fresh", 5), subject: "all" }], now);
+    expect(heavy).toMatchObject({ ok: false, limit: { name: "budget.image" }, paced: true });
+    expect(db.counts.get(key)).toBe(151); // refunded
+    // Their third image (lead 27%: 2,000 × (3% + 27% × 97%) = 583.8) still passes.
+    expect(await hit([{ limit: imageBudget("fresh", 2), subject: "all" }], now)).toEqual({ ok: true });
+    expect(db.counts.get(key)).toBe(152);
+    // Backlog is behind on the day (2,000 × (3% − 5%) < 0) and is deferred the same way.
     const r = await hit([{ limit: imageBudget("backlog"), subject: "all" }], now);
     expect(r).toMatchObject({ ok: false, limit: { name: "budget.image" }, paced: true });
-    expect(db.counts.get(key)).toBe(151); // refunded
-    // Fresh over its own pace is deferred the same way; over the cap it is a plain budget denial.
-    db.counts.set(key, 254);
-    expect(await hit([{ limit: imageBudget("fresh"), subject: "all" }], now)).toMatchObject({ ok: false, paced: true });
+    expect(db.counts.get(key)).toBe(152); // refunded
+    // A first image over its own line is deferred by pace too; over the cap it is a plain budget denial.
+    db.counts.set(key, 933);
+    expect(await hit([{ limit: imageBudget("fresh", 0), subject: "all" }], now)).toMatchObject({ ok: false, paced: true });
     db.counts.set(key, 2_000);
-    expect(await hit([{ limit: imageBudget("fresh"), subject: "all" }], now)).toEqual({ ok: false, limit: expect.objectContaining({ name: "budget.image" }), retryAfterMs: 23 * HOUR });
+    expect(await hit([{ limit: imageBudget("fresh", 0), subject: "all" }], now)).toEqual({ ok: false, limit: expect.objectContaining({ name: "budget.image" }), retryAfterMs: 23 * HOUR });
     expect(db.counts.get(key)).toBe(2_000);
   });
 
-  it("retries a paced denial when the allowance reaches the count, at least a minute out", () => {
+  it("retries a paced denial when the player's own line reaches the count, at least a minute out", () => {
     const key = counterKey(BUDGETS.image, "all", noon);
-    // Fresh allowance at 12:00 is 704 and grows 2,000 × 3% × 90% = 54/h in 12-13 UTC: 740 at 12:40.
-    const r = evaluate([{ limit: fresh, subject: "all" }], new Map([[key, 740]]), noon);
+    // A first image's line is 1,208 at 12:00 and grows 2,000 × 3% × 55% = 33/h in 12-13 UTC: 1,230 at 12:40.
+    const r = evaluate([{ limit: first, subject: "all" }], new Map([[key, 1_230]]), noon);
     if (r.ok) throw new Error("expected a denial");
     expect(r.paced).toBe(true);
     expect(r.retryAfterMs / MIN).toBeCloseTo(40, 0);
-    // 705 is reached 37 s after 12:00:30, but a paced retry is never hinted under a minute.
-    const soon = evaluate([{ limit: fresh, subject: "all" }], new Map([[key, 705]]), noon + 30_000);
+    // The pace line reaches 1,230 (61.5% of the day's traffic) at about 17:11, so a sixth image waits until then.
+    const heavy = evaluate([{ limit: sixth, subject: "all" }], new Map([[key, 1_230]]), noon);
+    if (heavy.ok) throw new Error("expected a denial");
+    expect(heavy.paced).toBe(true);
+    expect(heavy.retryAfterMs / MIN).toBeCloseTo(311.1, 0);
+    // The pace line is 560 at 12:00 and grows one a minute: 561 is reached 30 s after 12:00:30,
+    // but a paced retry is never hinted under a minute.
+    const soon = evaluate([{ limit: sixth, subject: "all" }], new Map([[key, 561]]), noon + 30_000);
     expect(soon).toMatchObject({ ok: false, retryAfterMs: MIN });
-    // Late in the day fresh art still has a time today: 1,990 is allowed from about 23:47 UTC.
+    // Late in the day fresh art still has a time today: 1,990 is allowed from about 23:39 UTC
+    // for a first image and 23:48 for a sixth.
     const evening = at("2026-11-23T21:30:00Z");
-    const tonight = evaluate([{ limit: fresh, subject: "all" }], new Map([[counterKey(BUDGETS.image, "all", evening), 1_990]]), evening);
-    if (tonight.ok) throw new Error("expected a denial");
-    expect(tonight.paced).toBe(true);
-    expect(tonight.retryAfterMs / MIN).toBeCloseTo(137.2, 0);
+    const tonight = (limit: Limit) => {
+      const denied = evaluate([{ limit, subject: "all" }], new Map([[counterKey(BUDGETS.image, "all", evening), 1_990]]), evening);
+      if (denied.ok) throw new Error("expected a denial");
+      expect(denied.paced).toBe(true);
+      return denied.retryAfterMs / MIN;
+    };
+    expect(tonight(first)).toBeCloseTo(129, 0);
+    expect(tonight(sixth)).toBeCloseTo(138.5, 0);
     // Backlog never reaches 96% of the cap today: retry at the day's end.
     const late = at("2026-11-23T23:30:00Z");
     const never = evaluate([{ limit: backlog, subject: "all" }], new Map([[counterKey(BUDGETS.image, "all", late), 1_950]]), late);
@@ -372,7 +422,8 @@ describe("art pacing", () => {
 
   it("follows IMAGE_DAILY_CAP, read lazily", () => {
     process.env.IMAGE_DAILY_CAP = "1450";
-    expect(allowedAt(imageBudget("fresh"), noon)).toBeCloseTo(1_450 * 0.352, 6);
+    expect(allowedAt(imageBudget("fresh", 0), noon)).toBeCloseTo(1_450 * 0.604, 6);
+    expect(allowedAt(imageBudget("fresh", 5), noon)).toBeCloseTo(1_450 * 0.28, 6);
     expect(imageBudget("backlog").limit).toBe(1_450);
   });
 });

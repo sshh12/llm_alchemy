@@ -1,7 +1,7 @@
 import type { Context } from "@netlify/functions";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImageResponse } from "../../src/shared/api.ts";
-import { BUDGETS, LIMITS, type Hit, type Limit } from "../ratelimit.ts";
+import { BUDGETS, LIMITS, allowedAt, counterKey, dayTrafficShare, evaluate, isBudget, type Hit, type Limit } from "../ratelimit.ts";
 import { BACKLOG_HINT_MAX_MS, FRESH_MS, deferReason, requestImage } from "./images.ts";
 
 const m = vi.hoisted(() => ({
@@ -29,6 +29,8 @@ vi.mock("./challenges.ts", async (orig) => ({ ...(await orig<typeof import("./ch
 
 const ELEMENT = "1083333177628557313";
 let discoveredAt: Date | null;
+/** The player's image.player.day counter as the statement returns it: an INT8 string, null with no row. */
+let had: string | null;
 let outcomes: unknown[][];
 
 function row() {
@@ -44,6 +46,7 @@ function row() {
     image_attempts: 0,
     leased: false,
     discovered_at: discoveredAt,
+    had,
   };
 }
 
@@ -71,6 +74,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(console, "warn").mockImplementation(() => {});
   discoveredAt = new Date(Date.now() - 60_000);
+  had = null;
   outcomes = [];
   m.hit.mockResolvedValue({ ok: true });
   m.bumpStat.mockResolvedValue(undefined);
@@ -159,6 +163,84 @@ describe("POST /api/image lanes", () => {
     });
     expect(await ask()).toMatchObject({ state: "ready" });
     expect(outcomes).toHaveLength(1);
+  });
+});
+
+describe("POST /api/image fresh lead", () => {
+  // Monday 12:00 UTC: 28% of a day's discoveries are made by now.
+  const NOW = Date.parse("2026-12-07T12:00:00Z");
+  const cap = BUDGETS.image.limit;
+  const share = dayTrafficShare(NOW);
+  const budgetKey = counterKey(BUDGETS.image, "all", NOW);
+  const lastHits = () => m.hit.mock.calls.at(-1)![0] as Hit[];
+  /** What the paced budget of a request allows now, for a player whose counter row reads `count`. */
+  const allowance = async (count: string | null) => {
+    had = count;
+    await ask();
+    return allowedAt(lastHits().find((h) => isBudget(h.limit))!.limit, NOW);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    discoveredAt = new Date(NOW - 60_000);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reads the images the player has had started today from their image.player.day counter, with the element", async () => {
+    await ask();
+    const [sql, params] = m.db.mock.calls.find(([text]) => /SELECT e\.id, e\.name/.test(text as string))! as [string, unknown[]];
+    expect(sql).toMatch(/\(SELECT c\.count FROM \S+\.counters c WHERE c\.key = \$3\) AS had/);
+    expect(params).toEqual([ELEMENT, "77", "rl:image.player.day:77:20794"]); // 2026-12-07 is UTC day 20,794
+    // It is the row the request then charges for this player.
+    const charged = lastHits().find((h) => h.limit === LIMITS.imagePlayerDay)!;
+    expect(counterKey(charged.limit, charged.subject, NOW)).toBe(params[2]);
+    expect(m.db).toHaveBeenCalledTimes(3); // the element, the lease and the outcome: no extra round trip
+  });
+
+  it("allows a player's first image while the day is ahead of pace for a player who has had six", async () => {
+    // 900 of the day's 2,000 are used: ahead of the pace line (560), behind a first image's line (1,208).
+    const counts = new Map([[budgetKey, 901]]);
+    m.hit.mockImplementation(async (hits: Hit[]) => evaluate(hits.filter((h) => isBudget(h.limit)), counts, Date.now()));
+    expect(await ask()).toMatchObject({ state: "ready" });
+    expect(m.bumpStat).toHaveBeenCalledWith("art:fresh:started");
+    had = "6";
+    const deferred = await ask();
+    expect(deferred).toMatchObject({ state: "deferred", limited: true, lane: "fresh", reason: "pace" });
+    // The hint is when the pace line reaches 901 (45.05% of the day's traffic): about 15:16 UTC.
+    if (deferred.state !== "deferred") throw new Error("expected a deferral");
+    expect(deferred.retryAfterMs / 60_000).toBeCloseTo(196.5, 0);
+    expect(m.bumpStat).toHaveBeenCalledWith("art:fresh:deferred_pace");
+    expect(m.paintElement).toHaveBeenCalledTimes(1);
+    // With the cap itself spent it is the budget for everyone, until the UTC day ends.
+    counts.set(budgetKey, cap + 1);
+    had = null;
+    expect(await ask()).toEqual({ state: "deferred", retryAfterMs: 12 * 3_600_000, limited: true, lane: "fresh", reason: "budget" });
+  });
+
+  it("follows the plain pace line from the sixth image on", async () => {
+    expect(await allowance("4")).toBeCloseTo(cap * (share + 0.09 * (1 - share)), 6); // the fifth image: still 9% ahead
+    expect(await allowance("5")).toBe(cap * share);
+    expect(await allowance("6")).toBe(cap * share);
+    expect(await allowance("59")).toBe(cap * share);
+  });
+
+  it("counts a missing counter row as no image yet", async () => {
+    const first = cap * (share + 0.45 * (1 - share));
+    expect(await allowance(null)).toBeCloseTo(first, 6);
+    expect(await allowance("0")).toBeCloseTo(first, 6);
+    expect(await allowance("1")).toBeCloseTo(cap * (share + 0.36 * (1 - share)), 6);
+  });
+
+  it("leaves backlog art and the per-player and per-IP charges as they were", async () => {
+    discoveredAt = new Date(NOW - 2 * FRESH_MS);
+    for (const count of [null, "6"]) expect(await allowance(count)).toBeCloseTo(cap * (share - 0.05), 6);
+    expect(names(lastHits().map((h) => h.limit))).toEqual(["image.player.hour", "image.player.day", "image.backlog.player.day", "image.ip.hour", "image.ip.day", "budget.image"]);
+    const subjects = lastHits().map((h) => h.subject);
+    expect([subjects.slice(0, 3), subjects[3] === subjects[4], subjects[5]]).toEqual([["77", "77", "77"], true, "all"]);
   });
 });
 
