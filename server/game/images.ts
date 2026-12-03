@@ -6,8 +6,10 @@
 // somewhere. backlog: anything else (old library tiles). Both lanes charge the same paced image
 // budget (server/ratelimit.ts imageBudget), but fresh may run ahead of pace (furthest for a
 // player's first image of the day, not at all from the sixth) while backlog only spends when
-// spending is behind it, under a small per-player backlog cap. A denial is a "deferred" reply:
-// the tile keeps its emoji placeholder and the client asks again later.
+// spending is behind it, under a small per-player backlog cap. The budget's limit is the day's
+// image cap (imageCapToday): what model calls leave of the OpenAI budget, IMAGE_DAILY_CAP at
+// most. A denial is a "deferred" reply: the tile keeps its emoji placeholder and the client asks
+// again later.
 import type { Context } from "@netlify/functions";
 import { z } from "zod";
 import type { ArtDeferReason, ArtLane, ImageResponse } from "../../src/shared/api.ts";
@@ -16,7 +18,7 @@ import { imgPath, newImageKey, putArt } from "../blobs.ts";
 import { safetyId } from "../crypto.ts";
 import { q, q1, t } from "../db.ts";
 import { BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
-import { LIMITS, bumpStat, counterKey, hit, imageBudget, type HitResult } from "../ratelimit.ts";
+import { LIMITS, bumpStat, counterKey, hit, imageBudget, imageCapToday, type HitResult } from "../ratelimit.ts";
 import { requirePlayer } from "../session.ts";
 import { getChallenge, plausibleDays, tiersFor } from "./challenges.ts";
 import { isElementId } from "./dto.ts";
@@ -127,13 +129,16 @@ export async function requestImage(req: Request, context: Context): Promise<Resp
   // That makes image.player.day, read with the element above, the images this player has had
   // started today, which sets how far ahead of pace their fresh art may spend.
   const ip = ipHash(clientIp(req, context));
+  // The day's image cap: what model calls leave of the OpenAI budget. Kept in memory for the UTC
+  // day, so this is a round trip only on an instance's first generation of the day; never throws.
+  const cap = await imageCapToday();
   const allowed = await hit([
     { limit: LIMITS.imagePlayerHour, subject: player.id },
     { limit: LIMITS.imagePlayerDay, subject: player.id },
     ...(lane === "backlog" ? [{ limit: LIMITS.imageBacklogPlayerDay, subject: player.id }] : []),
     { limit: LIMITS.imageIpHour, subject: ip },
     { limit: LIMITS.imageIpDay, subject: ip },
-    { limit: imageBudget(lane, Number(el.had ?? 0)), subject: "all" },
+    { limit: imageBudget(lane, Number(el.had ?? 0), cap), subject: "all" },
   ]);
   if (!allowed.ok) {
     const reason = deferReason(allowed);

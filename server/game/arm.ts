@@ -16,7 +16,8 @@
  * scripts/analytics/checkin.test.ts fails when the flag is on with no start day. Switching it off
  * again is edits 1 and 3: the start day stays, so the check-in keeps its reads.
  * Once on, a used second answer can be a brand-new element (the daily stat "neh:new"): those are
- * extra world-firsts against the same daily art cap (IMAGE_DAILY_CAP).
+ * extra world-firsts against the same daily art cap, and its second asks come out of the OpenAI
+ * budget that sets that cap (server/ratelimit.ts imageCapToday).
  */
 export const NEVER_EMPTY = { enabled: false, digit: 30 };
 

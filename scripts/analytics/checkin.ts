@@ -14,9 +14,11 @@
 //   8 players given art: of the players who met an unpainted tile on a UTC day (they discovered,
 //     by combining, an element with no ready art), those with one painted within an hour
 // then rows 7 and 8 for the last school days (with GA's users who saw a real combine error and
-// users refused by the platform rate limit, when the Google key in .env exists), and one line
-// each for model hedging, server denials, element reports, cost, function calls, the lab key
-// and "Your school today".
+// users refused by the platform rate limit, when the Google key in .env exists; under row 8 the
+// images used of the day's cap, the caps on a line of their own once the OpenAI budget has
+// lowered one, with "!" on a day at the floor), and one line each for model hedging, server
+// denials, element reports, cost (it says so when that budget lowered a shown day's image cap),
+// function calls, the lab key and "Your school today".
 // Last, the "never empty-handed" experiment: one line while it is off, and its reads by arm once
 // NEVER_EMPTY_FROM below is set.
 // --json also writes what the page is built from: every week, cohorts by day, referrer class and
@@ -30,15 +32,17 @@
 // arms). Player metrics exclude crawlers (acq_ua_class = 'bot'), throwaway
 // players left empty through a transfer code or lab key (switched_away_at) and internal players:
 // ANALYTICS_INTERNAL_PLAYERS in .env, a comma-separated list of players.public_id values. New
-// players also exclude the legacy backfill. The image cap printed is IMAGE_DAILY_CAP from .env
-// (default 2,000): keep it equal to the Netlify setting.
+// players also exclude the legacy backfill. The image cap printed for a day is what the server's
+// rule gives for it (server/ratelimit.ts imageCapFor), with IMAGE_DAILY_CAP and OPENAI_DAILY_USD
+// from .env (defaults 2,000 and 16.5): keep them equal to the Netlify settings.
 import "../lib/env.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type pg from "pg";
-import { env } from "../../server/env.ts";
+import { IMAGE_DAILY_FLOOR, IMAGE_USD, LLM_CALL_USD, env } from "../../server/env.ts";
 import { NEVER_EMPTY } from "../../server/game/arm.ts";
+import { imageCapFor } from "../../server/ratelimit.ts";
 import { isMain, runMain } from "../lib/cli.ts";
 import { createPool, resolveSchema } from "../lib/db.ts";
 import { type GaReport, gaRows, googleClient, hasGoogleKey } from "./google.ts";
@@ -50,9 +54,6 @@ const DAY = 24 * HOUR;
 const LOCAL_DAYS_FROM = "2026-11-09";
 /** First full UTC day with elements.image_ready_at (migration 0008). */
 const ART_TIMES_FROM = "2026-11-23";
-/** OpenAI unit prices: server/ai/image.ts (816x816, low quality) and server/ai/llm.ts (cached prompt). */
-const IMAGE_USD = 0.0053;
-const LLM_CALL_USD = 0.0001;
 /** Netlify Functions Level 1: function calls per site per month (docs/ARCHITECTURE.md "Stack"). */
 const FUNCTION_CALLS_PER_MONTH = 2_000_000;
 /** School days in the "last school days" block. */
@@ -371,8 +372,11 @@ type SchoolDay = Checkin["days"][number];
 
 const ART_RULE = /^(image\.|budget\.image)/;
 
-/** Everything the page and --json hold, as of `nowMs`. */
-export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: number }) {
+/**
+ * Everything the page and --json hold, as of `nowMs`. `imageCap` and `openaiDailyUsd` are the
+ * server's IMAGE_DAILY_CAP and OPENAI_DAILY_USD.
+ */
+export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: number; openaiDailyUsd: number }) {
   const today = dayOf(nowMs);
   const through = lastLocalDay(nowMs);
   const utcThrough = addDays(today, -1);
@@ -403,6 +407,12 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       return llmDay(day, b.llm!, recipes.get(day) ?? 0, fizzles, counters, firstLlmStat !== undefined && day > firstLlmStat && counters.size > 0);
     });
   const llmOn = new Map(llm.map((x) => [x.day, x]));
+  // A second ask of never empty-handed is a model call that budget.llm does not count.
+  const modelCallsOn = (day: string): number => (budgets.get(day)?.llm ?? 0) + (stats.get(day)?.get("neh:reask") ?? 0);
+  // A UTC day's image cap, as the server set it (server/ratelimit.ts imageCapFor): what the
+  // busiest of the 7 days before it leaves of the OpenAI budget. A day with no row counts as 0.
+  const busiestBefore = (day: string): number => Math.max(...[1, 2, 3, 4, 5, 6, 7].map((i) => modelCallsOn(addDays(day, -i))));
+  const imageCapOn = (day: string): number => imageCapFor(busiestBefore(day), opts.imageCap, opts.openaiDailyUsd);
   const art = raw.worldFirsts.map((x) => ({ day: x.day, world_firsts: x.n, painted_1h: x.painted, painted_1h_pct: pct(x.painted, x.n) }));
   const artOn = new Map(art.map((x) => [x.day, x]));
   const artPlayers = raw.artPlayers.map((x) => ({ day: x.day, players_needing_art: x.players, players_given_art: x.given, players_given_art_pct: pct(x.given, x.players) }));
@@ -468,6 +478,7 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       world_firsts: artOn.get(day)?.world_firsts ?? null,
       painted_1h_pct: artOn.get(day)?.painted_1h_pct ?? null,
       images_used: budgets.get(day)?.image ?? null,
+      image_cap: imageCapOn(day),
     };
   });
 
@@ -502,12 +513,19 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
 
   const inappropriate = raw.reports.filter((r) => r.reason === "inappropriate");
 
-  // Sort scoring (budget.jev) is left out: server/env.ts prices it only as a range. A second ask
-  // of never empty-handed is a model call that budget.llm does not count.
+  // Sort scoring (budget.jev) is left out: server/env.ts prices it only as a range.
   const costDays = Array.from({ length: 7 }, (_, i) => addDays(utcThrough, i - 6));
   const images = sum(costDays.map((d) => budgets.get(d)?.image ?? 0));
-  const modelCalls = sum(costDays.map((d) => (budgets.get(d)?.llm ?? 0) + (stats.get(d)?.get("neh:reask") ?? 0)));
+  const modelCalls = sum(costDays.map(modelCallsOn));
   const usd = images * IMAGE_USD + modelCalls * LLM_CALL_USD;
+  // The image cap of every UTC day from the first with model calls through today (today's is
+  // already fixed: it rests on complete days), and the shown school day with the lowest cap, the
+  // latest of them, when the OpenAI budget lowered it.
+  const capDays: { day: string; busiest_model_calls: number; image_cap: number }[] = [];
+  for (let d = llm[0]?.day; d !== undefined && d <= today; d = addDays(d, 1)) capDays.push({ day: d, busiest_model_calls: busiestBefore(d), image_cap: imageCapOn(d) });
+  const lowered = days.filter((d) => d.image_cap < opts.imageCap);
+  const lowest = Math.min(...lowered.map((d) => d.image_cap));
+  const lowestCap = lowered.findLast((d) => d.image_cap === lowest) ?? null;
 
   // Lab keys and "Your school today", from the daily stats of the same seven days; each is null
   // until one of its stats is counted.
@@ -567,6 +585,7 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     local_days_through: through,
     utc_days_through: utcThrough,
     image_daily_cap: opts.imageCap,
+    image_daily_floor: IMAGE_DAILY_FLOOR,
     plan,
     weeks,
     days,
@@ -588,6 +607,10 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       model_call_usd: LLM_CALL_USD,
       total_usd: Math.round(100 * usd) / 100,
       per_30_days_usd: Math.round((usd * 30) / 7),
+      /** OPENAI_DAILY_USD: model calls come first and a day's images get what is left of it. */
+      openai_daily_usd: opts.openaiDailyUsd,
+      /** The shown school day whose image cap that budget lowered the most; null when it lowered none. */
+      image_cap_lowered: lowestCap ? { day: lowestCap.day, image_cap: lowestCap.image_cap } : null,
     },
     function_calls: {
       month: today.slice(0, 7),
@@ -655,6 +678,11 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     /** World-firsts painted within an hour, by UTC day: here only, no longer on the page. */
     art_by_day: art,
     budgets_by_day: [...budgets].sort(byKey).map(([day, used]) => ({ day, ...used })),
+    /**
+     * The image cap of each UTC day through today (server/ratelimit.ts imageCapFor), with the
+     * model calls it comes from: the most of any of the 7 days before it.
+     */
+    image_cap_by_day: capDays,
     /** The server's stat counters by family (the name's first part): denied, fizzle, art, pow, llm. */
     stats: statRows,
     ga_by_day: raw.ga,
@@ -678,6 +706,8 @@ interface Line<T> {
   show: (v: number) => string;
   /** The normal range, given the median of the reference columns (null when there are none). */
   normal?: (reference: number | null) => NormalRange | null;
+  /** How the range reads in the Normal column, when not as rangeText gives it. */
+  normalText?: string;
   /** Columns whose value may be marked; every column when absent. */
   marks?: (x: T) => boolean;
   /** Columns shown with "~". */
@@ -705,7 +735,7 @@ function cellsOf<T>(line: Line<T>, columns: readonly T[], reference: readonly T[
     const text = line.show(v);
     return { text: text + (line.partial?.(x) ? "~" : ""), mark: range !== null && fresh(x) && (line.marks?.(x) ?? true) && outside(printed(text), range) };
   });
-  return [{ text: line.label }, ...values, { text: range ? rangeText(range, line.show) : line.normal ? "no reference yet" : "" }];
+  return [{ text: line.label }, ...values, { text: range ? (line.normalText ?? rangeText(range, line.show)) : line.normal ? "no reference yet" : "" }];
 }
 
 /** Align rows of cells: the first and last columns to the left, the values to the right with a slot for "!". */
@@ -749,7 +779,15 @@ const dayLines = (c: Checkin): Line<SchoolDay>[] => [
       ]
     : []),
   { label: GIVEN_ART, value: (d) => d.players_given_art_pct, show: pc0, normal: () => NORMAL.playersGivenArt, marks: (d) => (d.players_needing_art ?? 0) >= MIN_RATE_N },
-  { label: `    images used of ${int(c.image_daily_cap)}`, value: (d) => d.images_used, show: int },
+  // The images used, of the day's cap. While no shown day's cap is below IMAGE_DAILY_CAP that is
+  // one line; once the OpenAI budget has lowered one, the caps get a line of their own, marked
+  // on a day at the floor.
+  ...(c.days.some((d) => d.image_cap < c.image_daily_cap)
+    ? [
+        { label: "    images used", value: (d: SchoolDay) => d.images_used, show: int },
+        { label: "    of the day's image cap", value: (d: SchoolDay) => d.image_cap, show: int, normal: () => ({ min: c.image_daily_floor + 1 }), normalText: `above ${int(c.image_daily_floor)}` },
+      ]
+    : [{ label: `    images used of ${int(c.image_daily_cap)}`, value: (d: SchoolDay) => d.images_used, show: int }]),
 ];
 
 /** A count, a median or a rate to one decimal, without a trailing ".0"; "-" for no data. */
@@ -837,8 +875,10 @@ export function render(c: Checkin): string {
   const names = r.inappropriate_elements.map((e) => (e.status === "active" ? e.name : `${e.name} (${e.status})`)).join(", ");
   out.push(`Element reports, last 7 days: ${r.reports === 0 ? "none" : r.inappropriate === 0 ? `${r.reports}, none marked inappropriate` : `${r.reports}, ${r.inappropriate} marked inappropriate: ${names}`}.`);
   const k = c.cost;
+  const low = k.image_cap_lowered;
   out.push(
-    `Cost, ${md(k.from)} to ${md(k.to)}: ${int(k.images)} images at $${k.image_usd} and ${int(k.model_calls)} model calls at about $${k.model_call_usd} come to $${k.total_usd.toFixed(2)}, about $${int(k.per_30_days_usd)} per 30 days, excluding sort scoring.`,
+    `Cost, ${md(k.from)} to ${md(k.to)}: ${int(k.images)} images at $${k.image_usd} and ${int(k.model_calls)} model calls at about $${k.model_call_usd} come to $${k.total_usd.toFixed(2)}, about $${int(k.per_30_days_usd)} per 30 days, excluding sort scoring.` +
+      (low ? ` OpenAI budget $${k.openai_daily_usd.toFixed(2)} a day: model calls come first, so the image cap was ${int(low.image_cap)} on ${md(low.day)}.` : ""),
   );
   const f = c.function_calls;
   // Until the data reaches back 30 days, the share of the allowance is the rate of the days it has.
@@ -1065,7 +1105,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const checkin = build({ ...fromDb, ga, gaNote }, nowMs, { weeks, imageCap: env.imageDailyCap });
+  const checkin = build({ ...fromDb, ga, gaNote }, nowMs, { weeks, imageCap: env.imageDailyCap, openaiDailyUsd: env.openaiDailyUsd });
   console.log(render(checkin));
   if (values.json) {
     const file = path.resolve(values.json);

@@ -220,7 +220,7 @@ describe("the page", () => {
     ],
     gaNote: null,
   };
-  const opts = { weeks: 4, imageCap: 2_000 };
+  const opts = { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 };
   const checkin = build(raw, now, opts);
   const lines = (page: string) => page.split("\n").map((l) => l.replace(/\s+/g, " ").trim());
   const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], neverEmpty: null, ga: null, gaNote: null };
@@ -278,6 +278,12 @@ describe("the page", () => {
       { day: "2026-12-08", name: "denied:llm.player.day", n: 90 },
     ]);
     expect(checkin.budgets_by_day.at(-1)).toEqual({ day: "2026-12-08", llm: 8_000, image: 1_500 });
+    // 12,000 model calls on the busiest day leave more than 2,000 images: no day's cap is lowered.
+    expect(checkin.days.map((d) => d.image_cap)).toEqual(Array(5).fill(2_000));
+    expect(checkin.cost).toMatchObject({ openai_daily_usd: 16.5, image_cap_lowered: null });
+    expect([checkin.image_daily_cap, checkin.image_daily_floor]).toEqual([2_000, 500]);
+    expect(checkin.image_cap_by_day.map((x) => x.day.slice(5))).toEqual(["11-30", "12-01", "12-02", "12-03", "12-04", "12-05", "12-06", "12-07", "12-08", "12-09"]);
+    expect(checkin.image_cap_by_day.at(-1)).toEqual({ day: "2026-12-09", busiest_model_calls: 12_000, image_cap: 2_000 }); // today's cap is already fixed
     expect(JSON.stringify(checkin)).not.toContain("770011"); // the per-player counter key
   });
 
@@ -325,6 +331,109 @@ describe("the page", () => {
       "Note: Wed 11-18 had 40 active players, 33% of the school days around it. If schools were closed, add it to CLOSURES in scripts/analytics/checkin.ts.",
       "Note: Failed model calls through 12-03 are derived: calls minus new recipes minus fizzles.",
     ]);
+  });
+
+  describe("the image cap under the OpenAI budget", () => {
+    /** The two lines under row 8 of the school days. */
+    const artLines = (page: string[]) => {
+      const row8 = page.findLastIndex((l) => l.startsWith("8 Players given art"));
+      return page.slice(row8 + 1, row8 + 3);
+    };
+    const costLine = (page: string[]) => page.find((l) => l.startsWith("Cost, "))!;
+    const plain = "Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring.";
+
+    it("shows each day's cap once model calls have lowered one, and says so on the cost line", () => {
+      // 75,000 model calls on 12-03 leave 1,698 images a day from 12-04. On 12-07, 90,000 charged
+      // calls and 10,000 second asks leave 1,226 from 12-08.
+      const busy: Raw = {
+        ...raw,
+        counters: [
+          ...raw.counters,
+          budget("llm", "2026-12-03", 75_000),
+          budget("llm", "2026-12-07", 90_000),
+          stat("neh:reask", "2026-12-07", 10_000),
+          budget("image", "2026-12-04", 1_698),
+          budget("image", "2026-12-07", 1_698),
+          budget("image", "2026-12-08", 1_200),
+        ],
+      };
+      const c = build(busy, now, opts);
+      expect(c.days.map((d) => [d.day.slice(5), d.images_used, d.image_cap])).toEqual([
+        ["12-02", 2_000, 2_000],
+        ["12-03", 2_000, 2_000],
+        ["12-04", 1_698, 1_698],
+        ["12-07", 1_698, 1_698],
+        ["12-08", 1_200, 1_226],
+      ]);
+      expect(c.image_cap_by_day.map((x) => [x.day.slice(5), x.busiest_model_calls, x.image_cap])).toEqual([
+        ["11-30", 0, 2_000], // no earlier day has a row
+        ["12-01", 10_000, 2_000],
+        ["12-02", 10_000, 2_000],
+        ["12-03", 10_000, 2_000],
+        ["12-04", 75_000, 1_698],
+        ["12-05", 75_000, 1_698],
+        ["12-06", 75_000, 1_698],
+        ["12-07", 75_000, 1_698],
+        ["12-08", 100_000, 1_226],
+        ["12-09", 100_000, 1_226],
+      ]);
+      expect(c.cost.image_cap_lowered).toEqual({ day: "2026-12-08", image_cap: 1_226 });
+      const page = lines(render(c));
+      expect(artLines(page)).toEqual(["images used 2,000 2,000 1,698 1,698 1,200", "of the day's image cap 2,000 2,000 1,698 1,698 1,226 above 500"]);
+      expect(costLine(page)).toMatch(/ excluding sort scoring\. OpenAI budget \$16\.50 a day: model calls come first, so the image cap was 1,226 on 12-08\.$/);
+    });
+
+    it("marks a day whose cap is at the floor", () => {
+      // 138,448 calls leave 500.98 images: the floor of 500. One call fewer leaves 501.
+      const withCalls = (calls: number) => build({ ...raw, counters: [...raw.counters, budget("llm", "2026-12-07", calls), budget("image", "2026-12-08", 480)] }, now, opts);
+      const page = lines(render(withCalls(138_448)));
+      expect(artLines(page)).toEqual(["images used 2,000 2,000 2,000 2,000 480", "of the day's image cap 2,000 2,000 2,000 2,000 500 ! above 500"]);
+      expect(costLine(page)).toMatch(/ so the image cap was 500 on 12-08\.$/);
+      expect(lines(render(withCalls(900_000)))).toContain("of the day's image cap 2,000 2,000 2,000 2,000 500 ! above 500");
+      expect(lines(render(withCalls(138_447)))).toContain("of the day's image cap 2,000 2,000 2,000 2,000 501 above 500");
+      // The mark sits in the day's column, like every other.
+      const table = render(withCalls(138_448)).split("\n");
+      const capLine = table.find((l) => l.startsWith("    of the day's image cap"))!;
+      expect(capLine.indexOf(" !")).toBe(table.find((l) => l.startsWith("School day (UTC)"))!.indexOf("12-08") + 5);
+    });
+
+    it("looks at the 7 days before each day, and names the latest day with the lowest cap", () => {
+      // A busy 11-30 lowers the caps of 12-01 to 12-07. From 12-08 it is more than 7 days back.
+      const past = build({ ...raw, counters: [...raw.counters, budget("llm", "2026-11-30", 75_000)] }, now, opts);
+      expect(past.days.map((d) => d.image_cap)).toEqual([1_698, 1_698, 1_698, 1_698, 2_000]);
+      expect(past.cost.image_cap_lowered).toEqual({ day: "2026-12-07", image_cap: 1_698 });
+      expect(costLine(lines(render(past)))).toMatch(/ so the image cap was 1,698 on 12-07\.$/);
+      // The lowest cap is named, not the latest lowered one.
+      const both = build({ ...raw, counters: [...raw.counters, budget("llm", "2026-11-26", 100_000), budget("llm", "2026-12-04", 75_000)] }, now, opts);
+      expect(both.days.map((d) => d.image_cap)).toEqual([1_226, 1_226, 2_000, 1_698, 1_698]);
+      expect(both.cost.image_cap_lowered).toEqual({ day: "2026-12-03", image_cap: 1_226 });
+    });
+
+    it("leaves the page as it was while no shown day's cap is lowered", () => {
+      const page = lines(render(checkin));
+      expect(artLines(page)).toEqual(["images used of 2,000 2,000 2,000 2,000 2,000 1,500", ""]);
+      expect(costLine(page)).toBe(plain);
+      // A day with no earlier model calls at all has the whole cap.
+      expect(build(empty, now, opts).days.map((d) => d.image_cap)).toEqual(Array(5).fill(2_000));
+      expect(build(empty, now, opts).image_cap_by_day).toEqual([]);
+      // Today's cap (12-09) is not a shown day: 100,000 calls on 12-08 change nothing on the page.
+      const today = build({ ...raw, counters: [...raw.counters, budget("llm", "2026-12-08", 100_000)] }, now, opts);
+      expect(today.image_cap_by_day.at(-1)).toEqual({ day: "2026-12-09", busiest_model_calls: 100_000, image_cap: 1_226 });
+      expect(today.cost.image_cap_lowered).toBeNull();
+      expect(lines(render(today))).toContain("images used of 2,000 2,000 2,000 2,000 2,000 1,500");
+    });
+
+    it("uses the cap and the budget it is given", () => {
+      // $8 a day: 10,000 calls leave (8 − 1.00) / 0.0053 = 1,320 images, 12,000 leave 1,283.
+      const tight = build(raw, now, { ...opts, openaiDailyUsd: 8 });
+      expect(tight.days.map((d) => d.image_cap)).toEqual([1_320, 1_320, 1_320, 1_320, 1_283]);
+      expect(costLine(lines(render(tight)))).toBe(`${plain} OpenAI budget $8.00 a day: model calls come first, so the image cap was 1,283 on 12-08.`);
+      // IMAGE_DAILY_CAP 1,000: nothing is lowered, and 1,000 is the cap the line names.
+      const small = build(raw, now, { ...opts, imageCap: 1_000 });
+      expect(small.days.map((d) => d.image_cap)).toEqual(Array(5).fill(1_000));
+      expect(small.cost.image_cap_lowered).toBeNull();
+      expect(lines(render(small))).toContain("images used of 1,000 2,000 2,000 2,000 2,000 1,500");
+    });
   });
 
   it("keeps the value columns in line", () => {
@@ -484,7 +593,7 @@ describe("the queries", () => {
 describe("never empty-handed and the lab key", () => {
   // Wednesday 2026-12-09, 15:00 UTC: local days are complete through Tuesday 12-08.
   const now = at("2026-12-09T15:00:00Z");
-  const opts = { weeks: 4, imageCap: 2_000 };
+  const opts = { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 };
   const index = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY;
   const stat = (name: string, day: string, count: number) => ({ key: `stat:${name}:${index(day)}`, count });
   const lines = (page: string) => page.split("\n").map((l) => l.replace(/\s+/g, " ").trim());

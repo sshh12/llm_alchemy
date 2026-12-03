@@ -353,13 +353,24 @@ not again for a hedge or a retry.
    (the platform rule) as `platform`.
 3. Global budgets, each per UTC day: `JEV_DAILY_CAP` (default 2,500,000 Jev questions ≈ $10-13;
    when it runs out only custom sort stops, everything else keeps working), `LLM_DAILY_CAP`
-   (default 200,000 new recipes ≈ $20; the busiest school day so far, 2026-12-01, made 44,600)
-   and `IMAGE_DAILY_CAP` (default 2,000 images ≈ $10.60). `IMAGE_DAILY_CAP` is the only art
-   money setting: 30 days cost at most 30 × the cap (≈ $318 at 2,000; about $260-280 expected,
-   as only school days reach it). It is **paced** through the day, and each player's first images
-   of the day are let furthest ahead of that pace (see "Images"). Over budget →
+   (default 200,000 new recipes ≈ $20; the busiest school day so far, 2026-12-02, made 57,492)
+   and `IMAGE_DAILY_CAP` (default 2,000 images ≈ $10.60). `IMAGE_DAILY_CAP` is the most a
+   day's art can cost: 30 days cost at most 30 × the cap (≈ $318 at 2,000; about $260-280
+   expected, as only school days reach it). It is **paced** through the day, and each player's
+   first images of the day are let furthest ahead of that pace (see "Images"). Over budget →
    combine of *known* recipes still works; new recipes return `budget_exhausted`; images return
    `deferred`.
+   **OpenAI spend is held at about `OPENAI_DAILY_USD`** (default $16.50 a UTC day, about what
+   2026-12-02 cost: 57,492 model calls at about $0.0001 and 2,000 images at $0.0053). Model
+   calls come first: they are the game itself, they grow with players, and nothing holds them
+   back for this budget. Images get what is left, so a day's image cap is
+   `clamp(floor((OPENAI_DAILY_USD − calls × 0.0001) / 0.0053), 500, IMAGE_DAILY_CAP)`, where
+   `calls` is the most model calls of any of the 7 complete UTC days before it (`imageCapFor`
+   in `server/ratelimit.ts`; see "Images"): 2,000 images up to 59,000 calls, 1,698 at 75,000,
+   1,226 at 100,000, and the floor of 500 from about 138,500 calls, where a day can cost up to
+   $2.65 more than the budget. The limit is graceful: art thins out, tiles keep their emoji,
+   and no combine is refused for it. It follows the days before, so a day busier than any of
+   those 7 costs more than the budget that day and the cap is lower from the next.
    Budgets are charged only after the per-player/per-IP limits pass (and, for new players,
    after the PoW salt is spent), and a budget denial refunds every counter of that request
    (budgets and per-player/per-IP alike), so rejected requests never consume them. Budget rows
@@ -404,17 +415,47 @@ fades it in. Tiles use `/.netlify/images?url=<img>&w=192&h=192&fit=contain` and 
 the lease, a request is put in a lane: **fresh** if this player discovered the element in the last
 20 minutes (`discoveries.discovered_at`, so a client can't jump the queue) or it is a challenge
 target that is "today" somewhere; **backlog** otherwise. Both lanes charge the one `budget.image`
-counter (UTC day), each against an allowance that grows through the day. With `share` = the
+counter (UTC day), each against an allowance that grows through the day. With `cap` = the day's
+image cap (below; `IMAGE_DAILY_CAP` unless model calls leave less) and `share` = the
 cumulative weekday share of world-first discoveries by UTC hour (GA 2026-11-16..20: 28% by
 12:00, 91% by 21:00), linear within the hour:
 
-- fresh: `IMAGE_DAILY_CAP × (share + lead × (1 − share))` with
+- fresh: `cap × (share + lead × (1 − share))` with
   `lead = max(0, 0.45 − 0.09 × had)`, where `had` is the number of images this player has
   already had started this UTC day: 0.45 for their first image, then 0.36, 0.27, 0.18, 0.09, and
-  0 from the sixth on, which is the plain pace line `IMAGE_DAILY_CAP × share`. The lead tapers
+  0 from the sixth on, which is the plain pace line `cap × share`. The lead tapers
   to nothing as the day's traffic completes, so the cap lasts to 24:00 UTC (a constant lead
   would spend it early and leave 1-4 pm Pacific without new art);
-- backlog: `IMAGE_DAILY_CAP × max(0, share − 0.05)`, whatever the player has had.
+- backlog: `cap × max(0, share − 0.05)`, whatever the player has had.
+
+**The day's cap** (`imageCapFor` and `imageCapToday` in `server/ratelimit.ts`). Model calls and
+images share one OpenAI budget, `OPENAI_DAILY_USD` ($16.50 a UTC day). Model calls are always
+paid first and images get what is left:
+
+    cap = clamp(floor((OPENAI_DAILY_USD − calls × LLM_CALL_USD) / IMAGE_USD), IMAGE_DAILY_FLOOR, IMAGE_DAILY_CAP)
+
+with `LLM_CALL_USD` 0.0001, `IMAGE_USD` 0.0053 and `IMAGE_DAILY_FLOOR` 500 (constants in
+`server/env.ts`, which the check-in shares). `calls` is the largest daily model-call count of
+the 7 complete UTC days before the day, a day's count being its `budget.llm` counter plus its
+`neh:reask` stat (a second ask is a model call that `budget.llm` does not count). So the cap is
+2,000 up to 59,000 calls (the busiest day so far, 2026-12-02, had 57,492: nothing changed when
+this shipped), 1,698 at 75,000, 1,226 at 100,000, and the floor of 500 from about 138,500. The
+floor keeps every player's first image possible, at up to 500 × $0.0053 = $2.65 a day over
+the budget, and never lifts a cap above `IMAGE_DAILY_CAP`. Complete earlier days keep the cap
+constant through a UTC day (the lines above and their retry hints need a fixed cap), and the
+7-day maximum keeps a quiet weekend from raising Monday's cap. The price of looking back is
+one day's lag: a day with more model calls than any of the 7 before it costs more than the
+budget that day (75,000 calls after a busiest day of 57,492: $7.50 + $10.60 = $18.10), and
+the cap is lower from the next day. Model calls themselves are never limited by this budget:
+above 165,000 a day they alone cost more than $16.50, and `LLM_DAILY_CAP` stays their only
+stop.
+`/api/image` gets the cap just before it charges. One statement reads the 14 counter rows
+(`SELECT key, count … WHERE key = ANY($1)`) and the answer is kept in memory for the rest of
+the UTC day, so a warm function instance reads once a day and other requests pay no round
+trip. A failed read never fails the request: it logs a warning and uses the instance's last
+answer, or `IMAGE_DAILY_CAP` when it has none, and the next request reads again. The cap is
+the `limit` of the paced budget, so the lines scale with it, a request over a line is deferred
+with reason `pace`, and one past the cap with reason `budget` until 24:00 UTC.
 
 `had` is the player's `image.player.day` count before the request (that rule counts generations
 started in either lane, since a denial refunds it; no row is 0). `/api/image` reads it as a
@@ -461,9 +502,10 @@ latency is `image_ready_at − created_at` (world-firsts) or `− discoveries.di
 **Apply migration 0008 before deploying the code that writes it** (the endpoint falls back to
 an update without the column, so a late migration loses timestamps, never art).
 
-Changing `IMAGE_DAILY_CAP` moves the day's allowance line at once: raising it frees art
-immediately; lowering it can leave spending above the new line, which defers art until the line
-catches up or the UTC day ends.
+Changing `IMAGE_DAILY_CAP`, or `OPENAI_DAILY_USD` while it sets the day's cap, moves the day's
+allowance line at once: raising it frees art immediately; lowering it can leave spending above
+the new line, which defers art until the line catches up or the UTC day ends. A cap that model
+calls lower takes effect at 00:00 UTC, when the day's count starts from zero.
 
 ## Legacy migration (idempotent)
 
@@ -720,9 +762,17 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   apart (16-29 Nov) while the medians agreed. The counters line reads "Second asks: N made, N
   of them used (X%), N of those for a brand-new element; N first answers kept, N of them with
   no second ask (a slow first answer)". The cost line counts second asks as model calls, since
-  `budget.llm` does not. `-- --json <file>` also writes the data the page is built from
-  (`lab_key.failed`, `school_today`, and under `never_empty.counters` the keys `new` and
-  `not_asked`, which was `no_time`). `npm run analytics:pull` is the on-demand deep
+  `budget.llm` does not. Under row 8 of the school days the page gives the images used of
+  each day's cap (see "Images"; the same `imageCapFor`, over the counters it already loads):
+  one line, "images used of 2,000", while no shown day's cap is below `IMAGE_DAILY_CAP`.
+  Once model calls have lowered one, the caps get a line of their own ("of the day's image
+  cap"), with "!" on a day at the floor of 500, and the cost line ends "OpenAI budget $16.50 a
+  day: model calls come first, so the image cap was N on <day>." (the lowest cap shown, on
+  its latest day). `-- --json <file>` also writes the data the page is built from
+  (`lab_key.failed`, `school_today`, the image cap as `days[].image_cap`, `image_cap_by_day`
+  for every UTC day through today and `cost.image_cap_lowered`, and under
+  `never_empty.counters` the keys `new` and `not_asked`, which was `no_time`).
+  `npm run analytics:pull` is the on-demand deep
   dive: GA4, Search Console and Bing into about a dozen JSON files under the gitignored
   `.analytics/`, for a question that needs traffic, funnel or search detail.
 - **Server (ground truth for retention; ad blockers can't hide it).** Migrations 0006 and 0007.
@@ -876,4 +926,5 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
 | `DB_SCHEMA` | `alchemy` (default) or `alchemy_e2e`. |
 | `AI_MODE` | `live` (default) or `mock` (forbidden in production). |
 | `LLM_DAILY_CAP`, `IMAGE_DAILY_CAP`, `PLAYER_DAILY_CAP`, `JEV_DAILY_CAP`, `POW_BITS` | Optional overrides. Defaults (`server/env.ts`): 200,000, 2,000, 20,000, 2,500,000 and 16. |
+| `OPENAI_DAILY_USD` | Optional override, default 16.5: OpenAI dollars per UTC day for model calls and images together. Model calls come first and the day's image cap is what they leave, between 500 and `IMAGE_DAILY_CAP` (see "Images"). A value that is not a positive number is ignored. The check-in reads it from `.env`, so keep that equal to the Netlify setting. |
 | `SCHOOL_MIN_FLEET` | Tests only (`env.schoolTestFleet`); **honoured only when `DB_SCHEMA` is exactly `alchemy_e2e`**, and never when `CONTEXT=production`. When set there, a network counts as a school once that many players have combined on it today, whatever the weekday and their devices, and the school lookups are not cached. The E2E env sets `1`; unset, or any other schema, is the real rule (see "Your school today"). |

@@ -62,10 +62,15 @@
 //
 // Global budgets (all players): new recipes LLM_DAILY_CAP (200,000/UTC day ≈ $20 at one model
 // call each, more when calls are hedged, in theory four times that; see server/env.ts), images
-// IMAGE_DAILY_CAP (2,000/UTC day ≈ $10.60, the only art money setting; see server/env.ts), new
-// players PLAYER_DAILY_CAP (20,000/UTC day), and custom-sort scoring JEV_DAILY_CAP (2,500,000 Jev
+// IMAGE_DAILY_CAP at most (2,000/UTC day ≈ $10.60; see server/env.ts), new players
+// PLAYER_DAILY_CAP (20,000/UTC day), and custom-sort scoring JEV_DAILY_CAP (2,500,000 Jev
 // questions/UTC day ≈ $10-13), charged by /api/sort and by the sort score /api/combine
 // piggybacks on a discovery; when it runs out only custom sorting stops.
+//
+// Model calls and images share one OpenAI budget, OPENAI_DAILY_USD ($16.50 a UTC day). Model
+// calls come first and are never held back for it; a day's image cap is what they leave
+// (imageCapFor, read once a day per instance by imageCapToday), between IMAGE_DAILY_FLOOR (500)
+// and IMAGE_DAILY_CAP.
 //
 // The image budget is PACED (imageBudget): its allowance rises through the UTC day with the
 // hours players discover things in, so the day's art is not spent by mid-morning. Fresh art may
@@ -75,7 +80,7 @@
 // again later.
 import type { ArtLane } from "../src/shared/api.ts";
 import { q, t } from "./db.ts";
-import { env } from "./env.ts";
+import { IMAGE_DAILY_FLOOR, IMAGE_USD, LLM_CALL_USD, env } from "./env.ts";
 import { errors } from "./http.ts";
 
 export interface Limit {
@@ -143,7 +148,10 @@ export const BUDGETS = {
   get llm() {
     return rule("budget.llm", env.llmDailyCap, DAY);
   },
-  /** Un-paced; image generations charge the paced variant from imageBudget(lane, had). */
+  /**
+   * Un-paced, at the most a day can have. Image generations charge its counter through
+   * imageBudget(lane, had, cap): paced, with the day's cap (imageCapToday) as the limit.
+   */
   get image() {
     return rule("budget.image", env.imageDailyCap, DAY);
   },
@@ -155,6 +163,62 @@ export const BUDGETS = {
     return rule("budget.jev", env.jevDailyCap, DAY);
   },
 };
+
+// ---------------------------------------------------------------- the day's image cap
+
+/** A day's image cap looks at the model calls of this many complete UTC days before it. */
+const IMAGE_CAP_DAYS = 7;
+
+/**
+ * The image cap of a UTC day under the OpenAI budget (server/env.ts openaiDailyUsd). Model calls
+ * are always paid first and images get what is left:
+ *   clamp(floor((OPENAI_DAILY_USD − calls × LLM_CALL_USD) / IMAGE_USD), IMAGE_DAILY_FLOOR, IMAGE_DAILY_CAP)
+ * where `calls` is the most model calls of any of the 7 complete UTC days before that day.
+ * Complete days keep the cap constant through the day (the pacing below needs a fixed cap), and
+ * the 7-day maximum keeps a quiet weekend from raising Monday's cap. A day busier than all 7
+ * before it still costs more than the budget, and lowers the cap from the next day. The floor
+ * keeps every player's first image possible, at up to 500 × IMAGE_USD = $2.65 a day over the
+ * budget, and never lifts a cap above IMAGE_DAILY_CAP. A count that is not a finite number
+ * gives IMAGE_DAILY_CAP. `cap` and `usd` are the two settings, for a caller that holds its own
+ * (scripts/analytics/checkin.ts).
+ */
+export function imageCapFor(maxCallsOfPrior7Days: number, cap = env.imageDailyCap, usd = env.openaiDailyUsd): number {
+  if (!Number.isFinite(maxCallsOfPrior7Days)) return cap;
+  // 1e-6 of an image absorbs float noise, so an exact division (2,000 at 59,000 calls) is not floored one low.
+  const left = Math.floor((usd - Math.max(0, maxCallsOfPrior7Days) * LLM_CALL_USD) / IMAGE_USD + 1e-6);
+  return Math.min(cap, Math.max(IMAGE_DAILY_FLOOR, left));
+}
+
+/** What imageCapToday last read, and the UTC day it read it for. */
+let capRead: { day: number; calls: number } | null = null;
+
+/**
+ * Today's image cap (imageCapFor). A day's model calls are its budget.llm counter plus its
+ * "neh:reask" stat (a second ask is a model call that budget.llm does not count). The rows of
+ * the 7 days before today are read in one statement and the result is kept in memory for the
+ * rest of the UTC day, so a warm instance reads once a day. Never throws: a failed read logs a
+ * warning and answers from the last read, or with IMAGE_DAILY_CAP when there is none, and the
+ * next call reads again.
+ */
+export async function imageCapToday(nowMs = Date.now()): Promise<number> {
+  const day = windowOf(nowMs, DAY).index;
+  if (capRead?.day === day) return imageCapFor(capRead.calls);
+  try {
+    const llm = BUDGETS.llm;
+    const keys = Array.from({ length: IMAGE_CAP_DAYS }, (_, i) => {
+      const at = nowMs - (i + 1) * DAY;
+      return [counterKey(llm, "all", at), statKey("neh:reask", at)] as const;
+    });
+    const rows = await q<{ key: string; count: string }>(`SELECT key, count FROM ${t("counters")} WHERE key = ANY($1::STRING[])`, [keys.flat()]);
+    const counts = new Map(rows.map((r) => [r.key, Number(r.count)]));
+    const calls = Math.max(...keys.map(([charged, reasks]) => (counts.get(charged) ?? 0) + (counts.get(reasks) ?? 0)));
+    capRead = { day, calls };
+    return imageCapFor(calls);
+  } catch (e) {
+    console.warn("[ratelimit] image cap read failed", (e as Error).message);
+    return capRead ? imageCapFor(capRead.calls) : env.imageDailyCap;
+  }
+}
 
 // ---------------------------------------------------------------- art pacing
 
@@ -201,7 +265,8 @@ const freshLead = (had: number): number => Math.max(0, FRESH_LEAD_FIRST_PCT - FR
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
 /**
- * The image budget as `lane` sees it: the BUDGETS.image counter with a paced allowance, where
+ * The image budget as `lane` sees it: the BUDGETS.image counter with `cap` as its limit and a
+ * paced allowance. `cap` is the day's cap (imageCapToday; IMAGE_DAILY_CAP when not given),
  * share = dayTrafficShare(t) and `had` = the images this player has had started today (the
  * image.player.day count before this request; only the fresh lane uses it):
  *   fresh:   cap × (share + freshLead(had) × (1 − share)), the pace line cap × share from the sixth image on
@@ -209,13 +274,12 @@ const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
  * The fresh lead tapers to nothing as the day's traffic completes, so the cap lasts to 24:00
  * UTC: a constant lead would spend it early and leave 1-4 pm Pacific without new art. For any
  * `had`, a line only rises through the day and never passes the cap, which the retry hint
- * (paceReachedAt) relies on.
+ * (paceReachedAt) relies on; so does the cap being the same all day.
  */
-export function imageBudget(lane: ArtLane, had = 0): Limit {
+export function imageBudget(lane: ArtLane, had = 0, cap = env.imageDailyCap): Limit {
   const lead = lane === "fresh" ? freshLead(had) : BACKLOG_LEAD;
-  const day = BUDGETS.image;
   const pace = (share: number) => clamp01(lead >= 0 ? share + lead * (1 - share) : share + lead);
-  return { ...day, allowance: (nowMs) => day.limit * pace(dayTrafficShare(nowMs)) };
+  return { ...BUDGETS.image, limit: cap, allowance: (nowMs) => cap * pace(dayTrafficShare(nowMs)) };
 }
 
 // ---------------------------------------------------------------- counting
@@ -384,9 +448,14 @@ export async function enforce(hits: Hit[], nowMs = Date.now()): Promise<void> {
   throw isBudget(r.limit) ? errors.budgetExhausted(r.retryAfterMs, r.limit.name) : errors.rateLimited(r.retryAfterMs, r.limit.name);
 }
 
+/** The counters key of the daily stat `name` on the UTC day of `nowMs`. */
+export function statKey(name: string, nowMs: number): string {
+  return `stat:${name}:${windowOf(nowMs, DAY).index}`;
+}
+
 /**
  * Add `n` to the daily stat `name`: counters key `stat:<name>:<UTC day index>` (days since the
- * epoch), kept until 90 days after that day. Names: "denied:<rule>" (every limit/budget
+ * epoch; statKey), kept until 90 days after that day. Names: "denied:<rule>" (every limit/budget
  * denial), "fizzle:<reason>", "llm:<event>" and "llm:fail:<kind>" (server/game/combine.ts),
  * "art:<lane>:<outcome>", "pow:issued|redeemed:<audience>", "feed:hidden" (names the "Fresh from
  * the lab" filter skipped, added on each 60 s cache refresh per instance: server/game/players.ts
@@ -403,7 +472,7 @@ export async function bumpStat(name: string, n = 1, nowMs = Date.now()): Promise
     await q(
       `INSERT INTO ${t("counters")} AS c (key, count, expires_at) VALUES ($1, $2, $3)
        ON CONFLICT (key) DO UPDATE SET count = c.count + excluded.count`,
-      [`stat:${name}:${day.index}`, n, new Date(day.endsAt + HISTORY_MS).toISOString()],
+      [statKey(name, nowMs), n, new Date(day.endsAt + HISTORY_MS).toISOString()],
     );
   } catch (e) {
     console.warn("[stats] bump failed", name, (e as Error).message);

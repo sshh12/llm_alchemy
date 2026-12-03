@@ -13,6 +13,23 @@ function int(name: string, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+/** A positive, finite number; anything else is the fallback. */
+function positive(name: string, fallback: number): number {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/** OpenAI unit prices: server/ai/image.ts (816x816, low quality) and server/ai/llm.ts (cached prompt). */
+export const IMAGE_USD = 0.0053;
+export const LLM_CALL_USD = 0.0001;
+/**
+ * The fewest images a UTC day's cap can come to under the OpenAI budget (openaiDailyUsd below),
+ * so that every player's first image stays possible however many model calls there are. From
+ * about 138,500 calls a day the cap sits here and the day can cost up to 500 × IMAGE_USD = $2.65
+ * more than the budget.
+ */
+export const IMAGE_DAILY_FLOOR = 500;
+
 export const env = {
   get databaseUrl() {
     return req("DATABASE_URL");
@@ -49,7 +66,7 @@ export const env = {
    * New combinations per UTC day across all players, not model calls: one combination can make
    * up to four (first, hedge, corrective retry, its hedge) at ≈ $0.0001 each. So the cap costs
    * about $20 a day at one call each, more in slow windows when calls are hedged, and in theory
-   * four times that. The busiest school day so far made 44,600 (2026-12-01), and reaching the
+   * four times that. The busiest school day so far made 57,492 (2026-12-02), and reaching the
    * cap stops every new combination until 00:00 UTC.
    */
   get llmDailyCap() {
@@ -60,14 +77,28 @@ export const env = {
     return int("JEV_DAILY_CAP", 2_500_000);
   },
   /**
-   * Image generations per UTC day (≈ $0.0053 each, so 2,000 ≈ $10.60/day): the only art money
-   * setting, so 30 days cost at most 30 × the cap (≈ $318 at 2,000; about $260-280 expected, as
-   * only school days reach it). Paced by when players discover things (server/ratelimit.ts
+   * The most image generations a UTC day can have (≈ $0.0053 each, so 2,000 ≈ $10.60/day), so 30
+   * days of art cost at most 30 × the cap (≈ $318 at 2,000; about $260-280 expected, as only
+   * school days reach it). A day's own cap is lower once model calls leave less of the OpenAI
+   * budget (openaiDailyUsd below). Paced by when players discover things (server/ratelimit.ts
    * imageBudget), so the day's art lasts through US school hours instead of running out around
    * 12:00 UTC.
    */
   get imageDailyCap() {
     return int("IMAGE_DAILY_CAP", 2_000);
+  },
+  /**
+   * OpenAI dollars per UTC day for model calls and images together: $16.50 is about what the
+   * busiest day so far cost (2026-12-02: 57,492 model calls, $5.75, and 2,000 images, $10.60).
+   * Model calls come first (they are the game itself and are never held back for this) and
+   * images get what is left. A day's image cap (server/ratelimit.ts imageCapFor) is
+   *   clamp(floor((OPENAI_DAILY_USD − calls × LLM_CALL_USD) / IMAGE_USD), IMAGE_DAILY_FLOOR, IMAGE_DAILY_CAP)
+   * where `calls` is the most model calls of any of the 7 complete UTC days before it: 2,000
+   * images up to 59,000 calls, 1,698 at 75,000, 1,226 at 100,000, and the floor of 500 from
+   * about 138,500.
+   */
+  get openaiDailyUsd() {
+    return positive("OPENAI_DAILY_USD", 16.5);
   },
   /**
    * New-player proof-of-work difficulty (only player creation asks for it). 16 bits is ~0.05 s mean

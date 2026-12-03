@@ -10,6 +10,8 @@ import {
   evaluate,
   hit,
   imageBudget,
+  imageCapFor,
+  statKey,
   windowOf,
   type Limit,
 } from "./ratelimit.ts";
@@ -64,6 +66,7 @@ beforeEach(() => {
   db.statements.length = 0;
   db.refunds.length = 0;
   delete process.env.IMAGE_DAILY_CAP;
+  delete process.env.OPENAI_DAILY_USD;
 });
 
 describe("fixed windows", () => {
@@ -280,6 +283,61 @@ describe("bumpStat", () => {
     const key = `stat:fizzle:validation:${Math.floor(now / DAY)}`;
     expect(db.counts.get(key)).toBe(3);
     expect(db.expires.get(key)).toBe("2027-02-21T00:00:00.000Z");
+    // statKey names the same row, for readers of a stat (imageCapToday).
+    expect(statKey("fizzle:validation", now)).toBe(key);
+    expect(statKey("neh:reask", now - DAY)).toBe(`stat:neh:reask:${Math.floor(now / DAY) - 1}`);
+  });
+});
+
+describe("the day's image cap", () => {
+  it("gives images what the busiest day's model calls leave of the OpenAI budget", () => {
+    expect(imageCapFor(0)).toBe(2_000);
+    expect(imageCapFor(57_492)).toBe(2_000); // the busiest day so far leaves 2,028
+    expect(imageCapFor(59_000)).toBe(2_000); // $5.90 of calls leave exactly $10.60, not 1,999.99…
+    expect(imageCapFor(59_001)).toBe(1_999);
+    expect(imageCapFor(75_000)).toBe(1_698); // $9.00 / $0.0053
+    expect(imageCapFor(100_000)).toBe(1_226); // $6.50 / $0.0053
+    expect(imageCapFor(138_447)).toBe(501);
+    for (const calls of [138_448, 138_500, 138_501, 165_000, 200_000, 1e9]) expect(imageCapFor(calls)).toBe(500);
+  });
+
+  it("is never above the cap or below the floor, and only falls as calls grow", () => {
+    let prev = 2_000;
+    for (let calls = -1_000; calls <= 300_000; calls += 53) {
+      const cap = imageCapFor(calls);
+      expect(Number.isInteger(cap)).toBe(true);
+      expect(cap).toBeGreaterThanOrEqual(500);
+      expect(cap).toBeLessThanOrEqual(prev);
+      prev = cap;
+    }
+    expect(imageCapFor(-5)).toBe(2_000);
+    expect(imageCapFor(74_999.5)).toBe(1_698);
+  });
+
+  it("gives the cap for a count that is not a finite number", () => {
+    for (const calls of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) expect(imageCapFor(calls)).toBe(2_000);
+    expect(imageCapFor(Number.NaN, 1_450)).toBe(1_450);
+  });
+
+  it("follows IMAGE_DAILY_CAP and OPENAI_DAILY_USD, read lazily", () => {
+    process.env.IMAGE_DAILY_CAP = "1450";
+    expect([0, 75_000, 100_000].map((calls) => imageCapFor(calls))).toEqual([1_450, 1_450, 1_226]);
+    // The floor never lifts a day above IMAGE_DAILY_CAP.
+    process.env.IMAGE_DAILY_CAP = "300";
+    expect([0, 200_000].map((calls) => imageCapFor(calls))).toEqual([300, 300]);
+    delete process.env.IMAGE_DAILY_CAP;
+    process.env.OPENAI_DAILY_USD = "20";
+    expect([75_000, 100_000, 200_000].map((calls) => imageCapFor(calls))).toEqual([2_000, 1_886, 500]);
+    process.env.OPENAI_DAILY_USD = "12.5";
+    expect(imageCapFor(57_492)).toBe(1_273);
+    // Not a positive, finite number: the default, $16.50.
+    for (const bad of ["", "0", "-5", "abc", "Infinity", "16,5"]) {
+      process.env.OPENAI_DAILY_USD = bad;
+      expect(imageCapFor(100_000)).toBe(1_226);
+    }
+    // A caller with its own settings (the check-in) passes them.
+    expect(imageCapFor(12_000, 2_000, 8)).toBe(1_283);
+    expect(imageCapFor(12_000, 1_000, 8)).toBe(1_000);
   });
 });
 
@@ -425,5 +483,85 @@ describe("art pacing", () => {
     expect(allowedAt(imageBudget("fresh", 0), noon)).toBeCloseTo(1_450 * 0.604, 6);
     expect(allowedAt(imageBudget("fresh", 5), noon)).toBeCloseTo(1_450 * 0.28, 6);
     expect(imageBudget("backlog").limit).toBe(1_450);
+  });
+
+  describe("with the day's cap at 1,226 (100,000 model calls on the busiest day)", () => {
+    const CAP = 1_226;
+    const lowFirst = imageBudget("fresh", 0, CAP);
+    const lowSixth = imageBudget("fresh", 5, CAP);
+    const lowBacklog = imageBudget("backlog", 0, CAP);
+
+    it("makes the cap the limit of the same counter", () => {
+      expect(CAP).toBe(imageCapFor(100_000));
+      for (const paced of [lowFirst, lowSixth, lowBacklog]) {
+        expect(paced).toMatchObject({ name: "budget.image", limit: 1_226, windowMs: DAY });
+        expect(counterKey(paced, "all", noon)).toBe(counterKey(BUDGETS.image, "all", noon));
+      }
+      expect(BUDGETS.image.limit).toBe(2_000); // the un-paced budget stays at the most a day can have
+      expect(imageBudget("fresh", 0, imageCapFor(0))).toMatchObject({ limit: 2_000 });
+    });
+
+    it("scales every line: the same share of the cap at the same time of day", () => {
+      expect(allowedAt(lowFirst, midnight)).toBeCloseTo(551.7, 6); // 1,226 × 45%
+      expect(allowedAt(lowFirst, noon)).toBeCloseTo(740.504, 6); // 1,226 × (28% + 45% × 72%)
+      expect(allowedAt(lowSixth, noon)).toBeCloseTo(343.28, 6); // 1,226 × 28%
+      expect(allowedAt(lowBacklog, noon)).toBeCloseTo(281.98, 6); // 1,226 × (28% − 5%)
+      expect(allowedAt(lowBacklog, at("2026-11-23T00:30:00Z"))).toBe(0);
+      for (const t of [midnight, at("2026-11-23T02:00:00Z"), noon, at("2026-11-23T15:20:00Z"), at("2026-11-23T21:00:00Z"), at("2026-11-23T23:59:00Z")]) {
+        for (const had of [0, 1, 2, 3, 4, 5, 6, 60]) {
+          expect(allowedAt(imageBudget("fresh", had, CAP), t) / CAP).toBeCloseTo(allowedAt(imageBudget("fresh", had), t) / 2_000, 12);
+          expect(allowedAt(imageBudget("backlog", had, CAP), t) / CAP).toBeCloseTo(allowedAt(imageBudget("backlog", had), t) / 2_000, 12);
+        }
+      }
+    });
+
+    it("keeps the graded lead of a player's first images", () => {
+      const leads = [0, 1, 2, 3, 4, 5, 6].map((had) => allowedAt(imageBudget("fresh", had, CAP), midnight) / CAP);
+      [0.45, 0.36, 0.27, 0.18, 0.09].forEach((lead, had) => expect(leads[had]).toBeCloseTo(lead, 12));
+      expect(leads.slice(5)).toEqual([0, 0]);
+      for (const had of [5, 6, 59]) expect(allowedAt(imageBudget("fresh", had, CAP), noon)).toBe(CAP * dayTrafficShare(noon));
+    });
+
+    it("only ever raises a line through the day and never passes the cap", () => {
+      const lines = [...[0, 1, 2, 3, 4, 5, 6, 60].map((had) => imageBudget("fresh", had, CAP)), lowBacklog];
+      for (const line of lines) {
+        let prev = -1;
+        for (let t = midnight; t < midnight + DAY; t += MIN) {
+          const allowed = allowedAt(line, t);
+          expect(allowed).toBeGreaterThanOrEqual(prev);
+          expect(allowed).toBeLessThan(CAP);
+          prev = allowed;
+        }
+        expect(allowedAt(line, midnight + DAY - 1)).toBeLessThanOrEqual(CAP);
+      }
+      expect(allowedAt(lowFirst, at("2026-11-23T23:59:59.999Z"))).toBeCloseTo(CAP, 2);
+    });
+
+    it("defers by pace below the cap and by budget once it is spent, with the hint of the scaled line", async () => {
+      const key = counterKey(BUDGETS.image, "all", noon);
+      // 700 used at 12:00: behind a first image's line (740.5), ahead of the pace line (343.3).
+      db.counts.set(key, 700);
+      expect(await hit([{ limit: lowFirst, subject: "all" }], noon)).toEqual({ ok: true });
+      expect(await hit([{ limit: lowSixth, subject: "all" }], noon)).toMatchObject({ ok: false, limit: { name: "budget.image", limit: 1_226 }, paced: true });
+      expect(db.counts.get(key)).toBe(701); // refunded
+      // The 1,226th image is the day's last: the next is a budget denial until 24:00 UTC, though 2,000 would only be over pace.
+      db.counts.set(key, 1_226);
+      expect(await hit([{ limit: lowFirst, subject: "all" }], noon)).toEqual({ ok: false, limit: expect.objectContaining({ name: "budget.image", limit: 1_226 }), retryAfterMs: 12 * HOUR });
+      expect(await hit([{ limit: imageBudget("fresh", 0), subject: "all" }], noon)).toMatchObject({ ok: false, paced: true });
+      expect(db.counts.get(key)).toBe(1_226);
+      expect(stat("denied:budget.image", noon)).toBe(3);
+      // A paced hint is when the scaled line reaches the count: half the cap is half the day's
+      // traffic, at about 15:46 UTC, whatever the cap.
+      const half = (limit: Limit, count: number) => {
+        const r = evaluate([{ limit, subject: "all" }], new Map([[key, count]]), noon);
+        if (r.ok) throw new Error("expected a denial");
+        expect(r.paced).toBe(true);
+        return r.retryAfterMs / MIN;
+      };
+      expect(half(lowSixth, 613)).toBeCloseTo(226.2, 0);
+      expect(half(sixth, 1_000)).toBeCloseTo(226.2, 0);
+      // A first image's line (1,226 × 60.4% at 12:00) reaches 800 at about 14:08.
+      expect(half(lowFirst, 800)).toBeCloseTo(127.8, 0);
+    });
   });
 });
