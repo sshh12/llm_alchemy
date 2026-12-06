@@ -2,7 +2,7 @@
 // unknown ones (or legacy recipes whose result was quarantined) ask the LLM, then store
 // the element + recipe + discovery atomically. With an active custom sort, a new discovery is
 // also scored for it (best-effort, capped at SORT_PIGGYBACK_MS) so the client needs no extra call.
-// The "never empty-handed" experiment (neverEmpty; switched off in ./arm.ts) asks the model a
+// The "never empty-handed" experiment (neverEmpty; its switch is in ./arm.ts) asks the model a
 // second time when a never-tried mix answers with something the player already owns.
 import type { Context } from "@netlify/functions";
 import type pg from "pg";

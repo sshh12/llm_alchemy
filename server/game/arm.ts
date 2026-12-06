@@ -10,8 +10,8 @@
  *   1. `enabled: true` here;
  *   2. NEVER_EMPTY_FROM in scripts/analytics/checkin.ts: the first local day that begins with it
  *      on (the check-in reads the arms from that day);
- *   3. the one test that pins the shipped state, "ships switched off, on the digit at index 30"
- *      in ./arm.test.ts.
+ *   3. the one test that pins the shipped state ("ships switched on" or "off", on the digit at
+ *      index 30) in ./arm.test.ts.
  * Every other test sets the flag itself or follows these two values, and
  * scripts/analytics/checkin.test.ts fails when the flag is on with no start day. Switching it off
  * again is edits 1 and 3: the start day stays, so the check-in keeps its reads.
@@ -19,7 +19,7 @@
  * extra world-firsts against the same daily art cap, and its second asks come out of the OpenAI
  * budget that sets that cap (server/ratelimit.ts imageCapToday).
  */
-export const NEVER_EMPTY = { enabled: false, digit: 30 };
+export const NEVER_EMPTY = { enabled: true, digit: 30 };
 
 export type Arm = "control" | "treatment";
 

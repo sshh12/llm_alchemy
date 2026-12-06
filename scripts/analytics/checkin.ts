@@ -65,7 +65,7 @@ const LAST_DAYS = 5;
  * NEVER_EMPTY.enabled is (server/game/arm.ts lists what switching on takes). Null while it has
  * never run: its two queries are then skipped. It stays set once the experiment is off again.
  */
-export const NEVER_EMPTY_FROM: string | null = null;
+export const NEVER_EMPTY_FROM: string | null = "2026-12-07";
 /** Its stop dates: the first read, then the decision. */
 const NEVER_EMPTY_STOPS = ["2026-12-18", "2027-02-26"] as const;
 /** The arm of a players row `p`, as armOf gives it (server/game/arm.ts): an odd hex digit is treatment. */

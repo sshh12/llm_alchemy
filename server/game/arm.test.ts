@@ -8,8 +8,8 @@ const idWith = (d: string, rest = "0") => {
 };
 
 describe("armOf", () => {
-  it("ships switched off, on the digit at index 30", () => {
-    expect(NEVER_EMPTY).toEqual({ enabled: false, digit: 30 });
+  it("ships switched on, on the digit at index 30", () => {
+    expect(NEVER_EMPTY).toEqual({ enabled: true, digit: 30 });
   });
 
   it("is treatment exactly when the hex digit at the index is odd", () => {

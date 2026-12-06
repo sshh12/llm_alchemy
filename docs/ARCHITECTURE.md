@@ -154,7 +154,7 @@ are latency, in windows just after the top of the hour (off-peak every call answ
   new question hedged the same way, while at least 2.5 s of the deadline remain
   (`MIN_CORRECTIVE_MS`). A second invalid answer is `fizzled`.
 - A provider failure, or no time left, is 503 `ai_unavailable`; nothing is saved.
-- **Second ask** ("never empty-handed", an experiment that is **switched off**: `NEVER_EMPTY` in
+- **Second ask** ("never empty-handed", an experiment, **switched on** since the deploy of 2026-12-06 UTC, read from local day 2026-12-07: `NEVER_EMPTY` in
   `server/game/arm.ts`). When on, for players whose public id has an odd hex digit at index 30
   (`armOf`; a pure function of the id, so nothing is stored), a never-tried mix whose answer is
   an element the player already owns is asked once more with that answer on the avoid list
@@ -184,7 +184,7 @@ are latency, in windows just after the top of the hour (off-peak every call answ
   **Switching it on is three edits, made together**: `NEVER_EMPTY.enabled = true` in
   `server/game/arm.ts`; `NEVER_EMPTY_FROM` in `scripts/analytics/checkin.ts` set to the first
   local day that begins after the deploy (see "Analytics"); and the one test that pins the
-  shipped state, "ships switched off, on the digit at index 30" in `server/game/arm.test.ts`.
+  shipped state ("ships switched on" or "off", on the digit at index 30) in `server/game/arm.test.ts`.
   `scripts/analytics/checkin.test.ts` fails when the flag is on with no start day. Switching
   it off again is the first and third edit: the start day stays, so the check-in keeps its
   reads.
