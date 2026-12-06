@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { ApiFailure, combine, setTransport } from "./api.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiFailure, COMBINE_RETRY_MS, combine, setTransport } from "./api.ts";
 
 const failWith = async (res: Response): Promise<ApiFailure> => {
   setTransport(async () => res);
@@ -30,5 +30,78 @@ describe("API failures", () => {
     const f = await failWith(new Response("oops", { status: 502 }));
     expect(f).toMatchObject({ code: "server_error" });
     expect(f.limit).toBeUndefined();
+  });
+});
+
+describe("combine: one quiet retry when no reply arrived", () => {
+  const req = { ids: ["1", "2"], clientDate: "2026-12-07" };
+  const ok = () => new Response(JSON.stringify({ result: { id: "9" } }), { status: 200, headers: { "content-type": "application/json" } });
+  const dropped = () => Promise.reject(new TypeError("Failed to fetch"));
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("sends a dropped request once more after the wait and returns its answer", async () => {
+    vi.useFakeTimers();
+    const replies = [dropped, async () => ok()];
+    let calls = 0;
+    setTransport(() => replies[calls++]!());
+    const out = combine(req);
+    await vi.advanceTimersByTimeAsync(COMBINE_RETRY_MS - 1);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(out).resolves.toMatchObject({ result: { id: "9" } });
+    expect(calls).toBe(2);
+  });
+
+  it("asks at most twice", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    setTransport(() => (calls++, dropped()));
+    const out = combine(req).catch((e: unknown) => e as ApiFailure);
+    await vi.advanceTimersByTimeAsync(COMBINE_RETRY_MS);
+    expect(await out).toMatchObject({ code: "network" });
+    expect(calls).toBe(2);
+  });
+
+  it("does not retry an answered failure, or when the browser is offline", async () => {
+    let calls = 0;
+    setTransport(async () => (calls++, new Response("oops", { status: 502 })));
+    await expect(combine(req)).rejects.toMatchObject({ code: "server_error" });
+    expect(calls).toBe(1);
+
+    vi.stubGlobal("navigator", { onLine: false });
+    calls = 0;
+    setTransport(() => (calls++, dropped()));
+    await expect(combine(req)).rejects.toMatchObject({ code: "network" });
+    expect(calls).toBe(1);
+  });
+
+  it("does not retry a timeout", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    setTransport((_path, init) => {
+      calls++;
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+    });
+    const out = combine(req).catch((e: unknown) => e as ApiFailure);
+    await vi.advanceTimersByTimeAsync(15_000 + COMBINE_RETRY_MS);
+    expect(await out).toMatchObject({ code: "timeout" });
+    expect(calls).toBe(1);
+  });
+
+  it("does not retry a cancelled request", async () => {
+    let calls = 0;
+    const ctrl = new AbortController();
+    setTransport((_path, init) => {
+      calls++;
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+    });
+    const out = combine(req, ctrl.signal).catch((e: unknown) => e as ApiFailure);
+    ctrl.abort();
+    expect(await out).toMatchObject({ code: "network" });
+    expect(calls).toBe(1);
   });
 });

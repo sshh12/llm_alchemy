@@ -201,8 +201,29 @@ export const refreshBootstrap = (req: BootstrapRequest) =>
 /** POST /api/report: flag an element for review. */
 export const reportElement = (req: ReportRequest) => post<ReportResponse>("/api/report", req, { timeoutMs: 15_000 });
 
-export const combine = (req: CombineRequest, signal?: AbortSignal) =>
-  post<CombineResponse>("/api/combine", req, { signal, timeoutMs: 15_000 });
+/** The wait before the one quiet retry of a combine that got no reply at all. */
+export const COMBINE_RETRY_MS = 1_500;
+
+/**
+ * POST /api/combine. A request that got no reply at all ("network": the connection dropped; not
+ * a timeout, not offline, not cancelled) is sent once more after COMBINE_RETRY_MS, so a dropped
+ * reply costs the player a pause instead of an error. From 2026-11-30 one school area's network
+ * dropped combine replies for 20-47 Chromebook users a school day. The retry is safe: if the
+ * first request reached the server, the retry finds the recipe it stored (a concurrent ask for
+ * the same mix ends in `Raced` server-side and reads the winner); otherwise the retry makes it.
+ */
+export async function combine(req: CombineRequest, signal?: AbortSignal): Promise<CombineResponse> {
+  const send = () => post<CombineResponse>("/api/combine", req, { signal, timeoutMs: 15_000 });
+  try {
+    return await send();
+  } catch (e) {
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    if (!(e instanceof ApiFailure) || e.code !== "network" || signal?.aborted || offline) throw e;
+    await new Promise((r) => setTimeout(r, COMBINE_RETRY_MS));
+    if (signal?.aborted) throw e;
+    return send();
+  }
+}
 
 /** POST /api/sort. A whole-library run can take several seconds server-side (20 s deadline). */
 export const scoreLibrary = (req: SortRequest, signal?: AbortSignal) =>
