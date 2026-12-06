@@ -144,11 +144,16 @@ old client and a new server (or the reverse) keep working across a deploy.
 ### The model call (`combine`, `server/ai/llm.ts`)
 
 A new recipe gets at most 12 s of model time in all (`DEADLINE_MS`): the client gives up on
-`/api/combine` at 15 s, and an answer stored after that would never reach it. A combine that got
-no reply at all (`network`: the connection dropped; not a timeout, offline or cancelled) is sent
-once more after 1.5 s (`combine` in `src/app/lib/api.ts`). If the first request did reach the
-server, the retry reads the recipe it stored (a concurrent ask for the same mix ends in `Raced` and
-reads the winner); otherwise it makes it. Provider failures
+`/api/combine` at 15 s, and an answer stored after that would never reach it. These limits are per
+request: a combine that got no reply at all (`network`: the connection dropped; not a timeout,
+offline or cancelled) is sent once more after 1.5 s with the rest of the first request's 15 s, at
+least 5 s (`combine` in `src/app/lib/api.ts`), so one combine can wait about 21.5 s. If the first
+request was stored before its reply was lost, the retry reads that recipe; the server then says
+the result is not new, and `mergeTiles` treats it as new anyway when this screen does not own it
+(so it joins the library; a world-first seal or a challenge tier from that lost reply shows after
+a reload). If the first request was still running, the retry asks the model itself (one more
+model call and one more charge on the per-player limits) and the later store reads the winner
+(`Raced`). Provider failures
 are latency, in windows just after the top of the hour (off-peak every call answers within
 2.3 s), so:
 

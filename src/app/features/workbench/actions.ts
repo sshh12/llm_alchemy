@@ -287,6 +287,9 @@ export async function mergeTiles(uids: readonly string[], at: Pt, opts: MergeOpt
       // An active custom sort rides along so a new discovery is scored in the same call.
       const sent = customSortForCombine();
       res = await combine({ ids, clientDate: localDay(), ...(sent ? { sort: sent.spec } : {}) });
+      // The server has it but this screen does not (its first reply was lost before a retry, or it
+      // was found in another tab or on another device): here it is new, so it joins the library.
+      if (!res.newForPlayer && !useGame.getState().owned[res.result.id]) res = { ...res, newForPlayer: true };
       // Before applyCombine adds it to `owned`, so the sort engine never asks for it again.
       if (sent) ingestSortScore(sent.key, res);
     }

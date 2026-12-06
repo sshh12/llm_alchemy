@@ -203,25 +203,33 @@ export const reportElement = (req: ReportRequest) => post<ReportResponse>("/api/
 
 /** The wait before the one quiet retry of a combine that got no reply at all. */
 export const COMBINE_RETRY_MS = 1_500;
+const COMBINE_TIMEOUT_MS = 15_000;
+/** The retry gets what is left of the first request's 15 s, but never less than this. */
+const COMBINE_RETRY_MIN_MS = 5_000;
 
 /**
  * POST /api/combine. A request that got no reply at all ("network": the connection dropped; not
  * a timeout, not offline, not cancelled) is sent once more after COMBINE_RETRY_MS, so a dropped
  * reply costs the player a pause instead of an error. From 2026-11-30 one school area's network
- * dropped combine replies for 20-47 Chromebook users a school day. The retry is safe: if the
- * first request reached the server, the retry finds the recipe it stored (a concurrent ask for
- * the same mix ends in `Raced` server-side and reads the winner); otherwise the retry makes it.
+ * dropped combine replies for 20-47 Chromebook users a school day. The retry has the rest of the
+ * first request's 15 s (at least 5 s), so a combine waits at most about 21.5 s. If the first
+ * request was stored before its reply was lost, the retry reads that recipe, and the server says
+ * the result is not new: mergeTiles still treats it as new when this screen does not own it. If
+ * the first request was still running, the retry asks the model itself and the later store
+ * reads the winner (`Raced`), at the cost of one more model call and one more charge on the
+ * per-player limits.
  */
 export async function combine(req: CombineRequest, signal?: AbortSignal): Promise<CombineResponse> {
-  const send = () => post<CombineResponse>("/api/combine", req, { signal, timeoutMs: 15_000 });
+  const started = Date.now();
   try {
-    return await send();
+    return await post<CombineResponse>("/api/combine", req, { signal, timeoutMs: COMBINE_TIMEOUT_MS });
   } catch (e) {
     const offline = typeof navigator !== "undefined" && navigator.onLine === false;
     if (!(e instanceof ApiFailure) || e.code !== "network" || signal?.aborted || offline) throw e;
     await new Promise((r) => setTimeout(r, COMBINE_RETRY_MS));
     if (signal?.aborted) throw e;
-    return send();
+    const left = COMBINE_TIMEOUT_MS - (Date.now() - started - COMBINE_RETRY_MS);
+    return post<CombineResponse>("/api/combine", req, { signal, timeoutMs: Math.max(COMBINE_RETRY_MIN_MS, left) });
   }
 }
 
