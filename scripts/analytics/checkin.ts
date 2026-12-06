@@ -657,10 +657,10 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
      * Lab keys issued and redeemed, and tries that opened nothing (daily stats labkey:*), over the
      * cost line's seven days, with `moves`: browsers that opened another lab, by transfer link or
      * lab key, while their own player had made nothing (players.switched_away_at). Null when no
-     * labkey stat is counted.
+     * labkey stat is counted and no browser moved.
      */
     lab_key:
-      keysIssued.length + keysRedeemed.length + keysFailed.length === 0
+      keysIssued.length + keysRedeemed.length + keysFailed.length === 0 && moves === 0
         ? null
         : { from: costDays[0]!, to: utcThrough, issued: sum(keysIssued), redeemed: sum(keysRedeemed), failed: sum(keysFailed), moves },
     /**
@@ -918,7 +918,7 @@ export function render(c: Checkin): string {
   const course =
     f.projected === null || f.projected_pct === null
       ? ""
-      : `, on course for about ${(f.projected / 1e6).toFixed(2)} million (${pc0(f.projected_pct)}${Math.round(f.projected_pct) > 100 ? " !" : ""} of ${int(f.monthly_allowance)})`;
+      : `, on course for about ${(f.projected / 1e6).toFixed(2)} million (${pc0(f.projected_pct)}${f.projected > f.monthly_allowance ? " !" : ""} of ${int(f.monthly_allowance)})`;
   const through = c.utc_days_through >= f.period_from ? `through ${md(c.utc_days_through)}` : "so far";
   out.push(`Function calls (database count): ${int(f.period_to_date)} this billing period (${md(f.period_from)} to ${md(f.period_to)}) ${through}${course}.`);
   const keys = c.lab_key;
