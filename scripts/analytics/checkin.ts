@@ -54,7 +54,7 @@ const DAY = 24 * HOUR;
 const LOCAL_DAYS_FROM = "2026-11-09";
 /** First full UTC day with elements.image_ready_at (migration 0008). */
 const ART_TIMES_FROM = "2026-11-23";
-/** Netlify Functions Level 1: function calls per site per month (docs/ARCHITECTURE.md "Stack"). */
+/** Netlify Functions Level 1: function calls per site per billing period (docs/ARCHITECTURE.md "Stack"). */
 const FUNCTION_CALLS_PER_MONTH = 2_000_000;
 /** School days in the "last school days" block. */
 const LAST_DAYS = 5;
@@ -133,11 +133,24 @@ export const schoolDays = (week: string): string[] => [0, 1, 2, 3, 4].map((i) =>
 /** The last local day that is over in every time zone: a day ends by 12:00 UTC the next day. */
 export const lastLocalDay = (nowMs: number): string => dayOf(nowMs - 36 * HOUR);
 
-/** The last `n` school days up to `through`, oldest first. */
-export function lastSchoolDays(through: string, n: number): string[] {
+/** The last `n` days up to `through` that pass `keep`, oldest first; none before LOCAL_DAYS_FROM. */
+function lastDays(through: string, n: number, keep: (day: string) => boolean): string[] {
   const out: string[] = [];
-  for (let d = through; out.length < n && d >= LOCAL_DAYS_FROM; d = addDays(d, -1)) if (isSchoolDay(d)) out.unshift(d);
+  for (let d = through; out.length < n && d >= LOCAL_DAYS_FROM; d = addDays(d, -1)) if (keep(d)) out.unshift(d);
   return out;
+}
+/** The last `n` school days up to `through`, oldest first. */
+export const lastSchoolDays = (through: string, n: number): string[] => lastDays(through, n, isSchoolDay);
+
+/**
+ * Netlify's usage period that holds `day`: from the 26th to the 25th of the next month (the
+ * account API's current_usage_period_start was 2026-11-26T00:00-08:00).
+ */
+export function billingPeriod(day: string): { from: string; to: string } {
+  const [y, m, d] = day.split("-").map(Number) as [number, number, number];
+  const from = dayOf(Date.UTC(y, m - (d >= 26 ? 1 : 2), 26));
+  const next = dayOf(Date.UTC(y, m - (d >= 26 ? 0 : 1), 26));
+  return { from, to: addDays(next, -1) };
 }
 
 /** The school days of the "last school days" block: the latest finished UTC days. */
@@ -359,6 +372,8 @@ export interface Raw {
   artPlayers: { day: string; players: number; given: number }[];
   /** Element reports of the last 7 days. */
   reports: { name: string; status: string; reason: string | null }[];
+  /** Moves to a fresh browser per UTC day, over the last 8 days (players.switched_away_at). */
+  switches: { day: string; n: number }[];
   /** Never empty-handed by arm, over the complete local days since `from`; null while NEVER_EMPTY_FROM is. */
   neverEmpty: { from: string; yield: ArmYield[]; day0: ArmDay0[] } | null;
   ga: GaDay[] | null;
@@ -533,6 +548,7 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const keysIssued = lastSeven("labkey:issued");
   const keysRedeemed = lastSeven("labkey:redeemed");
   const keysFailed = lastSeven("labkey:failed");
+  const moves = sum(raw.switches.filter((x) => x.day >= costDays[0]! && x.day <= utcThrough).map((x) => x.n));
   const schoolShown = lastSeven("school:shown");
   const schoolOpened = lastSeven("school:opened");
 
@@ -544,7 +560,10 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
 
   // Function calls the database can count: bootstraps, answered combines, fizzled, failed and
   // refused calls, and art requests that started or were deferred. Polls for art in progress,
-  // image files, /daily and sorting are not counted, so this is a floor.
+  // image files, /daily and sorting are not counted, yet on 2026-12-05 the count for the billing
+  // period agreed with Netlify's own (648,557 calls in its first 9.7 days) within about 2%.
+  // Netlify's period starts and ends at midnight Pacific time while this counts UTC days (players'
+  // local days for loads and combines), so its edges are off by up to 8 hours, about 0.5% of a period.
   const functionCalls = (from: string, to: string): number => {
     const within = (day: string) => day >= from && day <= to;
     let n = sum(raw.activity.filter((a) => within(a.day)).map((a) => a.loads + a.combines));
@@ -557,10 +576,17 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     }
     return n;
   };
-  // The last 30 finished UTC days, or as many as the queries reach back (they start at LOCAL_DAYS_FROM).
-  const windowFrom = addDays(today, -30) > LOCAL_DAYS_FROM ? addDays(today, -30) : LOCAL_DAYS_FROM;
-  const windowDays = Math.max(0, (Date.parse(today) - Date.parse(windowFrom)) / DAY);
-  const windowCalls = functionCalls(windowFrom, utcThrough);
+  // The billing period's complete UTC days, then each day left, today included, at the median of
+  // the last 5 school days or of the last 4 other days. No projection until there are such days.
+  const period = billingPeriod(today);
+  const periodToDate = functionCalls(period.from, utcThrough);
+  const perDay = (ds: readonly string[]) => median(ds.map((d) => functionCalls(d, d)));
+  const perSchoolDay = perDay(lastDays(utcThrough, 5, isSchoolDay));
+  const perOtherDay = perDay(lastDays(utcThrough, 4, (d) => !isSchoolDay(d)));
+  const perDayLeft = (d: string) => (isSchoolDay(d) ? perSchoolDay : perOtherDay);
+  const daysLeft: string[] = [];
+  for (let d = today; d <= period.to; d = addDays(d, 1)) daysLeft.push(d);
+  const projected = daysLeft.some((d) => perDayLeft(d) === null) ? null : Math.round(periodToDate + sum(daysLeft.map((d) => perDayLeft(d)!)));
 
   const firstWeek = plan.reference[0] ?? plan.current ?? plan.so_far ?? through;
   const firstShown = days[0] && days[0].day < firstWeek ? days[0].day : firstWeek;
@@ -612,24 +638,31 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       /** The shown school day whose image cap that budget lowered the most; null when it lowered none. */
       image_cap_lowered: lowestCap ? { day: lowestCap.day, image_cap: lowestCap.image_cap } : null,
     },
+    /**
+     * Netlify's billing period (billingPeriod): the calls of its complete UTC days, the medians
+     * each day left is projected at (per_school_day, per_other_day; null before there is such a
+     * day) and the projection for the whole period, also as a share of the allowance.
+     */
     function_calls: {
-      month: today.slice(0, 7),
-      month_to_date: functionCalls(`${today.slice(0, 7)}-01`, today),
-      /** The last 30 finished UTC days, fewer until the data reaches back that far. */
-      window_days: windowDays,
-      window_calls: windowCalls,
+      period_from: period.from,
+      period_to: period.to,
+      period_to_date: periodToDate,
+      per_school_day: perSchoolDay,
+      per_other_day: perOtherDay,
+      projected,
       monthly_allowance: FUNCTION_CALLS_PER_MONTH,
-      /** window_calls at a 30-day rate, as a share of the allowance. */
-      per_30_days_pct: windowDays > 0 ? pct((windowCalls * 30) / windowDays, FUNCTION_CALLS_PER_MONTH) : null,
+      projected_pct: projected === null ? null : pct(projected, FUNCTION_CALLS_PER_MONTH),
     },
     /**
      * Lab keys issued and redeemed, and tries that opened nothing (daily stats labkey:*), over the
-     * cost line's seven days; null when none is counted.
+     * cost line's seven days, with `moves`: browsers that opened another lab, by transfer link or
+     * lab key, while their own player had made nothing (players.switched_away_at). Null when no
+     * labkey stat is counted.
      */
     lab_key:
       keysIssued.length + keysRedeemed.length + keysFailed.length === 0
         ? null
-        : { from: costDays[0]!, to: utcThrough, issued: sum(keysIssued), redeemed: sum(keysRedeemed), failed: sum(keysFailed) },
+        : { from: costDays[0]!, to: utcThrough, issued: sum(keysIssued), redeemed: sum(keysRedeemed), failed: sum(keysFailed), moves },
     /**
      * "Your school today" over the same seven days (daily stats school:*): page loads that showed
      * the chip, wall requests that passed the rule, and the opens per 100 of those loads. Both
@@ -697,7 +730,6 @@ const pc1 = (v: number): string => `${v.toFixed(1)}%`;
 const count = (n: number, noun: string): string => `${int(n)} ${noun}${n === 1 ? "" : "s"}`;
 const md = (day: string): string => day.slice(5);
 const named = (day: string): string => `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][weekday(day)]} ${md(day)}`;
-const monthName = (month: string): string => new Date(`${month}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", timeZone: "UTC" });
 
 /** One printed row over columns of `T` (weeks or school days). */
 interface Line<T> {
@@ -881,14 +913,18 @@ export function render(c: Checkin): string {
       (low ? ` OpenAI budget $${k.openai_daily_usd.toFixed(2)} a day: model calls come first, so the image cap was ${int(low.image_cap)} on ${md(low.day)}.` : ""),
   );
   const f = c.function_calls;
-  // Until the data reaches back 30 days, the share of the allowance is the rate of the days it has.
-  const recent =
-    f.per_30_days_pct === null
+  // "!" only on a projection above the allowance, which is billed as an overage: short of that,
+  // Netlify costs are not a worry (the owner, 2026-12-05).
+  const course =
+    f.projected === null || f.projected_pct === null
       ? ""
-      : `, ${int(f.window_calls)} in the last ${count(f.window_days, "day")} (${f.window_days < 30 ? "at that rate over 30 days, " : ""}${pc0(f.per_30_days_pct)} of the ${int(f.monthly_allowance)} a month allowed)`;
-  out.push(`Function calls, a floor from database counts: ${int(f.month_to_date)} so far in ${monthName(f.month)}${recent}.`);
+      : `, on course for about ${(f.projected / 1e6).toFixed(2)} million (${pc0(f.projected_pct)}${Math.round(f.projected_pct) > 100 ? " !" : ""} of ${int(f.monthly_allowance)})`;
+  const through = c.utc_days_through >= f.period_from ? `through ${md(c.utc_days_through)}` : "so far";
+  out.push(`Function calls (database count): ${int(f.period_to_date)} this billing period (${md(f.period_from)} to ${md(f.period_to)}) ${through}${course}.`);
   const keys = c.lab_key;
-  out.push(`Lab key, last 7 days: ${keys ? `${int(keys.issued)} issued, ${int(keys.redeemed)} redeemed, ${int(keys.failed)} failed ${keys.failed === 1 ? "try" : "tries"}` : "none yet"}.`);
+  out.push(
+    `Lab key, last 7 days: ${keys ? `${int(keys.issued)} issued, ${int(keys.redeemed)} redeemed, ${int(keys.failed)} failed ${keys.failed === 1 ? "try" : "tries"}; ${count(keys.moves, "move")} to a fresh browser (link or key)` : "none yet"}.`,
+  );
   const school = c.school_today;
   out.push(
     `Your school today, last 7 days: ${school ? `${count(school.shown, "load")} showed the chip, ${count(school.opened, "wall open")} (${num1(school.opens_per_100_loads)} per 100 loads)` : "none yet"}.`,
@@ -1001,6 +1037,13 @@ export async function collect(
     `SELECT e.name, e.status, r.reason FROM ${s}.element_reports r JOIN ${s}.elements e ON e.id = r.element_id
       WHERE r.created_at >= now() - INTERVAL '7 days' ORDER BY r.created_at`,
   );
+  // Moves to a fresh browser, by UTC day: players left empty when their browser opened another
+  // lab by transfer link or lab key (markSwitchedAway in server/game/player.ts). Eight days hold
+  // the lab key line's seven.
+  const switches = await query<Raw["switches"][number]>(
+    `SELECT switched_away_at::DATE::STRING AS day, count(*)::INT4 AS n FROM ${s}.players
+      WHERE switched_away_at >= now() - INTERVAL '8 days' GROUP BY 1 ORDER BY 1`,
+  );
 
   let neverEmpty: Raw["neverEmpty"] = null;
   if (neverEmptyFrom !== null) {
@@ -1048,7 +1091,7 @@ export async function collect(
     );
     neverEmpty = { from: neverEmptyFrom, yield: yields, day0 };
   }
-  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, neverEmpty };
+  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, switches, neverEmpty };
 }
 
 /** GA4, one request of three reports per day: combining users, users with a real error, users by limit. */

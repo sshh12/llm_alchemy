@@ -5,6 +5,7 @@ import {
   type ArmDay0,
   armDifference,
   type ArmYield,
+  billingPeriod,
   build,
   type CohortCell,
   cohortStats,
@@ -43,6 +44,14 @@ describe("days and weeks", () => {
     expect(schoolDays("2026-12-28")).toEqual([]);
     expect(lastSchoolDays("2026-11-30", 3)).toEqual(["2026-11-23", "2026-11-24", "2026-11-30"]);
     expect(lastSchoolDays("2026-11-10", 5)).toEqual(["2026-11-09", "2026-11-10"]); // nothing before the first local day
+  });
+
+  it("runs Netlify's billing period from the 26th to the 25th", () => {
+    expect(billingPeriod("2026-12-05")).toEqual({ from: "2026-11-26", to: "2026-12-25" });
+    expect(billingPeriod("2026-12-25")).toEqual({ from: "2026-11-26", to: "2026-12-25" });
+    expect(billingPeriod("2026-12-26")).toEqual({ from: "2026-12-26", to: "2027-01-25" });
+    expect(billingPeriod("2027-01-05")).toEqual({ from: "2026-12-26", to: "2027-01-25" });
+    expect(billingPeriod("2027-02-26")).toEqual({ from: "2027-02-26", to: "2027-03-25" });
   });
 
   it("starts weeks on Monday", () => {
@@ -211,6 +220,7 @@ describe("the page", () => {
       { name: "Mud Pie", status: "active", reason: "inappropriate" },
       { name: "Steam", status: "active", reason: "wrong" },
     ],
+    switches: [],
     ga: [
       { day: "2026-12-02", combining_users: 200, error_users: 20, error_events: 60, limits: [] },
       { day: "2026-12-03", combining_users: 200, error_users: 30, error_events: 90, limits: [] },
@@ -223,7 +233,7 @@ describe("the page", () => {
   const opts = { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 };
   const checkin = build(raw, now, opts);
   const lines = (page: string) => page.split("\n").map((l) => l.replace(/\s+/g, " ").trim());
-  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], neverEmpty: null, ga: null, gaNote: null };
+  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], switches: [], neverEmpty: null, ga: null, gaNote: null };
 
   it("builds the weeks, the school days and the lines", () => {
     expect(checkin.plan).toEqual({ reference: ["2026-11-09", "2026-11-16"], current: "2026-11-30", so_far: "2026-12-07" });
@@ -267,7 +277,18 @@ describe("the page", () => {
       { rule: "llm.player.day", events: 90, ga_users: 1 },
     ]);
     expect(checkin.cost).toMatchObject({ from: "2026-12-02", to: "2026-12-08", images: 9_500, model_calls: 50_000, total_usd: 55.35, per_30_days_usd: 237 });
-    expect(checkin.function_calls).toEqual({ month: "2026-12", month_to_date: 60_870, window_days: 30, window_calls: 195_810, monthly_allowance: 2_000_000, per_30_days_pct: 9.8 });
+    // 11-26 to 12-08, then 8 school days left at the median of 12-02..12-08 (8,460, 8,460, 8,560,
+    // 13,540, 13,390); the weekends had no calls and the winter break starts 12-21.
+    expect(checkin.function_calls).toEqual({
+      period_from: "2026-11-26",
+      period_to: "2026-12-25",
+      period_to_date: 69_330,
+      per_school_day: 8_560,
+      per_other_day: 0,
+      projected: 137_810,
+      monthly_allowance: 2_000_000,
+      projected_pct: 6.9,
+    });
     expect(checkin.cohorts_by_ref_class.find((r) => r.week === "2026-11-30" && r.ref === "direct")).toMatchObject({ new_players: 120, activated_pct: 50, any7_pct: 15 });
     expect(checkin.cohorts_by_device.filter((r) => r.week === "2026-11-30").map((r) => [r.device, r.new_players])).toEqual([["chromeos", 150], ["ipad", 50], ["windows", 120]]);
     expect(checkin.cohorts_by_day.at(-1)).toMatchObject({ day0: "2026-12-07", new_players: 80 });
@@ -320,7 +341,7 @@ describe("the page", () => {
       "Server denials, 12-02 to 12-08 (users from GA, added up over the days): llm.player 40 events, 6 users; llm.player.day 90 events, 1 user. Art rules are in row 8.",
       "Element reports, last 7 days: 3, 2 marked inappropriate: Mud Pie.",
       "Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring.",
-      "Function calls, a floor from database counts: 60,870 so far in December, 195,810 in the last 30 days (10% of the 2,000,000 a month allowed).",
+      "Function calls (database count): 69,330 this billing period (11-26 to 12-25) through 12-08, on course for about 0.14 million (7% of 2,000,000).",
       "Lab key, last 7 days: none yet.",
       "Your school today, last 7 days: none yet.",
       // The data of this page has no start day for the experiment; its own block is tested below.
@@ -488,12 +509,55 @@ describe("the page", () => {
     expect(lines(render(build(saturday, at("2026-12-06T15:00:00Z"), opts)))).toContain("Model hedging, 11-30 to 12-04: no stat:llm counters (they began 12-05).");
   });
 
-  it("gives function calls at a 30-day rate until the data reaches back 30 days", () => {
-    const early = build(raw, at("2026-12-02T15:00:00Z"), opts); // 11-09 to 12-01 is 23 days
-    expect(early.function_calls).toMatchObject({ month_to_date: 16_920, window_days: 23, window_calls: 143_400, per_30_days_pct: 9.4 });
-    expect(lines(render(early))).toContain(
-      "Function calls, a floor from database counts: 16,920 so far in December, 143,400 in the last 23 days (at that rate over 30 days, 9% of the 2,000,000 a month allowed).",
-    );
+  describe("function calls over Netlify's billing period", () => {
+    /** Bootstraps alone, `calls(day)` of them on each day from `from` to `to`. */
+    const callsOn = (from: string, to: string, calls: (day: string) => number): Raw => {
+      const activity: Raw["activity"] = [];
+      for (let d = from; d <= to; d = addDays(d, 1)) activity.push({ day: d, active: 0, returning: 0, loads: calls(d), combines: 0 });
+      return { ...empty, activity };
+    };
+    const callsLine = (c: ReturnType<typeof build>) => lines(render(c)).find((l) => l.startsWith("Function calls"));
+    // The first days of the period that began 11-26, with today (12-06, UTC) under way.
+    const school = [64_000, 89_000, 114_000, 132_000, 98_000]; // 11-30..12-04
+    const other: Record<string, number> = { "2026-11-26": 10_000, "2026-11-27": 8_000, "2026-11-28": 6_000, "2026-11-29": 7_000, "2026-12-05": 9_000, "2026-12-06": 5_000 };
+    const firstDays = (perSchoolDay: (i: number) => number) => callsOn("2026-11-26", "2026-12-06", (d) => other[d] ?? perSchoolDay(Math.round((Date.parse(d) - Date.parse("2026-11-30")) / DAY)));
+    const evening = at("2026-12-06T02:00:00Z");
+
+    it("projects the days left from the last school days and the last other days, a closure being another day", () => {
+      const c = build(firstDays((i) => school[i]!), evening, opts);
+      // 537,000 through 12-05; then 10 school days at 98,000 and 10 other days at 7,500 (the median
+      // of 12-05, 11-29, 11-28 and the Thanksgiving Friday), the winter break's five among them.
+      expect(c.function_calls).toEqual({
+        period_from: "2026-11-26",
+        period_to: "2026-12-25",
+        period_to_date: 537_000,
+        per_school_day: 98_000,
+        per_other_day: 7_500,
+        projected: 1_592_000,
+        monthly_allowance: 2_000_000,
+        projected_pct: 79.6,
+      });
+      expect(callsLine(c)).toBe("Function calls (database count): 537,000 this billing period (11-26 to 12-25) through 12-05, on course for about 1.59 million (80% of 2,000,000).");
+    });
+
+    it("marks only a projection above the allowance", () => {
+      const c = build(firstDays(() => 145_000), evening, opts);
+      expect(c.function_calls).toMatchObject({ period_to_date: 765_000, projected: 2_290_000, projected_pct: 114.5 });
+      expect(callsLine(c)).toBe("Function calls (database count): 765,000 this billing period (11-26 to 12-25) through 12-05, on course for about 2.29 million (115% ! of 2,000,000).");
+    });
+
+    it("starts a new period on the 26th", () => {
+      const steady = callsOn("2026-11-09", "2026-12-31", (d) => (isSchoolDay(d) ? 100_000 : 10_000));
+      // 12-25: 15 school days and 14 other days are over, and the last day, a closure, is left.
+      const last = build(steady, at("2026-12-25T15:00:00Z"), opts);
+      expect(last.function_calls).toMatchObject({ period_from: "2026-11-26", period_to: "2026-12-25", period_to_date: 1_640_000, projected: 1_650_000 });
+      expect(callsLine(last)).toBe("Function calls (database count): 1,640,000 this billing period (11-26 to 12-25) through 12-24, on course for about 1.65 million (83% of 2,000,000).");
+      // 12-26: no complete day yet; 15 school days (the winter break and Martin Luther King Jr. Day
+      // aside) and 16 other days to 01-25.
+      const first = build(steady, at("2026-12-26T15:00:00Z"), opts);
+      expect(first.function_calls).toMatchObject({ period_from: "2026-12-26", period_to: "2027-01-25", period_to_date: 0, projected: 1_660_000, projected_pct: 83 });
+      expect(callsLine(first)).toBe("Function calls (database count): 0 this billing period (12-26 to 01-25) so far, on course for about 1.66 million (83% of 2,000,000).");
+    });
   });
 
   it("works from the database alone", () => {
@@ -509,7 +573,7 @@ describe("the page", () => {
     expect(page).toContain("Model hedging: no stat:llm counters yet.");
     expect(page).toContain("Server denials: no school day yet.");
     expect(page).toContain("Element reports, last 7 days: none.");
-    expect(page).toContain("Function calls, a floor from database counts: 0 so far in November.");
+    expect(page).toContain("Function calls (database count): 0 this billing period (10-26 to 11-25) through 11-08.");
   });
 });
 
@@ -533,7 +597,7 @@ describe("the queries", () => {
     const out = await collect(db as never, "alchemy", [], "2026-12-08");
     const columns = asked.map(returned);
     // Never empty-handed adds its two queries once it has a start day.
-    expect(columns).toHaveLength(NEVER_EMPTY_FROM === null ? 8 : 10);
+    expect(columns).toHaveLength(NEVER_EMPTY_FROM === null ? 9 : 11);
     expect(columns.filter((c) => c === "" || identifier.test(c))).toEqual([]);
     expect(returned("WITH c AS (SELECT 1) SELECT day, p.public_id, count(*) AS n FROM c")).toMatch(identifier); // the check can see one
     // Counter keys of per-player and per-address rules hold player ids and IP hashes: only the daily stats and the global budgets are read.
@@ -541,7 +605,18 @@ describe("the queries", () => {
     expect(out.neverEmpty?.from ?? null).toBe(NEVER_EMPTY_FROM);
     const none = await collect(db as never, "alchemy", [], "2026-12-08", null);
     expect(none.neverEmpty).toBeNull();
-    expect(asked).toHaveLength(columns.length + 8);
+    expect(asked).toHaveLength(columns.length + 9);
+  });
+
+  it("count moves to a fresh browser from players.switched_away_at, by UTC day", async () => {
+    const asked: string[] = [];
+    const db = { query: async (sql: string) => (asked.push(sql), { rows: [] }) };
+    const out = await collect(db as never, "alchemy", [], "2026-12-08", null);
+    expect(out.switches).toEqual([]);
+    const sql = asked.find((s) => s.includes("switched_away_at::DATE"))!;
+    expect(returned(sql)).toBe("switched_away_at::DATE::STRING AS day, count::INT4 AS n");
+    expect(sql).toContain("WHERE switched_away_at >= now() - INTERVAL '8 days'"); // the lab key line's seven days
+    expect(asked.join("\n")).not.toContain("lab_key_used_at"); // it keeps only a player's last use
   });
 
   it("read row 8 from real players' discoveries by combining: unpainted then, not blocked, painted within the hour", async () => {
@@ -571,7 +646,7 @@ describe("the queries", () => {
     const asked: { sql: string; params: unknown[] }[] = [];
     const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: [] }) };
     const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-08", "2026-12-04");
-    expect(asked).toHaveLength(10);
+    expect(asked).toHaveLength(11);
     expect(asked.map((a) => returned(a.sql)).filter((c) => c === "" || identifier.test(c))).toEqual([]);
     const mine = asked.slice(-2);
     expect(mine.map((a) => returned(a.sql).split(",")[0])).toEqual(["arm", "arm"]);
@@ -597,7 +672,7 @@ describe("never empty-handed and the lab key", () => {
   const index = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY;
   const stat = (name: string, day: string, count: number) => ({ key: `stat:${name}:${index(day)}`, count });
   const lines = (page: string) => page.split("\n").map((l) => l.replace(/\s+/g, " ").trim());
-  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], neverEmpty: null, ga: null, gaNote: null };
+  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], switches: [], neverEmpty: null, ga: null, gaNote: null };
   const yields: ArmYield[] = [
     { arm: "control", players: 400, mean: 0.6, sd: 0.2 },
     { arm: "treatment", players: 400, mean: 0.7, sd: 0.2 },
@@ -719,15 +794,23 @@ describe("never empty-handed and the lab key", () => {
 
   it("adds up the lab keys of the last seven finished UTC days", () => {
     const keys = (...counters: Raw["counters"]) => build({ ...empty, counters }, now, opts);
-    const both = keys(stat("labkey:issued", "2026-12-01", 100), stat("labkey:issued", "2026-12-02", 9), stat("labkey:issued", "2026-12-08", 5), stat("labkey:redeemed", "2026-12-08", 3), stat("labkey:issued", "2026-12-09", 50));
-    expect(both.lab_key).toEqual({ from: "2026-12-02", to: "2026-12-08", issued: 14, redeemed: 3, failed: 0 });
-    expect(lines(render(both))).toContain("Lab key, last 7 days: 14 issued, 3 redeemed, 0 failed tries.");
-    expect(lines(render(keys(stat("labkey:issued", "2026-12-08", 1_250))))).toContain("Lab key, last 7 days: 1,250 issued, 0 redeemed, 0 failed tries.");
+    const counted = [stat("labkey:issued", "2026-12-01", 100), stat("labkey:issued", "2026-12-02", 9), stat("labkey:issued", "2026-12-08", 5), stat("labkey:redeemed", "2026-12-08", 3), stat("labkey:issued", "2026-12-09", 50)];
+    const both = keys(...counted);
+    expect(both.lab_key).toEqual({ from: "2026-12-02", to: "2026-12-08", issued: 14, redeemed: 3, failed: 0, moves: 0 });
+    expect(lines(render(both))).toContain("Lab key, last 7 days: 14 issued, 3 redeemed, 0 failed tries; 0 moves to a fresh browser (link or key).");
+    expect(lines(render(keys(stat("labkey:issued", "2026-12-08", 1_250))))).toContain("Lab key, last 7 days: 1,250 issued, 0 redeemed, 0 failed tries; 0 moves to a fresh browser (link or key).");
     // Tries that opened nothing (labkey:failed), also when nothing else is counted.
     const tried = keys(stat("labkey:issued", "2026-12-08", 5), stat("labkey:failed", "2026-12-01", 900), stat("labkey:failed", "2026-12-07", 39), stat("labkey:failed", "2026-12-08", 1));
     expect(tried.lab_key).toMatchObject({ issued: 5, redeemed: 0, failed: 40 });
-    expect(lines(render(tried))).toContain("Lab key, last 7 days: 5 issued, 0 redeemed, 40 failed tries.");
-    expect(lines(render(keys(stat("labkey:failed", "2026-12-08", 1))))).toContain("Lab key, last 7 days: 0 issued, 0 redeemed, 1 failed try.");
+    expect(lines(render(tried))).toContain("Lab key, last 7 days: 5 issued, 0 redeemed, 40 failed tries; 0 moves to a fresh browser (link or key).");
+    expect(lines(render(keys(stat("labkey:failed", "2026-12-08", 1))))).toContain("Lab key, last 7 days: 0 issued, 0 redeemed, 1 failed try; 0 moves to a fresh browser (link or key).");
+    // Moves to a fresh browser, by transfer link or lab key (players.switched_away_at), over the same seven days.
+    const switches = [{ day: "2026-12-01", n: 50 }, { day: "2026-12-02", n: 4 }, { day: "2026-12-08", n: 5 }, { day: "2026-12-09", n: 7 }];
+    const moved = build({ ...empty, counters: counted, switches }, now, opts);
+    expect(moved.lab_key).toEqual({ ...both.lab_key, moves: 9 });
+    expect(lines(render(moved))).toContain("Lab key, last 7 days: 14 issued, 3 redeemed, 0 failed tries; 9 moves to a fresh browser (link or key).");
+    const one = build({ ...empty, counters: [stat("labkey:redeemed", "2026-12-08", 1)], switches: [{ day: "2026-12-08", n: 1 }] }, now, opts);
+    expect(lines(render(one))).toContain("Lab key, last 7 days: 0 issued, 1 redeemed, 0 failed tries; 1 move to a fresh browser (link or key).");
     const none = keys(stat("labkey:issued", "2026-12-01", 100));
     expect(none.lab_key).toBeNull();
     expect(lines(render(none))).toContain("Lab key, last 7 days: none yet.");

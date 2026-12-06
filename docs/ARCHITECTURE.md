@@ -19,11 +19,13 @@ v2 is a ground-up rewrite. This document is the source of truth for how it fits 
 Hosting constraints that shape the design (Netlify legacy **Starter** plan, $0, plus the
 **Functions Level 1** add-on, $25/site/month, which Netlify applies automatically whenever a site
 passes Level 0's 125k calls or 100 hours; this site always does): 2M function calls and 1,000
-function-hours per site/month, 100 GB bandwidth, **2 platform rate-limit rules**. Usage
-(2026-12-01): roughly 0.8 million function calls in the last 30 days, and growing with classroom
-traffic. Check it against the allowance (2,000,000 calls and 1,000 function-hours a month) on the
-Netlify usage page; `npm run checkin` prints only a floor counted from the database. Do not move
-to a credit-based plan: deploys (15 credits each), compute and requests all draw credits, and a
+function-hours per site/month, 100 GB bandwidth, **2 platform rate-limit rules**. The month is
+Netlify's billing period, from the 26th at midnight Pacific time to the end of the 25th, and
+anything past the allowance is billed as an overage. Usage (2026-12-05, from Netlify): 648,557
+function calls and 274 function-hours in the first 9.7 days of the period that began 11-26,
+growing with classroom traffic. Function-hours are only on the Netlify usage page; `npm run
+checkin` counts calls from the database (within about 2% of Netlify's count on 12-05) and
+projects them to the end of the period. Do not move to a credit-based plan: deploys (15 credits each), compute and requests all draw credits, and a
 plan out of credits suspends the site. So: static pages, one bootstrap call per session,
 client-side recipe cache, CDN-cached images, and rate limits in front of the costly paths.
 
@@ -756,9 +758,14 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   fall as players grow; it is still in the `--json` output (`art_by_day`), unmarked.
   Then the last two for the latest school days (with GA's users who saw a real combine error or
   were refused by the platform rule, when the Google key in `.env` exists) and a line each for
-  model hedging, server denials, element reports, cost, function calls, the lab key (daily
-  stats `labkey:*` over the last 7 finished UTC days: "N issued, N redeemed, N failed tries")
-  and "Your school today" (`school:shown` and `school:opened` over the same days: "N loads
+  model hedging, server denials, element reports, cost, function calls (the database count
+  for Netlify's billing period through the last finished UTC day, and a projection to the
+  period's end: each day left at the median of the last 5 school days, or of the last 4 other
+  days for a weekend or closure; "!" only when the projection passes the 2,000,000 allowance),
+  the lab key (daily stats `labkey:*` over the last 7 finished UTC days, and the moves to a
+  fresh browser by transfer link or lab key over the same days, counted from
+  `players.switched_away_at` since `lab_key_used_at` keeps only the last use: "N issued, N
+  redeemed, N failed tries; N moves to a fresh browser (link or key)") and "Your school today" (`school:shown` and `school:opened` over the same days: "N loads
   showed the chip, N wall opens (X per 100 loads)"; both count events, not players, so a
   reload is another load and a reopened wall another open). Last comes the never empty-handed
   experiment (see "The model call"): one line while `NEVER_EMPTY_FROM` is null, else a block
@@ -777,7 +784,10 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   cap"), with "!" on a day at the floor of 500, and the cost line ends "OpenAI budget $16.50 a
   day: model calls come first, so the image cap was N on <day>." (the lowest cap shown, on
   its latest day). `-- --json <file>` also writes the data the page is built from
-  (`lab_key.failed`, `school_today`, the image cap as `days[].image_cap`, `image_cap_by_day`
+  (`function_calls` by billing period: `period_from`, `period_to`, `period_to_date`,
+  `per_school_day`, `per_other_day`, `projected` and `projected_pct`, in place of the old
+  calendar-month and 30-day fields; `lab_key.failed`, `lab_key.moves`, `school_today`, the
+  image cap as `days[].image_cap`, `image_cap_by_day`
   for every UTC day through today and `cost.image_cap_lowered`, and under
   `never_empty.counters` the keys `new` and `not_asked`, which was `no_time`).
   `npm run analytics:pull` is the on-demand deep
