@@ -10,7 +10,10 @@
 // days, and players who scroll through thousands of tiles meet a gentle, visual limit rather than
 // an error. Fresh art (discoveries of the last 20 minutes, today's challenge targets) goes to the front
 // of the queue, is exempt from backlog holds, and gets a couple of timer retries while it is on
-// screen.
+// screen. A limited deferral in the fresh lane (or a spent budget or per-IP cap in either lane)
+// holds every art request until the server's hint, at most FRESH_RETRY_MAX_MS: the server would
+// refuse the player's other new elements too, since the budget counter and their day count only
+// grow.
 import type { ArtDeferReason, ElementId, ImageResponse } from "../../shared/api.ts";
 import { setElementArt, useGame } from "../state/game.ts";
 import { ApiFailure, requestImage } from "./api.ts";
@@ -66,6 +69,8 @@ let deferredReplies = 0;
 let failedReplies = 0;
 let pausedUntil = 0;
 let backlogHeldUntil = 0;
+/** Fresh requests (and so backlog ones too) wait until this time after a fresh-lane, budget or IP deferral. */
+let freshHeldUntil = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 /** The server only paints elements the player owns or today's challenge targets. */
@@ -125,7 +130,7 @@ function pump(): void {
       queue.splice(i, 1);
       continue;
     }
-    const at = Math.max(retryAt.get(id) ?? 0, isFresh(id, now) ? 0 : backlogHeldUntil);
+    const at = Math.max(retryAt.get(id) ?? 0, freshHeldUntil, isFresh(id, now) ? 0 : backlogHeldUntil);
     if (at > now) {
       nextWake = Math.min(nextWake, at);
       i++;
@@ -165,12 +170,19 @@ function onDeferred(id: ElementId, res: Extract<ImageResponse, { state: "deferre
   deferredReplies++;
   const now = Date.now();
   const wait = Math.max(0, res.retryAfterMs ?? 0);
+  const lane = res.lane ?? (isFresh(id, now) ? "fresh" : "backlog");
   // Even a fresh retry is minutes away (FRESH_RETRY_MIN_MS), past any share card's wait.
   stopWaiting(deferredReplies >= MAX_DEFERRED ? undefined : id);
   if (res.reason && FIRM_REASONS.has(res.reason)) refusedUntil.set(id, now + wait);
   else refusedUntil.delete(id);
   if (res.limited) backlogHeldUntil = Math.max(backlogHeldUntil, now + Math.min(HOLD_MAX_MS, Math.max(HOLD_MIN_MS, wait)));
-  const lane = res.lane ?? (isFresh(id, now) ? "fresh" : "backlog");
+  // Until the hint the server refuses this player's other fresh art too (and backlog, a lower
+  // line). Not after a backlog "player" refusal: that can be the backlog-only daily cap.
+  if (res.limited && (lane === "fresh" || res.reason === "budget" || res.reason === "ip")) {
+    freshHeldUntil = Math.max(freshHeldUntil, now + Math.min(FRESH_RETRY_MAX_MS, wait));
+    // Share cards whose ask is in flight keep waiting: it can still come back ready or pending.
+    for (const key of [...waiters.keys()]) if (!inFlight.has(key)) stopWaiting(key);
+  }
   if (lane === "fresh" && res.reason !== "gave_up") {
     const n = (freshDeferrals.get(id) ?? 0) + 1;
     freshDeferrals.set(id, n);
@@ -255,13 +267,14 @@ export function noteFresh(id: ElementId): void {
  * with its image path once ready, or null after `timeoutMs`, or as soon as it can't arrive in
  * time: deferred, settled without art, queue paused (stopWaiting), or can't be had this session.
  * A rest is cut short: the player asked for this element (src/app/lib/share.ts); a firm refusal
- * is not, since the server would only say no again.
+ * or a fresh hold is not, since the server would only say no again.
  */
 export function waitForArt(id: ElementId, timeoutMs: number): Promise<string | null> {
   const current = () => useGame.getState().elements[id];
   const el = current();
   if (!el || el.art !== "missing") return Promise.resolve(el?.img ?? null);
-  if ((refusedUntil.get(id) ?? 0) > Date.now()) return Promise.resolve(null);
+  const now = Date.now();
+  if ((refusedUntil.get(id) ?? 0) > now || freshHeldUntil > now) return Promise.resolve(null);
   noteFresh(id);
   restUntil.delete(id);
   pinned.set(id, (pinned.get(id) ?? 0) + 1);

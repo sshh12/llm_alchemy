@@ -489,13 +489,20 @@ limit instead of an error. After any limited deferral, backlog requests wait `re
 clamped to 2-15 minutes, so a library scroll can't fire a burst of doomed requests. Fresh art
 (discoveries of the last 20 minutes, from `noteFresh` or the library's `discoveredAt`, so a
 reload keeps them fresh; today's targets) goes to the front of the queue, skips the backlog
-hold, and is retried on a timer after max(`retryAfterMs`, 2 min) while on screen, up to 3 deferrals, then rests like backlog. An HTTP
+hold, and is retried on a timer after max(`retryAfterMs`, 2 min) while on screen, up to 3 deferrals, then rests like backlog. A
+limited deferral in the fresh lane, or a `budget` or `ip` one in either lane, holds every art
+request for `retryAfterMs` (at most 30 minutes), since the server would refuse the player's
+other new elements and today's targets too until then: the budget counter and their
+`image.player.day` count only grow (2026-12-03, before this hold, had 12,335 deferred image calls
+against 1,999 started). A backlog `player` deferral holds only the backlog, as it can be
+`image.backlog.player.day` alone. An HTTP
 429 pauses the whole queue for at least 10 s; 300 deferred replies end art requests for the
 session. A share card asks for missing art with fresh priority and waits up to 10 s (3 s when
 the share sheet will open, since `navigator.share` needs the tap's transient activation, which
 lasts about 5 s) before drawing the placeholder, and draws it at once when the art can't come in
-time: a deferral, a settled element or a queue pause ends the wait, and after a `budget`,
-`player`, `ip` or given-up deferral it does not ask again until that hint has passed.
+time: a deferral, a settled element, a queue pause or a fresh hold ends the wait (not for a
+card whose request is in flight), and after a `budget`, `player`, `ip` or given-up deferral it
+does not ask again until that hint has passed.
 
 `elements.image_ready_at` (migration `0008_art_limits.sql`) stamps when art became ready, so art
 latency is `image_ready_at − created_at` (world-firsts) or `− discoveries.discovered_at`.

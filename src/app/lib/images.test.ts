@@ -130,6 +130,37 @@ describe("art queue", () => {
     expect(asked()).toEqual(["1", "9", "2"]);
   });
 
+  it("holds other fresh art until a fresh deferral's hint passes", async () => {
+    own("1", "2");
+    q.noteFresh("1");
+    q.noteFresh("2");
+    m.requestImage.mockResolvedValueOnce(deferred({ lane: "fresh", retryAfterMs: MIN })).mockResolvedValue({ state: "ready", img: "/img/x.webp" });
+    view("1");
+    await tick();
+    view("2"); // the next discovery: the server would refuse it too before the hint
+    await tick(30_000);
+    expect(asked()).toEqual(["1"]);
+    await tick(30_000);
+    expect(asked()).toEqual(["1", "2"]);
+  });
+
+  it("holds every lane for at most 30 minutes after a budget deferral of fresh art", async () => {
+    own("1", "2", "3");
+    q.noteFresh("1");
+    q.noteFresh("2");
+    m.requestImage
+      .mockResolvedValueOnce(deferred({ lane: "fresh", reason: "budget", retryAfterMs: 12 * 60 * MIN }))
+      .mockResolvedValue({ state: "ready", img: "/img/x.webp" });
+    view("1");
+    await tick();
+    view("2"); // fresh
+    view("3"); // backlog
+    await tick(29 * MIN);
+    expect(asked()).toEqual(["1"]);
+    await tick(MIN);
+    expect(asked()).toEqual(["1", "2", "3"]);
+  });
+
   it("retries deferred fresh art on a timer while it is on screen, at most three deferrals", async () => {
     own("9");
     q.noteFresh("9");
@@ -243,6 +274,33 @@ describe("art queue", () => {
     void q.waitForArt("1", 3_000);
     await tick();
     expect(asked()).toEqual(["1", "1"]);
+  });
+
+  it("does not ask for a share card's art during a fresh hold", async () => {
+    own("1", "2");
+    q.noteFresh("1");
+    m.requestImage.mockResolvedValue(deferred({ lane: "fresh", retryAfterMs: 5 * MIN }));
+    view("1");
+    await tick();
+    await expect(q.waitForArt("2", 3_000)).resolves.toBeNull();
+    expect(asked()).toEqual(["1"]);
+  });
+
+  it("ends a queued share card's wait on a fresh hold, but not one whose ask is in flight", async () => {
+    own("1", "2", "3");
+    const pending: ((r: ImageResponse) => void)[] = [];
+    m.requestImage.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    const settledWith: Record<string, string | null> = {};
+    for (const id of ["1", "2", "3"]) void q.waitForArt(id, 10_000).then((img) => (settledWith[id] = img));
+    await tick();
+    expect(asked()).toEqual(["1", "2"]); // "3" waits in the queue
+    pending[0]!(deferred({ lane: "fresh", retryAfterMs: 5 * MIN }));
+    await tick();
+    expect(settledWith).toEqual({ "1": null, "3": null });
+    pending[1]!({ state: "ready", img: "/img/2/a.webp" }); // painted by someone else meanwhile
+    await tick();
+    expect(settledWith["2"]).toBe("/img/2/a.webp");
+    expect(asked()).toEqual(["1", "2"]);
   });
 
   it("treats a discovery made before a reload (owned.discoveredAt) as fresh", async () => {
