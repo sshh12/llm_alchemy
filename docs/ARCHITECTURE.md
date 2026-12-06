@@ -905,7 +905,9 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   sheet also gives the world total as a plain number ("Found by all alchemists"). A combine that
   takes the library across a rung shows an inline `milestone` toast ("Goal reached: 50 elements!
   Next goal: 100."), never a modal. The 50 goal toast carries one extra line, once per browser
-  (localStorage `ia:labKeyTip`): "Tip: your lab key in Stats opens this lab on any computer."
+  (localStorage `ia:labKeyTip`): "Tip: a lab key opens this lab on any computer.", and a "See
+  my key" button that opens Stats, where the key card is near the top (its words still show
+  only after "Show my lab key").
 - **World-firsts** (`chooseCelebration`, `features/workbench/celebrate.ts`). A fixed rule: the
   full-screen "First discovery" card for the tab's first world-first of each local day (sessionStorage
   `ia:wfSeen`), for notable names and for epic and legendary finds; an inline gold `first` toast

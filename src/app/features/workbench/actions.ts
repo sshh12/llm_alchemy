@@ -33,7 +33,7 @@ import {
 } from "../../state/canvas.ts";
 import { customSortForCombine, ingestSortScore } from "../../state/customSort.ts";
 import { applyCombine, openTargetIds, useGame } from "../../state/game.ts";
-import { announce, celebrate, dismissToast, showToast, useUi } from "../../state/ui.ts";
+import { announce, celebrate, dismissToast, openSheet, showToast, useUi } from "../../state/ui.ts";
 import { chooseCelebration, takeDayFirst } from "./celebrate.ts";
 import { combineFailedParams, rateLimitCopy } from "./limitCopy.ts";
 import { canvasRect, layoutEls, libraryEdge } from "./layout.ts";
@@ -387,9 +387,9 @@ function celebrateFirst(result: ElementDTO, ids: ElementId[]): void {
   }
 }
 
-/** The one extra line of the 50-element goal toast (features/sheets/LabKey.tsx). */
+/** The one extra line of the 50-element goal toast, and its button to the key in Stats (features/sheets/LabKey.tsx). */
 const LAB_KEY_TIP_RUNG = 50;
-const LAB_KEY_TIP = "Tip: your lab key in Stats opens this lab on any computer.";
+const LAB_KEY_TIP = "Tip: a lab key opens this lab on any computer.";
 
 /**
  * A library goal was reached: an inline toast (never a modal). Returns a sentence for the
@@ -406,6 +406,8 @@ function reachedMilestone(rung: number): string {
     milestone: { rung, next, tip },
     // The extra line needs time to be read.
     duration: tip ? 9_000 : 3_500,
+    // Stats opens with the key card near the top; its words still wait for "Show my lab key".
+    action: tip ? { label: "See my key", run: () => openSheet("stats") } : undefined,
   });
   return ` Goal reached: ${formatCount(rung)} elements.${tip ? ` ${tip}` : ""}`;
 }

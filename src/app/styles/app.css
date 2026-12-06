@@ -1592,9 +1592,15 @@
     border-radius: 10px;
     box-shadow: 0 0 0 1.5px var(--gold-2);
   }
-  /* A library goal reached. */
+  /* A library goal reached. The 50 goal's "See my key" wraps under the text when the row is
+     too narrow, so the goal line is not cut short on a 360px phone. */
   .toast[data-kind="milestone"] {
+    flex-wrap: wrap;
+    row-gap: 2px;
     border-color: color-mix(in oklab, var(--accent) 40%, var(--border));
+  }
+  .toast[data-kind="milestone"] .toast-action {
+    margin-left: auto;
   }
   .goal-badge {
     display: grid;

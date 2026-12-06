@@ -152,7 +152,7 @@ Implemented by the frontend; `e2e/support/game.ts` is the single place that uses
 | `legacy-claimed` | one-time notice: the legacy player is bound to another browser, elements were copied | non-blocking toast |
 | `toast` | each toast | `data-kind` = `new` \| `error` \| `undo` \| `info` \| `first` (a world-first shown inline instead of the card: one that is not the tab's first of the local day, not notable and not epic or legendary) \| `milestone`; actions are buttons ("Undo") |
 | `first-toast`, `milestone-toast` | the body of a `first` toast; of a `milestone` toast (`data-rung`) | |
-| `milestone-tip` | the extra line of the 50 goal toast: "Tip: your lab key in Stats opens this lab on any computer." | once per browser (localStorage `ia:labKeyTip`); no spec reaches 50 elements, so check it by hand or with the dev fake API |
+| `milestone-tip` | the extra line of the 50 goal toast: "Tip: a lab key opens this lab on any computer.", with a "See my key" button that opens `stats-sheet` | once per browser (localStorage `ia:labKeyTip`); no spec reaches 50 elements, so check it by hand or with the dev fake API |
 | `goal-next`, `stat-goal`, `firsts-count` | the stats chip's "/next goal" (in the DOM at every width, shown from 430 px) and world-firsts count (shown from 480 px, only with at least one); the Stats sheet's goal stat | `first-visit` asserts `goal-next` |
 | `quick-action-report`, `report-choices` | "Report this element" in the details menu and its reason choices | shown for the player's own elements, today's targets, and feed or school-wall elements the player does not have |
 | `discovery-card` | first-ever discovery card (dialog) | element name + "first" wording |
