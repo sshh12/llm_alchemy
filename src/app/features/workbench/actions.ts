@@ -409,7 +409,8 @@ function reachedMilestone(rung: number): string {
     // Stats opens with the key card near the top; its words still wait for "Show my lab key".
     action: tip ? { label: "See my key", run: () => openSheet("stats") } : undefined,
   });
-  return ` Goal reached: ${formatCount(rung)} elements.${tip ? ` ${tip}` : ""}`;
+  // The button sits after <main> and is hard to reach in time, so the sentence says where the key is.
+  return ` Goal reached: ${formatCount(rung)} elements.${tip ? ` ${tip} Your lab key is in Stats.` : ""}`;
 }
 
 // ------------------------------------------------------------------ remove / clear / tidy
