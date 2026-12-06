@@ -13,7 +13,8 @@
 // screen. A limited deferral in the fresh lane (or a spent budget or per-IP cap in either lane)
 // holds every art request until the server's hint, at most FRESH_RETRY_MAX_MS: the server would
 // refuse the player's other new elements too, since the budget counter and their day count only
-// grow.
+// grow. Polls of art someone is painting (after a "pending" reply) skip that hold: the server
+// answers them without charging any limit.
 import type { ArtDeferReason, ElementId, ImageResponse } from "../../shared/api.ts";
 import { setElementArt, useGame } from "../state/game.ts";
 import { ApiFailure, requestImage } from "./api.ts";
@@ -54,6 +55,8 @@ const visible = new Map<ElementId, number>(); // id -> number of visible tiles s
 const pinned = new Map<ElementId, number>();
 const queue: ElementId[] = [];
 const inFlight = new Set<ElementId>();
+/** Its last reply was "pending" (being painted): the next ask is a poll, which the fresh hold lets through. */
+const polling = new Set<ElementId>();
 const attempts = new Map<ElementId, number>();
 const retryAt = new Map<ElementId, number>();
 /** Resting until this time; then asked again only when a tile showing it next becomes visible. */
@@ -69,7 +72,7 @@ let deferredReplies = 0;
 let failedReplies = 0;
 let pausedUntil = 0;
 let backlogHeldUntil = 0;
-/** Fresh requests (and so backlog ones too) wait until this time after a fresh-lane, budget or IP deferral. */
+/** Fresh requests (and so backlog ones too), polls aside, wait until this time after a fresh-lane, budget or IP deferral. */
 let freshHeldUntil = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -130,7 +133,7 @@ function pump(): void {
       queue.splice(i, 1);
       continue;
     }
-    const at = Math.max(retryAt.get(id) ?? 0, freshHeldUntil, isFresh(id, now) ? 0 : backlogHeldUntil);
+    const at = Math.max(retryAt.get(id) ?? 0, polling.has(id) ? 0 : freshHeldUntil, isFresh(id, now) ? 0 : backlogHeldUntil);
     if (at > now) {
       nextWake = Math.min(nextWake, at);
       i++;
@@ -180,8 +183,8 @@ function onDeferred(id: ElementId, res: Extract<ImageResponse, { state: "deferre
   // line). Not after a backlog "player" refusal: that can be the backlog-only daily cap.
   if (res.limited && (lane === "fresh" || res.reason === "budget" || res.reason === "ip")) {
     freshHeldUntil = Math.max(freshHeldUntil, now + Math.min(FRESH_RETRY_MAX_MS, wait));
-    // Share cards whose ask is in flight keep waiting: it can still come back ready or pending.
-    for (const key of [...waiters.keys()]) if (!inFlight.has(key)) stopWaiting(key);
+    // Share cards whose ask is in flight, or whose art is being painted, keep waiting: it can still come.
+    for (const key of [...waiters.keys()]) if (!inFlight.has(key) && !polling.has(key)) stopWaiting(key);
   }
   if (lane === "fresh" && res.reason !== "gave_up") {
     const n = (freshDeferrals.get(id) ?? 0) + 1;
@@ -199,6 +202,7 @@ function onDeferred(id: ElementId, res: Extract<ImageResponse, { state: "deferre
 
 async function fetchArt(id: ElementId): Promise<void> {
   inFlight.add(id);
+  polling.delete(id);
   try {
     const res = await requestImage({ id });
     if (res.state === "ready") {
@@ -208,6 +212,7 @@ async function fetchArt(id: ElementId): Promise<void> {
       settled.add(id);
       setElementArt(id, "blocked", null);
     } else if (res.state === "pending") {
+      polling.add(id);
       scheduleRetry(id, res.retryAfterMs);
     } else {
       onDeferred(id, res);
@@ -267,14 +272,16 @@ export function noteFresh(id: ElementId): void {
  * with its image path once ready, or null after `timeoutMs`, or as soon as it can't arrive in
  * time: deferred, settled without art, queue paused (stopWaiting), or can't be had this session.
  * A rest is cut short: the player asked for this element (src/app/lib/share.ts); a firm refusal
- * or a fresh hold is not, since the server would only say no again.
+ * or a fresh hold is not, since the server would only say no again (unless this element's ask is
+ * in flight or its art is being painted: that costs no new charged request).
  */
 export function waitForArt(id: ElementId, timeoutMs: number): Promise<string | null> {
   const current = () => useGame.getState().elements[id];
   const el = current();
   if (!el || el.art !== "missing") return Promise.resolve(el?.img ?? null);
   const now = Date.now();
-  if ((refusedUntil.get(id) ?? 0) > now || freshHeldUntil > now) return Promise.resolve(null);
+  const held = freshHeldUntil > now && !inFlight.has(id) && !polling.has(id);
+  if ((refusedUntil.get(id) ?? 0) > now || held) return Promise.resolve(null);
   noteFresh(id);
   restUntil.delete(id);
   pinned.set(id, (pinned.get(id) ?? 0) + 1);

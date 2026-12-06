@@ -297,10 +297,31 @@ describe("art queue", () => {
     pending[0]!(deferred({ lane: "fresh", retryAfterMs: 5 * MIN }));
     await tick();
     expect(settledWith).toEqual({ "1": null, "3": null });
+    const again = q.waitForArt("2", 10_000); // another tap on Share: its ask is still in flight
     pending[1]!({ state: "ready", img: "/img/2/a.webp" }); // painted by someone else meanwhile
     await tick();
     expect(settledWith["2"]).toBe("/img/2/a.webp");
+    await expect(again).resolves.toBe("/img/2/a.webp");
     expect(asked()).toEqual(["1", "2"]);
+  });
+
+  it("still polls for a share card's art that someone is painting during a fresh hold", async () => {
+    own("1", "2");
+    const pending: ((r: ImageResponse) => void)[] = [];
+    m.requestImage.mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
+    const settledWith: Record<string, string | null> = {};
+    for (const id of ["1", "2"]) void q.waitForArt(id, 10_000).then((img) => (settledWith[id] = img));
+    await tick();
+    pending[1]!({ state: "pending", retryAfterMs: 3_000 }); // a classmate holds the lease for "2"
+    await tick();
+    pending[0]!(deferred({ lane: "fresh", retryAfterMs: 5 * MIN })); // the fresh hold
+    await tick();
+    expect(settledWith).toEqual({ "1": null }); // "2" keeps waiting
+    await tick(3_000);
+    expect(asked()).toEqual(["1", "2", "2"]); // the poll is not held: the server answers it free
+    pending[2]!({ state: "ready", img: "/img/2/a.webp" });
+    await tick();
+    expect(settledWith["2"]).toBe("/img/2/a.webp");
   });
 
   it("treats a discovery made before a reload (owned.discoveredAt) as fresh", async () => {
