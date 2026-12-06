@@ -120,7 +120,7 @@ test("layout: the top bar fits a 360px phone with the school chip showing @layou
   // The numbers are in: the count stays in the chip's accessible name, the streak and the library show.
   const chip = page.getByTestId("school-chip");
   await expect(chip).toBeVisible();
-  await expect(chip).toHaveAccessibleName("Your school today: 14 alchemists");
+  await expect(chip).toHaveAccessibleName("14 at school today");
   await expect(page.getByTestId("challenge-chip")).toContainText("12"); // the streak, beside the three pips
   await expect(page.getByTestId("library-count")).toHaveAttribute("data-count", "1234");
   await expect(page.getByTestId("library-count")).toHaveText("1,234");

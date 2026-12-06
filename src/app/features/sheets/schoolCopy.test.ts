@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SchoolElement } from "../../../shared/api.ts";
-import { schoolChipLabel, schoolSummary, wallTiles } from "./schoolCopy.ts";
+import { schoolChipLabel, schoolSummary, wallTiles, whoIsMixing } from "./schoolCopy.ts";
 
 const el = (id: string, name: string, owned = false): SchoolElement => ({
   id,
@@ -16,11 +16,17 @@ const el = (id: string, name: string, owned = false): SchoolElement => ({
   owned,
 });
 
-describe("the school chip's accessible name", () => {
-  it("names the feature and the number of alchemists", () => {
-    expect(schoolChipLabel(14)).toBe("Your school today: 14 alchemists");
-    expect(schoolChipLabel(1)).toBe("Your school today: 1 alchemist");
-    expect(schoolChipLabel(1_204)).toBe("Your school today: 1,204 alchemists");
+describe("the school chip's accessible name and tooltip", () => {
+  it("holds the chip's visible text, the count and \"at school\" (WCAG 2.5.3)", () => {
+    expect(schoolChipLabel(14)).toBe("14 at school today");
+    expect(schoolChipLabel(1)).toBe("1 at school today");
+    expect(schoolChipLabel(1_204)).toBe("1,204 at school today");
+  });
+
+  it("says who is mixing in the tooltip", () => {
+    expect(whoIsMixing(14)).toBe("14 alchemists are mixing at your school today");
+    expect(whoIsMixing(1)).toBe("1 alchemist is mixing at your school today");
+    expect(whoIsMixing(1_204)).toBe("1,204 alchemists are mixing at your school today");
   });
 });
 
@@ -41,7 +47,7 @@ describe("the school sheet's count line", () => {
   });
 
   it("has no dashes or shouting", () => {
-    const text = schoolSummary({ players: 14, discoveries: 212, firsts: 9 }) + schoolChipLabel(14);
+    const text = schoolSummary({ players: 14, discoveries: 212, firsts: 9 }) + schoolChipLabel(14) + whoIsMixing(14);
     expect(text).not.toMatch(/[—–!]/);
   });
 });

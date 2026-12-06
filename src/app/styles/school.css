@@ -6,8 +6,8 @@
    (the rolling count, the skeleton shimmer, the sheet).
    ========================================================================== */
 
-/* The chip: a school icon and the number of alchemists, in the same pill as its neighbours.
-   .pill-hit gives the 44px-tall touch box; min-width keeps it 44px wide at any count. */
+/* The chip: a school icon, the number of alchemists and "at school", in the same pill as its
+   neighbours. .pill-hit gives the 44px-tall touch box; min-width keeps it 44px wide at any count. */
 .school-chip {
   min-width: 44px;
   justify-content: center;
@@ -20,6 +20,13 @@
   color: var(--accent);
 }
 
+/* "at school" only from 768px: the wordmark is back from 600px and the bar is full up to here.
+   The accessible name ("14 at school today", TopBar.tsx) holds the visible text at any width. */
+@media (max-width: 767px) {
+  .school-chip-word {
+    display: none;
+  }
+}
 /* Phones. The wordmark, two chips and settings already fill the bar at 360px, so while the
    school chip shows, the wordmark gives way to the logo mark (still the About button, 44px). */
 @media (max-width: 599px) {

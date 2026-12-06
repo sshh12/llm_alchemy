@@ -715,8 +715,11 @@ or ranked, there is no chat, and nothing is shown below five players.
   `/api/player`, not a function of its own, because of the two platform rate rules and the
   function-call allowance: each sheet open is one call, and the client reuses an answer for
   30 s.
-- **Client.** `game.school` (`src/app/state/game.ts`) drives the chip (`TopBar.tsx`; accessible
-  name "Your school today: 14 alchemists"). Below 600 px the wordmark gives way to the logo
+- **Client.** `game.school` (`src/app/state/game.ts`) drives the chip (`TopBar.tsx`): the icon,
+  the count and, from 768 px, the words "at school" ("14 at school"). Its accessible name, "14 at
+  school today", holds that visible text (WCAG 2.5.3), and its tooltip says "14 alchemists are
+  mixing at your school today". Between 600 and 768 px the wordmark is back and the bar is
+  full, so the chip is the icon and the count. Below 600 px the wordmark gives way to the logo
   mark while the chip shows, and below 400 px the chip is its icon alone, so a two-digit streak
   and a four-figure library fit beside it at 360 px (`styles/school.css`; the count stays in
   the accessible name and in the sheet). `SchoolSheet.tsx` shows the count line and the grid,

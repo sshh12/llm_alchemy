@@ -4,12 +4,16 @@ import { formatCount } from "../../lib/format.ts";
 
 const count = (n: number, one: string, many = `${one}s`): string => `${formatCount(n)} ${n === 1 ? one : many}`;
 
-/** The chip's accessible name: "Your school today: 14 alchemists". */
-export const schoolChipLabel = (players: number): string => `Your school today: ${count(players, "alchemist")}`;
+/** The chip's accessible name: "14 at school today". Its visible text ("14 at school") is part of it. */
+export const schoolChipLabel = (players: number): string => `${formatCount(players)} at school today`;
+
+/** "14 alchemists are mixing at your school today": the chip's tooltip and the sheet's first sentence. */
+export const whoIsMixing = (players: number): string =>
+  `${count(players, "alchemist")} ${players === 1 ? "is" : "are"} mixing at your school today`;
 
 /** "14 alchemists are mixing at your school today. 212 discoveries, 9 world firsts." */
 export function schoolSummary(wall: Pick<SchoolWall, "players" | "discoveries" | "firsts">): string {
-  const who = `${count(wall.players, "alchemist")} ${wall.players === 1 ? "is" : "are"} mixing at your school today.`;
+  const who = `${whoIsMixing(wall.players)}.`;
   if (wall.discoveries === 0) return `${who} No discoveries yet.`;
   return `${who} ${count(wall.discoveries, "discovery", "discoveries")}, ${count(wall.firsts, "world first")}.`;
 }

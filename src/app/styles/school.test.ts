@@ -28,6 +28,12 @@ describe("school.css", () => {
     expect(topBar).toMatch(/className="pill-hit school-chip"\s+aria-label=\{schoolChipLabel\(players\)\}/);
   });
 
+  // The bar is full below 768px (the wordmark is back from 600px).
+  it("shows the word after the count only from 768px", () => {
+    expect(css).toMatch(/@media \(max-width: 767px\)\s*\{\s*\.school-chip-word\s*\{\s*display:\s*none/);
+    expect(topBar).toMatch(/<Rolling value=\{formatCount\(players\)\} \/>\s*<span className="school-chip-word">at school<\/span>/);
+  });
+
   it("is loaded right after app.css, so its plain rules can use the tokens and win over them", () => {
     expect(main).toMatch(/import "\.\/styles\/app\.css";\s*import "\.\/styles\/school\.css";/);
   });

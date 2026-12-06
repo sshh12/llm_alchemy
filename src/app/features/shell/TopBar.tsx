@@ -8,7 +8,7 @@ import { formatCount, goalProgress, nextMilestone } from "../../lib/format.ts";
 import { useGame } from "../../state/game.ts";
 import { openSheet } from "../../state/ui.ts";
 import { FlameIcon, LogoMark, SchoolIcon, SettingsIcon, SparkleIcon } from "../../components/Icons.tsx";
-import { schoolChipLabel } from "../sheets/schoolCopy.ts";
+import { schoolChipLabel, whoIsMixing } from "../sheets/schoolCopy.ts";
 
 const TIERS: Tier[] = ["easy", "hard", "expert"];
 export const TIER_COLOR: Record<Tier, string> = { easy: "var(--easy)", hard: "var(--hard)", expert: "var(--expert)" };
@@ -146,8 +146,8 @@ function StatsChip() {
 
 /**
  * "Your school today": shown only while the server says this network is a school today
- * (game.school). A school icon and the number of alchemists (the icon alone below 400 px);
- * opens the school sheet.
+ * (game.school). A school icon, the number of alchemists and "at school" (the word from 768 px,
+ * the icon alone below 400 px); opens the school sheet.
  */
 function SchoolChip() {
   const players = useGame((s) => s.school?.players);
@@ -157,6 +157,7 @@ function SchoolChip() {
       type="button"
       className="pill-hit school-chip"
       aria-label={schoolChipLabel(players)}
+      title={whoIsMixing(players)}
       data-testid="school-chip"
       onClick={() => {
         track("school", { action: "open" });
@@ -166,6 +167,7 @@ function SchoolChip() {
       <span className="pill">
         <SchoolIcon size={16} />
         <Rolling value={formatCount(players)} />
+        <span className="school-chip-word">at school</span>
       </span>
     </button>
   );

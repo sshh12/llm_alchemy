@@ -37,11 +37,14 @@ test("a discovery shows on the school chip and the school wall", async ({ browse
   expect(boot.school?.players ?? 0, "bootstrap sends `school` (the server must run with SCHOOL_MIN_FLEET=1, see E2E_ENV, and migration 0012)").toBeGreaterThanOrEqual(1);
   const chip = page.getByTestId("school-chip");
   await expect(chip).toBeVisible();
-  await expect(chip).toHaveAccessibleName(/^Your school today: [\d,]+ alchemists?$/);
+  await expect(chip).toHaveAccessibleName(/^[\d,]+ at school today$/);
+  await expect(chip).toHaveAttribute("title", /^[\d,]+ alchemists? (is|are) mixing at your school today$/);
 
   // It follows the top bar's size rules and pushes nothing off screen (layout.spec.ts).
   const minTarget = device.project === "desktop-chrome" ? 24 : 44;
   const viewport = page.viewportSize()!;
+  // "at school" shows after the count from 768 px (desktop and iPad); the name holds it at any width.
+  await expect(chip.getByText("at school", { exact: true })).toBeVisible({ visible: viewport.width >= 768 });
   for (const id of ["school-chip", "challenge-chip", "stats-chip", "menu-button"]) {
     const box = await page.getByTestId(id).first().boundingBox();
     expect(box, `${id} is rendered`).not.toBeNull();
