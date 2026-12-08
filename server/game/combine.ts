@@ -135,8 +135,17 @@ async function ownedIngredients(playerId: string, ids: string[]): Promise<Elemen
 }
 
 /**
+ * The largest steps value stored: `elements.steps` is INT4. Steps count the whole recipe tree, so
+ * they grow exponentially with depth and passed 2.09 billion on 2026-12-07; above the cap a mix of
+ * two such elements failed to store ("integer out of range for type int4"). Saturating keeps every
+ * such value "enormous", which is all a tree cost that size means.
+ */
+export const STEPS_MAX = 2_147_483_647;
+
+/**
  * Depth/steps a result reached through this recipe: depth = 1 + max ingredient depth,
- * steps = 1 + Σ steps of the distinct ingredients. Unknown if any ingredient is unknown.
+ * steps = 1 + Σ steps of the distinct ingredients, at most STEPS_MAX. Unknown if any ingredient
+ * is unknown.
  */
 export function candidateCost(ingredients: readonly Pick<ElementRow, "id" | "depth" | "steps">[]): {
   depth: number | null;
@@ -147,7 +156,7 @@ export function candidateCost(ingredients: readonly Pick<ElementRow, "id" | "dep
   const steps = distinct.map((e) => e.steps);
   return {
     depth: depths.every((d) => d != null) ? 1 + Math.max(...(depths as number[])) : null,
-    steps: steps.every((s) => s != null) ? 1 + (steps as number[]).reduce((a, b) => a + b, 0) : null,
+    steps: steps.every((s) => s != null) ? Math.min(STEPS_MAX, 1 + (steps as number[]).reduce((a, b) => a + b, 0)) : null,
   };
 }
 

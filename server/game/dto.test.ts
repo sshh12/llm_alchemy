@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RARITY_MIN_DEPTH, RARITY_ORDER } from "../../src/shared/rarity.ts";
-import { candidateCost } from "./combine.ts";
+import { candidateCost, STEPS_MAX } from "./combine.ts";
 import { artState, isElementId, sortIds, toElementDTO, toLibraryEntry, type ElementRow } from "./dto.ts";
 
 const row = (over: Partial<ElementRow> = {}): ElementRow => ({
@@ -90,6 +90,10 @@ describe("depth / steps of a new recipe", () => {
     expect(candidateCost([fire, steam])).toEqual({ depth: 2, steps: 2 });
     expect(candidateCost([steam, cloud])).toEqual({ depth: 3, steps: 5 });
     expect(candidateCost([steam, steam])).toEqual({ depth: 2, steps: 2 }); // duplicates count once
+    // steps is INT4 in the database: a sum past it saturates instead of failing the store.
+    const huge = { id: "7", depth: 70, steps: 2_094_889_539 };
+    expect(candidateCost([huge, { ...huge, id: "8" }])).toEqual({ depth: 71, steps: STEPS_MAX });
+    expect(candidateCost([{ id: "9", depth: 1, steps: STEPS_MAX }, steam])).toEqual({ depth: 2, steps: STEPS_MAX });
   });
 
   it("is unknown if any ingredient is unknown", () => {
