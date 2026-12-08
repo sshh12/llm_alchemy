@@ -107,10 +107,11 @@ if (isMain(import.meta.url)) {
         const res = await retrying("depth/steps", () =>
           pool.query(
             `UPDATE ${schema}.elements AS e
-                SET depth = LEAST(COALESCE(e.depth, u.d), u.d), steps = LEAST(COALESCE(e.steps, u.s), u.s)
+                SET depth = LEAST(COALESCE(e.depth, u.d), u.d),
+                    steps = CASE WHEN e.steps IS NULL OR e.steps < 0 THEN u.s ELSE LEAST(e.steps, u.s) END
                FROM unnest($1::INT8[], $2::INT4[], $3::INT4[]) AS u(id, d, s)
               WHERE e.id = u.id AND e.status = 'active'
-                AND (e.depth IS NULL OR e.depth > u.d OR e.steps IS NULL OR e.steps > u.s)`,
+                AND (e.depth IS NULL OR e.depth > u.d OR e.steps IS NULL OR e.steps < 0 OR e.steps > u.s)`,
             [batch.map((u) => u.id), batch.map((u) => u.depth), batch.map((u) => u.steps)],
           ),
         );
