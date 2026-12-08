@@ -64,7 +64,9 @@ See `db/migrations/0001_init.sql`. Key rules:
   LLM and updates the row.
 - `depth` = generations from the starters (min over recipes of 1 + max ingredient depth);
   `steps` = min number of combinations (min over recipes of 1 + Σ steps of distinct
-  ingredients). Both are only ever lowered; new recipes update them incrementally.
+  ingredients). Steps count the whole recipe tree, so they grow exponentially with depth; the
+  column is INT4 and combine saturates them at its maximum (`STEPS_MAX`, after deep mixes failed
+  to store on 2026-12-07). Both are only ever lowered; new recipes update them incrementally.
   Combine lowers only the result's row, so descendants drift high: run `npm run db:depth`
   (`scripts/recompute-depth.ts`, dry run unless `--run`; lowers only, never while `db:purge`
   apply/restore runs) periodically. Increases (after a purge) belong to `db:purge`.
