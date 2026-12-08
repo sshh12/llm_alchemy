@@ -11,6 +11,7 @@
 import "./lib/env.ts";
 import { parseArgs } from "node:util";
 import type pg from "pg";
+import { STEPS_MAX } from "../server/game/dto.ts";
 import { RARITY_ORDER } from "../src/shared/rarity.ts";
 import { isMain, printTable, runMain } from "./lib/cli.ts";
 import { chunk, createPool, fmt, mapConcurrent, resolveSchema, retrying } from "./lib/db.ts";
@@ -222,9 +223,10 @@ async function writePlan(pool: pg.Pool, schema: string, plan: Plan, sample: numb
     const cur = current.get(id);
     if (!cur) continue;
     present++;
-    const steps = plan.steps.get(id)!;
+    // steps is INT4 (at most STEPS_MAX); a negative stored value is corrupt and is replaced.
+    const steps = Math.min(STEPS_MAX, plan.steps.get(id)!);
     const d = cur.depth === null ? depth : Math.min(cur.depth, depth);
-    const s = cur.steps === null ? steps : Math.min(cur.steps, steps);
+    const s = cur.steps === null || cur.steps < 0 ? steps : Math.min(cur.steps, steps);
     if (d !== cur.depth || s !== cur.steps) updates.push({ id, depth: d, steps: s });
   }
   const updated = await insertBatches(
@@ -234,7 +236,7 @@ async function writePlan(pool: pg.Pool, schema: string, plan: Plan, sample: numb
     `UPDATE ${S}.elements AS e SET depth = u.depth, steps = u.steps
      FROM unnest($1::INT8[], $2::INT4[], $3::INT4[]) AS u(id, depth, steps)
      WHERE e.id = u.id
-       AND (e.depth IS NULL OR u.depth <= e.depth) AND (e.steps IS NULL OR u.steps <= e.steps)
+       AND (e.depth IS NULL OR u.depth <= e.depth) AND (e.steps IS NULL OR e.steps < 0 OR u.steps <= e.steps)
        AND (e.depth IS DISTINCT FROM u.depth OR e.steps IS DISTINCT FROM u.steps)`,
     (b) => [b.map((u) => u.id), b.map((u) => u.depth), b.map((u) => u.steps)],
     5_000,

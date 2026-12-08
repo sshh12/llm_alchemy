@@ -175,7 +175,11 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     libraryWithStarters(),
     countFirsts(playerId),
     knownCount(),
-    dailyChallenge(playerId, today),
+    // Today's challenge is shown, not owned: a failed read shows no challenge for this load.
+    dailyChallenge(playerId, today).catch((e: unknown) => {
+      console.warn(`[bootstrap] challenge not loaded: ${(e as Error).message}`);
+      return null;
+    }),
     challengeStats(playerId, today),
     recentElements(),
     schoolFor(today, ip),

@@ -3,6 +3,7 @@
 // recomputation, and which future challenge days must be re-picked.
 import type { Tier } from "../../src/shared/api.ts";
 import { utcDay } from "../../src/shared/dates.ts";
+import { STEPS_MAX } from "../../server/game/dto.ts";
 import { nameKey } from "../../src/shared/names.ts";
 import { TIERS } from "./challenges.ts";
 import { depthOf, derivationClosure, knuthFixpoint, stepsOf, type GraphRecipe, type Metric } from "./graph.ts";
@@ -268,7 +269,8 @@ export function depthStepsUpdates(elements: readonly PurgeElement[], depth: Metr
     if (skip?.has(e.id)) continue;
     const d = depth.value.get(e.id);
     if (d === undefined) continue;
-    const s = steps.value.get(e.id)!;
+    // steps is INT4 and grows exponentially with depth: store at most STEPS_MAX.
+    const s = Math.min(STEPS_MAX, steps.value.get(e.id)!);
     if (e.depth !== d || e.steps !== s) out.push({ id: e.id, depth: d, steps: s });
   }
   return out;

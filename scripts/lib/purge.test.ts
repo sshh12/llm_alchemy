@@ -156,6 +156,13 @@ describe("depthStepsUpdates", () => {
     // mud is fixed; spook (unreachable, stale depth) is left as it is.
     expect(depthStepsUpdates(stale, depth, steps)).toEqual([{ id: id("mud"), depth: 1, steps: 1 }]);
   });
+
+  it("caps steps at the INT4 maximum", () => {
+    const e = { id: "5", name: "deep", depth: 1, steps: 1 } as (typeof elements)[number];
+    const depth = { value: new Map([["5", 40]]) } as Parameters<typeof depthStepsUpdates>[1];
+    const steps = { value: new Map([["5", 5_000_000_000]]) } as Parameters<typeof depthStepsUpdates>[2];
+    expect(depthStepsUpdates([e], depth, steps)).toEqual([{ id: "5", depth: 40, steps: 2_147_483_647 }]);
+  });
 });
 
 describe("neverPurge", () => {

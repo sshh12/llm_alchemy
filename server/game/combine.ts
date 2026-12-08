@@ -137,7 +137,7 @@ async function ownedIngredients(playerId: string, ids: string[]): Promise<Elemen
 /**
  * Depth/steps a result reached through this recipe: depth = 1 + max ingredient depth,
  * steps = 1 + Σ steps of the distinct ingredients, at most STEPS_MAX. Unknown if any ingredient
- * is unknown (or, for steps, stored negative).
+ * is unknown or stored negative (corrupt).
  */
 export function candidateCost(ingredients: readonly Pick<ElementRow, "id" | "depth" | "steps">[]): {
   depth: number | null;
@@ -147,7 +147,7 @@ export function candidateCost(ingredients: readonly Pick<ElementRow, "id" | "dep
   const depths = distinct.map((e) => e.depth);
   const steps = distinct.map((e) => e.steps);
   return {
-    depth: depths.every((d) => d != null) ? 1 + Math.max(...(depths as number[])) : null,
+    depth: depths.every((d) => d != null && d >= 0) ? Math.min(STEPS_MAX, 1 + Math.max(...(depths as number[]))) : null,
     // A negative stored value is corrupt (3,654 found on 2026-12-07), so it counts as unknown.
     steps: steps.every((s) => s != null && s >= 0) ? Math.min(STEPS_MAX, 1 + (steps as number[]).reduce((a, b) => a + b, 0)) : null,
   };
@@ -173,7 +173,12 @@ interface Outcome {
 }
 
 /** A concurrent request wrote the same recipe or element name; re-run the transaction. */
-class Raced extends Error {}
+class Raced extends Error {
+  override name = "Raced";
+  constructor() {
+    super("another request stored this recipe first");
+  }
+}
 
 /**
  * Reactivate an element that a purge quarantined only because it became unreachable from the
@@ -201,7 +206,10 @@ async function reviveOrphan(c: Queryable, id: string): Promise<ResultRow | undef
  * Lower an existing element's depth/steps to this recipe's cost. It is bookkeeping, so it never
  * fails the combine: it runs in a savepoint, and an error (other than a transaction retry) is
  * logged with the values and skipped. On 2026-12-07 this write failed thousands of combines with
- * "integer out of range for type int4" (steps is INT4; see STEPS_MAX).
+ * "integer out of range for type int4" (steps is INT4; see STEPS_MAX). The parameters are cast to
+ * INT8, never INT4: CockroachDB can silently wrap an out-of-range value cast to INT4 (2,218,275,875
+ * became -2,076,691,421, the source of the corrupt negative steps), while an INT8 value too big for
+ * the column fails the write, which the savepoint then skips.
  */
 async function lowerCost(
   c: pg.PoolClient,
@@ -212,11 +220,11 @@ async function lowerCost(
   try {
     const lowered = await q1<{ depth: number | null; steps: number | null }>(
       `UPDATE ${t("elements")}
-          SET depth = CASE WHEN $2::INT4 IS NOT NULL AND (depth IS NULL OR depth > $2::INT4) THEN $2::INT4 ELSE depth END,
-              steps = CASE WHEN $3::INT4 IS NOT NULL AND (steps IS NULL OR steps > $3::INT4) THEN $3::INT4 ELSE steps END
+          SET depth = CASE WHEN $2::INT8 IS NOT NULL AND (depth IS NULL OR depth > $2::INT8) THEN $2::INT8 ELSE depth END,
+              steps = CASE WHEN $3::INT8 IS NOT NULL AND (steps IS NULL OR steps > $3::INT8) THEN $3::INT8 ELSE steps END
         WHERE id = $1
-          AND (($2::INT4 IS NOT NULL AND (depth IS NULL OR depth > $2::INT4))
-            OR ($3::INT4 IS NOT NULL AND (steps IS NULL OR steps > $3::INT4)))
+          AND (($2::INT8 IS NOT NULL AND (depth IS NULL OR depth > $2::INT8))
+            OR ($3::INT8 IS NOT NULL AND (steps IS NULL OR steps > $3::INT8)))
         RETURNING depth, steps`,
       [existing.id, cost.depth, cost.steps],
       c,
@@ -225,10 +233,10 @@ async function lowerCost(
     return lowered;
   } catch (e) {
     if ((e as { code?: string }).code === "40001") throw e;
-    await c.query("ROLLBACK TO SAVEPOINT lower_cost");
     console.warn(
       `[combine] lower skipped for ${existing.id} (depth ${existing.depth} -> ${cost.depth}, steps ${existing.steps} -> ${cost.steps}): ${(e as Error).message}`,
     );
+    await c.query("ROLLBACK TO SAVEPOINT lower_cost");
     return undefined;
   }
 }
@@ -579,7 +587,12 @@ export async function combineElements(req: Request, context: Context): Promise<R
     body.sort && outcome.discoveredAt ? scoreDiscovery(body.sort, outcome.result) : Promise.resolve(undefined);
   const day = resolveDay(body.clientDate);
   const [completed, sortScore] = await Promise.all([
-    completeTiers(player.id, day, outcome.result.id),
+    // The discovery is already stored: a failed completion must not turn it into an error (the
+    // tier completes on the next make).
+    completeTiers(player.id, day, outcome.result.id).catch((e: unknown) => {
+      console.error(`[combine] challenge completion failed: ${(e as Error).message}`);
+      return [] as Awaited<ReturnType<typeof completeTiers>>;
+    }),
     scoring,
     countActivity(player.id, "combines", day, undefined, ip),
   ]);

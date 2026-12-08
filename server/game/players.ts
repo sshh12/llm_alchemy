@@ -140,7 +140,8 @@ export interface LoadSignals {
 /** `day`: the player's local calendar day (resolveDay of the client date), for player_days. */
 export async function touchPlayer(playerId: string, day: string, signals: LoadSignals = {}): Promise<void> {
   await Promise.all([
-    markSeen(playerId, signals.standalone === true),
+    // Bookkeeping: a failed stamp must not fail the page load (countActivity never throws).
+    markSeen(playerId, signals.standalone === true).catch((e: unknown) => console.warn(`[bootstrap] last_seen not stamped: ${(e as Error).message}`)),
     ...(signals.refresh ? [] : [countActivity(playerId, "loads", day, signals.entry, signals.net)]),
   ]);
 }
@@ -338,6 +339,17 @@ let knownCache: { value: number; until: number } | null = null;
  */
 export async function knownCount(): Promise<number> {
   if (knownCache && knownCache.until > Date.now()) return knownCache.value;
+  try {
+    return await readKnownCount();
+  } catch (e) {
+    // A world count is decoration: serve the last value this instance had rather than fail the load.
+    if (!knownCache) throw e;
+    console.warn(`[bootstrap] known count kept from cache: ${(e as Error).message}`);
+    return knownCache.value;
+  }
+}
+
+async function readKnownCount(): Promise<number> {
   const cached = await q1<{ value: unknown; fresh: boolean }>(
     `SELECT value, updated_at > now() - $2::INTERVAL AS fresh FROM ${t("meta")} WHERE key = $1`,
     ["known_count", `${KNOWN_DB_MS / 1000} seconds`],
@@ -346,9 +358,9 @@ export async function knownCount(): Promise<number> {
   if (!cached?.fresh || !Number.isFinite(value)) {
     const row = await q1<{ n: string }>(`SELECT count(*) AS n FROM ${t("elements")} WHERE status = 'active'`);
     value = Number(row?.n ?? 0);
-    await q(
-      `UPSERT INTO ${t("meta")} (key, value, updated_at) VALUES ($1, to_jsonb($2::INT8), now())`,
-      ["known_count", value],
+    // Sharing the count with other instances is optional.
+    await q(`UPSERT INTO ${t("meta")} (key, value, updated_at) VALUES ($1, to_jsonb($2::INT8), now())`, ["known_count", value]).catch(
+      (e: unknown) => console.warn(`[bootstrap] known count not shared: ${(e as Error).message}`),
     );
   }
   knownCache = { value, until: Date.now() + KNOWN_MEMORY_MS };
@@ -378,12 +390,17 @@ let recentCache: { rows: ElementRow[]; until: number } | null = null;
  */
 export async function recentElements(): Promise<ElementRow[]> {
   if (recentCache && recentCache.until > Date.now()) return recentCache.rows;
+  // The feed is decoration: on a failed read, show the last feed this instance had (or none).
   const newest = await q<ElementRow>(
     `SELECT ${ELEMENT_COLS} FROM ${t("elements")} e
       WHERE e.status = 'active' AND NOT e.is_starter AND e.image_status = 'ready' AND e.image_key IS NOT NULL
       ORDER BY e.created_at DESC LIMIT $1`,
     [RECENT_FETCH],
-  );
+  ).catch((e: unknown) => {
+    console.warn(`[bootstrap] fresh feed kept from cache: ${(e as Error).message}`);
+    return null;
+  });
+  if (!newest) return recentCache?.rows ?? [];
   const rows: ElementRow[] = [];
   let hidden = 0;
   for (const row of newest) {

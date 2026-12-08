@@ -578,7 +578,9 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   };
   // The billing period's complete UTC days, then each day left, today included, at the median of
   // the last 5 school days or of the last 4 other days. No projection until there are such days.
-  const period = billingPeriod(today);
+  // Netlify's period turns at midnight Pacific, eight hours after UTC midnight: on the evening of
+  // the 25th the UTC date is already the 26th, but the period has not rolled yet.
+  const period = billingPeriod(new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(nowMs));
   const periodToDate = functionCalls(period.from, utcThrough);
   const perDay = (ds: readonly string[]) => median(ds.map((d) => functionCalls(d, d)));
   const perSchoolDay = perDay(lastDays(utcThrough, 5, isSchoolDay));

@@ -19,7 +19,10 @@ export function addDays(day: string, n: number): string {
 }
 
 export function isDay(s: unknown): s is string {
-  return typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
+  if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  // Date.parse rolls an impossible date over (2026-11-31 becomes 12-01), which the database rejects.
+  const t = Date.parse(`${s}T00:00:00Z`);
+  return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === s;
 }
 
 /** Is `day` a valid local date somewhere on Earth right now? */

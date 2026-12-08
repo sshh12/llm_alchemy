@@ -96,6 +96,7 @@ describe("depth / steps of a new recipe", () => {
     expect(candidateCost([{ id: "9", depth: 1, steps: STEPS_MAX }, steam])).toEqual({ depth: 2, steps: STEPS_MAX });
     // A negative stored steps value is corrupt: the cost is unknown, never a lower negative.
     expect(candidateCost([{ id: "9", depth: 3, steps: -1_654_607_330 }, steam])).toEqual({ depth: 4, steps: null });
+    expect(candidateCost([{ id: "9", depth: -3, steps: 4 }, steam])).toEqual({ depth: null, steps: 6 });
   });
 
   it("is unknown if any ingredient is unknown", () => {
