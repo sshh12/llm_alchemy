@@ -27,7 +27,9 @@ import { migrate } from "./migrate.ts";
 
 const SCHEMA = "alchemy_e2e";
 const FIXTURES = path.join(REPO_ROOT, "e2e", "fixtures.json");
-const TABLES = ["discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
+// player_days too: left behind, rows of wiped players filled the school wall's 200 slots on the
+// shared test network after several runs in one day, so the wall read no discoveries (2026-12-08).
+const TABLES = ["player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
 
 // ---------------------------------------------------------------- the world
 
