@@ -97,6 +97,7 @@ function fakeClient(handlers: [RegExp, (params: unknown[]) => unknown[] | Error]
 const byKey = /WHERE e\.name_key = \$1/;
 const revive = /SET status = 'active', quarantine_reason = NULL/;
 const lower = /SET depth = CASE/;
+const savepoint = /SAVEPOINT lower_cost/;
 
 describe("resolveElement and purged names", () => {
   it("reactivates an element quarantined as 'orphaned' and lowers its depth/steps", async () => {
@@ -104,6 +105,7 @@ describe("resolveElement and purged names", () => {
       [byKey, () => [row()]],
       [revive, (p) => (p[0] === "1083333177628557313" ? [row({ status: "active" })] : [])],
       [lower, () => [{ depth: 3, steps: 4 }]],
+      [savepoint, () => []],
     ]);
     const out = await resolveElement(client, proposal, { depth: 3, steps: 4 }, "99");
     expect(out.inserted).toBe(false);
@@ -136,6 +138,35 @@ describe("resolveElement and purged names", () => {
     const out = await resolveElement(client, proposal, { depth: 3, steps: 4 }, "99");
     expect(out.element).toMatchObject({ status: "active", depth: 2, steps: 2 });
     expect(seen.some((q) => revive.test(q))).toBe(false);
+  });
+
+  it("skips the write when this recipe lowers nothing", async () => {
+    const { client, seen } = fakeClient([[byKey, () => [row({ status: "active", depth: 2, steps: 2 })]]]);
+    await resolveElement(client, proposal, { depth: 3, steps: 4 }, "99");
+    expect(seen.some((q) => lower.test(q) || savepoint.test(q))).toBe(false);
+  });
+
+  it("keeps the combine when lowering fails, and rolls back only the savepoint", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { client, seen } = fakeClient([
+      [byKey, () => [row({ status: "active", depth: 9, steps: null })]],
+      [lower, () => new Error("integer out of range for type int4")],
+      [savepoint, () => []],
+    ]);
+    const out = await resolveElement(client, proposal, { depth: 3, steps: 2_147_483_647 }, "99");
+    expect(out).toMatchObject({ inserted: false, element: { id: "1083333177628557313", depth: 9, steps: null } });
+    expect(seen.some((q) => /ROLLBACK TO SAVEPOINT lower_cost/.test(q))).toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("integer out of range"));
+    warn.mockRestore();
+  });
+
+  it("still lets a transaction retry through", async () => {
+    const { client } = fakeClient([
+      [byKey, () => [row({ status: "active", depth: 9, steps: 9 })]],
+      [lower, () => Object.assign(new Error("restart transaction"), { code: "40001" })],
+      [savepoint, () => []],
+    ]);
+    await expect(resolveElement(client, proposal, { depth: 3, steps: 4 }, "99")).rejects.toMatchObject({ code: "40001" });
   });
 });
 

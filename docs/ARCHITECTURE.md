@@ -66,7 +66,9 @@ See `db/migrations/0001_init.sql`. Key rules:
   `steps` = min number of combinations (min over recipes of 1 + Σ steps of distinct
   ingredients). Steps count the whole recipe tree, so they grow exponentially with depth; the
   column is INT4 and combine saturates them at its maximum (`STEPS_MAX`, after deep mixes failed
-  to store on 2026-12-07). Both are only ever lowered; new recipes update them incrementally.
+  to store on 2026-12-07). Both are only ever lowered; new recipes update them incrementally:
+  combine writes only when the recipe is shorter, inside a savepoint, and a failed write is
+  logged (`[combine] lower skipped`) and skipped rather than failing the combine.
   Combine lowers only the result's row, so descendants drift high: run `npm run db:depth`
   (`scripts/recompute-depth.ts`, dry run unless `--run`; lowers only, never while `db:purge`
   apply/restore runs) periodically. Increases (after a purge) belong to `db:purge`.

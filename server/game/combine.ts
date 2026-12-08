@@ -204,6 +204,42 @@ async function reviveOrphan(c: Queryable, id: string): Promise<ResultRow | undef
 }
 
 /** Resolve the proposal to an element row: exact name, then a near-identical (folded) name, else insert. */
+/**
+ * Lower an existing element's depth/steps to this recipe's cost. It is bookkeeping, so it never
+ * fails the combine: it runs in a savepoint, and an error (other than a transaction retry) is
+ * logged with the values and skipped. On 2026-12-07 this write failed thousands of combines with
+ * "integer out of range for type int4" (steps is INT4; see STEPS_MAX).
+ */
+async function lowerCost(
+  c: pg.PoolClient,
+  existing: ResultRow,
+  cost: { depth: number | null; steps: number | null },
+): Promise<{ depth: number | null; steps: number | null } | undefined> {
+  await c.query("SAVEPOINT lower_cost");
+  try {
+    const lowered = await q1<{ depth: number | null; steps: number | null }>(
+      `UPDATE ${t("elements")}
+          SET depth = CASE WHEN $2::INT4 IS NOT NULL AND (depth IS NULL OR depth > $2::INT4) THEN $2::INT4 ELSE depth END,
+              steps = CASE WHEN $3::INT4 IS NOT NULL AND (steps IS NULL OR steps > $3::INT4) THEN $3::INT4 ELSE steps END
+        WHERE id = $1
+          AND (($2::INT4 IS NOT NULL AND (depth IS NULL OR depth > $2::INT4))
+            OR ($3::INT4 IS NOT NULL AND (steps IS NULL OR steps > $3::INT4)))
+        RETURNING depth, steps`,
+      [existing.id, cost.depth, cost.steps],
+      c,
+    );
+    await c.query("RELEASE SAVEPOINT lower_cost");
+    return lowered;
+  } catch (e) {
+    if ((e as { code?: string }).code === "40001") throw e;
+    await c.query("ROLLBACK TO SAVEPOINT lower_cost");
+    console.warn(
+      `[combine] lower skipped for ${existing.id} (depth ${existing.depth} -> ${cost.depth}, steps ${existing.steps} -> ${cost.steps}): ${(e as Error).message}`,
+    );
+    return undefined;
+  }
+}
+
 export async function resolveElement(
   c: pg.PoolClient,
   proposal: ElementProposal,
@@ -224,18 +260,11 @@ export async function resolveElement(
       c,
     ));
   if (existing) {
-    // A new recipe may be a shorter path: only ever lower depth/steps.
-    const lowered = await q1<{ depth: number | null; steps: number | null }>(
-      `UPDATE ${t("elements")}
-          SET depth = CASE WHEN $2::INT4 IS NOT NULL AND (depth IS NULL OR depth > $2::INT4) THEN $2::INT4 ELSE depth END,
-              steps = CASE WHEN $3::INT4 IS NOT NULL AND (steps IS NULL OR steps > $3::INT4) THEN $3::INT4 ELSE steps END
-        WHERE id = $1
-          AND (($2::INT4 IS NOT NULL AND (depth IS NULL OR depth > $2::INT4))
-            OR ($3::INT4 IS NOT NULL AND (steps IS NULL OR steps > $3::INT4)))
-        RETURNING depth, steps`,
-      [existing.id, cost.depth, cost.steps],
-      c,
-    );
+    // A new recipe may be a shorter path: only ever lower depth/steps. Most answers lower nothing,
+    // so the write is skipped unless this recipe is shorter.
+    const lowerDepth = cost.depth != null && (existing.depth == null || existing.depth > cost.depth);
+    const lowerSteps = cost.steps != null && (existing.steps == null || existing.steps > cost.steps);
+    const lowered = lowerDepth || lowerSteps ? await lowerCost(c, existing, cost) : undefined;
     return { element: lowered ? { ...existing, ...lowered } : existing, inserted: false };
   }
   const inserted = await q1<ResultRow>(
