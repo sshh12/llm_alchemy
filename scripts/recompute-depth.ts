@@ -11,6 +11,7 @@
 // LOWER values. It never raises a value or sets one to NULL: increases belong to `db:purge`.
 // Run it periodically (e.g. weekly), but never while `db:purge apply` or `db:purge restore` runs.
 import "./lib/env.ts";
+import { STEPS_MAX } from "../server/game/dto.ts";
 import { parseArgs } from "node:util";
 import { rarityForDepth } from "../src/shared/rarity.ts";
 import { isMain, printTable, runMain } from "./lib/cli.ts";
@@ -48,7 +49,10 @@ export function loweredDepthSteps(elements: readonly DepthElement[], recipes: re
     const s = steps.value.get(e.id);
     if (d === undefined || s === undefined) continue; // unreachable: leave as is (never NULL)
     const nd = e.depth === null ? d : Math.min(e.depth, d);
-    const ns = e.steps === null ? s : Math.min(e.steps, s);
+    // Steps grow exponentially with depth and the column is INT4 (STEPS_MAX); a negative stored
+    // value is corrupt and is replaced.
+    const sc = Math.min(STEPS_MAX, s);
+    const ns = e.steps === null || e.steps < 0 ? sc : Math.min(e.steps, sc);
     if (nd !== e.depth || ns !== e.steps) out.push({ id: e.id, depth: nd, steps: ns, before: { depth: e.depth, steps: e.steps } });
   }
   return out;

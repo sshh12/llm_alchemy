@@ -72,3 +72,11 @@ const INT8_MAX = 9_223_372_036_854_775_807n;
 export function isElementId(s: unknown): s is string {
   return typeof s === "string" && /^[1-9]\d{0,18}$/.test(s) && BigInt(s) <= INT8_MAX;
 }
+
+/**
+ * The largest steps value stored: `elements.steps` is INT4. Steps count the whole recipe tree, so
+ * they grow exponentially with depth and passed 2.09 billion on 2026-12-07; above the cap a mix of
+ * two such elements failed to store ("integer out of range for type int4"). Saturating keeps every
+ * such value "enormous", which is all a tree cost that size means.
+ */
+export const STEPS_MAX = 2_147_483_647;

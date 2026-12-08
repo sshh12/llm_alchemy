@@ -23,4 +23,9 @@ describe("loweredDepthSteps", () => {
     const updates = loweredDepthSteps([el("1", 0, 0, true), el("10", null, 3)], [{ ingredients: ["1", "1"], result: "10" }]);
     expect(updates).toEqual([{ id: "10", depth: 1, steps: 1, before: { depth: null, steps: 3 } }]);
   });
+
+  it("replaces a corrupt negative steps value and caps steps at the INT4 maximum", () => {
+    const updates = loweredDepthSteps([el("1", 0, 0, true), el("10", 1, -2_076_691_421)], [{ ingredients: ["1", "1"], result: "10" }]);
+    expect(updates).toEqual([{ id: "10", depth: 1, steps: 1, before: { depth: 1, steps: -2_076_691_421 } }]);
+  });
 });

@@ -34,7 +34,7 @@ import { BUDGETS, LIMITS, bumpStat, enforce, hit } from "../ratelimit.ts";
 import { playerForClaims, sessionClaims } from "../session.ts";
 import { NEVER_EMPTY, armOf } from "./arm.ts";
 import { completeTiers, isTodayTarget, resolveDay } from "./challenges.ts";
-import { ELEMENT_COLS, isElementId, sortIds, toElementDTO, type ElementRow } from "./dto.ts";
+import { ELEMENT_COLS, isElementId, sortIds, toElementDTO, type ElementRow, STEPS_MAX } from "./dto.ts";
 import { countActivity } from "./players.ts";
 import { SortSpecSchema } from "./sortSpec.ts";
 
@@ -135,17 +135,9 @@ async function ownedIngredients(playerId: string, ids: string[]): Promise<Elemen
 }
 
 /**
- * The largest steps value stored: `elements.steps` is INT4. Steps count the whole recipe tree, so
- * they grow exponentially with depth and passed 2.09 billion on 2026-12-07; above the cap a mix of
- * two such elements failed to store ("integer out of range for type int4"). Saturating keeps every
- * such value "enormous", which is all a tree cost that size means.
- */
-export const STEPS_MAX = 2_147_483_647;
-
-/**
  * Depth/steps a result reached through this recipe: depth = 1 + max ingredient depth,
  * steps = 1 + Σ steps of the distinct ingredients, at most STEPS_MAX. Unknown if any ingredient
- * is unknown.
+ * is unknown (or, for steps, stored negative).
  */
 export function candidateCost(ingredients: readonly Pick<ElementRow, "id" | "depth" | "steps">[]): {
   depth: number | null;
@@ -156,7 +148,8 @@ export function candidateCost(ingredients: readonly Pick<ElementRow, "id" | "dep
   const steps = distinct.map((e) => e.steps);
   return {
     depth: depths.every((d) => d != null) ? 1 + Math.max(...(depths as number[])) : null,
-    steps: steps.every((s) => s != null) ? Math.min(STEPS_MAX, 1 + (steps as number[]).reduce((a, b) => a + b, 0)) : null,
+    // A negative stored value is corrupt (3,654 found on 2026-12-07), so it counts as unknown.
+    steps: steps.every((s) => s != null && s >= 0) ? Math.min(STEPS_MAX, 1 + (steps as number[]).reduce((a, b) => a + b, 0)) : null,
   };
 }
 

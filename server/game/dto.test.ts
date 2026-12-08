@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { RARITY_MIN_DEPTH, RARITY_ORDER } from "../../src/shared/rarity.ts";
-import { candidateCost, STEPS_MAX } from "./combine.ts";
-import { artState, isElementId, sortIds, toElementDTO, toLibraryEntry, type ElementRow } from "./dto.ts";
+import { candidateCost } from "./combine.ts";
+import { STEPS_MAX, artState, isElementId, sortIds, toElementDTO, toLibraryEntry, type ElementRow } from "./dto.ts";
 
 const row = (over: Partial<ElementRow> = {}): ElementRow => ({
   id: "1083333177628557313",
@@ -94,6 +94,8 @@ describe("depth / steps of a new recipe", () => {
     const huge = { id: "7", depth: 70, steps: 2_094_889_539 };
     expect(candidateCost([huge, { ...huge, id: "8" }])).toEqual({ depth: 71, steps: STEPS_MAX });
     expect(candidateCost([{ id: "9", depth: 1, steps: STEPS_MAX }, steam])).toEqual({ depth: 2, steps: STEPS_MAX });
+    // A negative stored steps value is corrupt: the cost is unknown, never a lower negative.
+    expect(candidateCost([{ id: "9", depth: 3, steps: -1_654_607_330 }, steam])).toEqual({ depth: 4, steps: null });
   });
 
   it("is unknown if any ingredient is unknown", () => {
