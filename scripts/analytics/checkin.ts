@@ -376,6 +376,8 @@ export interface Raw {
   switches: { day: string; n: number }[];
   /** Never empty-handed by arm, over the complete local days since `from`; null while NEVER_EMPTY_FROM is. */
   neverEmpty: { from: string; yield: ArmYield[]; day0: ArmDay0[] } | null;
+  /** Data checks (dataChecksSql); absent in older fixtures. */
+  dataChecks?: DataChecks | null;
   ga: GaDay[] | null;
   /** Why `ga` is null. */
   gaNote: string | null;
@@ -645,6 +647,8 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
      * each day left is projected at (per_school_day, per_other_day; null before there is such a
      * day) and the projection for the whole period, also as a share of the allowance.
      */
+    /** Data checks (DataChecks); null when they were not collected. */
+    data_checks: raw.dataChecks ?? null,
     function_calls: {
       period_from: period.from,
       period_to: period.to,
@@ -923,6 +927,7 @@ export function render(c: Checkin): string {
       : `, on course for about ${(f.projected / 1e6).toFixed(2)} million (${pc0(f.projected_pct)}${f.projected > f.monthly_allowance ? " !" : ""} of ${int(f.monthly_allowance)})`;
   const through = c.utc_days_through >= f.period_from ? `through ${md(c.utc_days_through)}` : "so far";
   out.push(`Function calls (database count): ${int(f.period_to_date)} this billing period (${md(f.period_from)} to ${md(f.period_to)}) ${through}${course}.`);
+  if (c.data_checks) out.push(dataChecksLine(c.data_checks));
   const keys = c.lab_key;
   out.push(
     `Lab key, last 7 days: ${keys ? `${int(keys.issued)} issued, ${int(keys.redeemed)} redeemed, ${int(keys.failed)} failed ${keys.failed === 1 ? "try" : "tries"}; ${count(keys.moves, "move")} to a fresh browser (link or key)` : "none yet"}.`,
@@ -944,6 +949,63 @@ export function render(c: Checkin): string {
  * `through`: the last complete local day (lastLocalDay), the end of the never empty-handed reads.
  * `neverEmptyFrom`: their first day; null skips those two queries.
  */
+/**
+ * Data checks, added 2026-12-08 after corrupt negative steps spread unseen for weeks: counts that
+ * must be 0, and the largest value in an INT4 column that grows (steps double with each depth).
+ */
+export interface DataChecks {
+  /** Elements with an impossible depth/steps: negative, steps < depth, starters not 0/0, non-starters below 1, or only one of the two NULL. */
+  corrupt_cost: number;
+  /** Active recipes with an ingredient or result that is missing or not active. */
+  broken_recipes: number;
+  /** Bad image states, stuck leases, future timestamps, negative or stale counters, impossible player_days rows. */
+  bad_state: number;
+  /** Of the next 7 challenge days, those missing, uncosted or with a target that is inactive or uncosted. */
+  challenge_gaps: number;
+  /** The largest value in a growing INT4 column: elements.steps, recent player_days counts, challenge steps, image_attempts. */
+  int4_max: number;
+}
+/** An INT4 value above a tenth of the type's range is marked. */
+export const INT4_WARN = 214_748_364;
+
+const dataChecksSql = (s: string) => `
+  SELECT corrupt_cost, broken_recipes, bad_state, challenge_gaps, int4_max FROM (SELECT
+    (SELECT count(*) FROM ${s}.elements
+      WHERE depth < 0 OR steps < 0 OR steps < depth
+         OR (is_starter AND (depth IS DISTINCT FROM 0 OR steps IS DISTINCT FROM 0))
+         OR (NOT is_starter AND (depth < 1 OR steps < 1))
+         OR (depth IS NULL) <> (steps IS NULL))::INT8 AS corrupt_cost,
+    (SELECT count(DISTINCT u.rid) FROM (
+        SELECT r.id AS rid, unnest(r.ingredient_ids || r.result_id) AS eid FROM ${s}.recipes r WHERE r.status = 'active'
+      ) AS u LEFT JOIN ${s}.elements e ON e.id = u.eid WHERE e.id IS NULL OR e.status <> 'active')::INT8 AS broken_recipes,
+    ((SELECT count(*) FROM ${s}.elements
+       WHERE image_status NOT IN ('none', 'pending', 'ready', 'blocked', 'failed')
+          OR (image_status = 'ready' AND image_key IS NULL)
+          OR (image_status = 'pending' AND (image_lease_until IS NULL OR image_lease_until < now() - INTERVAL '10 minutes'))
+          OR image_attempts < 0 OR created_at > now() + INTERVAL '5 minutes')
+     + (SELECT count(*) FROM ${s}.counters WHERE count < 0 OR expires_at > now() + INTERVAL '92 days' OR expires_at < now() - INTERVAL '3 hours')
+     + (SELECT count(*) FROM ${s}.player_days
+         WHERE day >= current_date - 2 AND (loads < 0 OR combines < 0 OR active_secs < 0 OR last_at > now() + INTERVAL '5 minutes' OR day > current_date + 1)))::INT8 AS bad_state,
+    (7 - (SELECT count(*) FROM ${s}.challenges c
+       WHERE c.day BETWEEN current_date AND current_date + 6
+         AND c.easy_steps IS NOT NULL AND c.hard_steps IS NOT NULL AND c.expert_steps IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM ${s}.elements e WHERE e.id IN (c.easy_id, c.hard_id, c.expert_id) AND (e.status <> 'active' OR e.steps IS NULL))))::INT8 AS challenge_gaps,
+    greatest(
+      (SELECT max(steps) FROM ${s}.elements),
+      (SELECT max(greatest(loads, combines, sessions, active_secs)) FROM ${s}.player_days WHERE day >= current_date - 2),
+      (SELECT max(greatest(easy_steps, hard_steps, expert_steps)) FROM ${s}.challenges WHERE day >= current_date - 1),
+      (SELECT max(image_attempts) FROM ${s}.elements))::INT8 AS int4_max) AS d`;
+
+/** One line: each check that must be 0, marked "!" when it is not, and the INT4 headroom. */
+export function dataChecksLine(d: DataChecks): string {
+  const n = (v: number, what: string) => `${what} ${int(v)}${v > 0 ? " !" : ""}`;
+  return (
+    `Data checks: ${n(d.corrupt_cost, "corrupt element costs")}, ${n(d.broken_recipes, "active recipes with a missing part")}, ` +
+    `${n(d.bad_state, "bad states")}, ${n(d.challenge_gaps, "incomplete challenge days in the next 7")}; ` +
+    `largest INT4 value ${int(d.int4_max)}${d.int4_max > INT4_WARN ? " !" : ""} (limit 2,147,483,647).`
+  );
+}
+
 export async function collect(
   db: pg.PoolClient,
   s: string,
@@ -1046,6 +1108,16 @@ export async function collect(
     `SELECT switched_away_at::DATE::STRING AS day, count(*)::INT4 AS n FROM ${s}.players
       WHERE switched_away_at >= now() - INTERVAL '8 days' GROUP BY 1 ORDER BY 1`,
   );
+  const [checks] = await query<Record<keyof DataChecks, string | null>>(dataChecksSql(s));
+  const dataChecks: DataChecks | null = checks
+    ? {
+        corrupt_cost: Number(checks.corrupt_cost ?? 0),
+        broken_recipes: Number(checks.broken_recipes ?? 0),
+        bad_state: Number(checks.bad_state ?? 0),
+        challenge_gaps: Number(checks.challenge_gaps ?? 0),
+        int4_max: Number(checks.int4_max ?? 0),
+      }
+    : null;
 
   let neverEmpty: Raw["neverEmpty"] = null;
   if (neverEmptyFrom !== null) {
@@ -1093,7 +1165,7 @@ export async function collect(
     );
     neverEmpty = { from: neverEmptyFrom, yield: yields, day0 };
   }
-  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, switches, neverEmpty };
+  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, switches, neverEmpty, dataChecks };
 }
 
 /** GA4, one request of three reports per day: combining users, users with a real error, users by limit. */

@@ -66,8 +66,13 @@ See `db/migrations/0001_init.sql`. Key rules:
   `steps` = min number of combinations (min over recipes of 1 + Σ steps of distinct
   ingredients). Steps count the whole recipe tree, so they grow exponentially with depth; the
   column is INT4 and combine saturates them at its maximum (`STEPS_MAX` in `server/game/dto.ts`,
-  after deep mixes failed to store on 2026-12-07). A negative stored value is corrupt (3,654 rows,
-  set to NULL on 2026-12-08): combine treats it as unknown and `db:depth` replaces it. Both are only ever lowered; new recipes update them incrementally:
+  after deep mixes failed to store on 2026-12-07). A negative stored value is corrupt: 3,747 rows
+  had one on 2026-12-08 (repaired to their true values), because CockroachDB can silently wrap a
+  placeholder cast to INT4 (2,218,275,875 became -2,076,691,421), so SQL casts its parameters to
+  INT8 and lets the INT4 column refuse a value out of range. Combine treats a negative depth or
+  steps as unknown, `db:depth` replaces it, and the CHECK constraint `elements_cost_sane`
+  (migration 0013: both non-negative, steps >= depth) refuses one outright. Both are only ever
+  lowered; new recipes update them incrementally:
   combine writes only when the recipe is shorter, inside a savepoint, and a failed write is
   logged (`[combine] lower skipped`) and skipped rather than failing the combine.
   Combine lowers only the result's row, so descendants drift high: run `npm run db:depth`
@@ -779,6 +784,10 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   for Netlify's billing period through the last finished UTC day, and a projection to the
   period's end: each day left at the median of the last 5 school days, or of the last 4 other
   days for a weekend or closure; "!" only when the projection passes the 2,000,000 allowance),
+  data checks (`dataChecksSql`: counts that must be 0, each marked "!" otherwise: corrupt element
+  costs, active recipes with a missing or inactive part, bad image/counter/player_days states,
+  incomplete challenge days in the next 7; and the largest value in a growing INT4 column, marked
+  past a tenth of the range),
   the lab key (daily stats `labkey:*` over the last 7 finished UTC days, and the moves to a
   fresh browser by transfer link or lab key over the same days, counted from
   `players.switched_away_at` since `lab_key_used_at` keeps only the last use: "N issued, N

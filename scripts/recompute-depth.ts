@@ -48,7 +48,7 @@ export function loweredDepthSteps(elements: readonly DepthElement[], recipes: re
     const d = depth.value.get(e.id);
     const s = steps.value.get(e.id);
     if (d === undefined || s === undefined) continue; // unreachable: leave as is (never NULL)
-    const nd = e.depth === null ? d : Math.min(e.depth, d);
+    const nd = e.depth === null || e.depth < 0 ? d : Math.min(e.depth, d);
     // Steps grow exponentially with depth and the column is INT4 (STEPS_MAX); a negative stored
     // value is corrupt and is replaced.
     const sc = Math.min(STEPS_MAX, s);
@@ -107,11 +107,11 @@ if (isMain(import.meta.url)) {
         const res = await retrying("depth/steps", () =>
           pool.query(
             `UPDATE ${schema}.elements AS e
-                SET depth = LEAST(COALESCE(e.depth, u.d), u.d),
+                SET depth = CASE WHEN e.depth IS NULL OR e.depth < 0 THEN u.d ELSE LEAST(e.depth, u.d) END,
                     steps = CASE WHEN e.steps IS NULL OR e.steps < 0 THEN u.s ELSE LEAST(e.steps, u.s) END
                FROM unnest($1::INT8[], $2::INT4[], $3::INT4[]) AS u(id, d, s)
               WHERE e.id = u.id AND e.status = 'active'
-                AND (e.depth IS NULL OR e.depth > u.d OR e.steps IS NULL OR e.steps < 0 OR e.steps > u.s)`,
+                AND (e.depth IS NULL OR e.depth < 0 OR e.depth > u.d OR e.steps IS NULL OR e.steps < 0 OR e.steps > u.s)`,
             [batch.map((u) => u.id), batch.map((u) => u.depth), batch.map((u) => u.steps)],
           ),
         );

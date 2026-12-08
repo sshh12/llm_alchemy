@@ -6,6 +6,7 @@ import {
   armDifference,
   type ArmYield,
   billingPeriod,
+  dataChecksLine,
   build,
   type CohortCell,
   cohortStats,
@@ -596,8 +597,8 @@ describe("the queries", () => {
     const db = { query: async (sql: string) => (asked.push(sql), { rows: [] }) };
     const out = await collect(db as never, "alchemy", [], "2026-12-08");
     const columns = asked.map(returned);
-    // Never empty-handed adds its two queries once it has a start day.
-    expect(columns).toHaveLength(NEVER_EMPTY_FROM === null ? 9 : 11);
+    // Never empty-handed adds its two queries once it has a start day; the data checks are one.
+    expect(columns).toHaveLength(NEVER_EMPTY_FROM === null ? 10 : 12);
     expect(columns.filter((c) => c === "" || identifier.test(c))).toEqual([]);
     expect(returned("WITH c AS (SELECT 1) SELECT day, p.public_id, count(*) AS n FROM c")).toMatch(identifier); // the check can see one
     // Counter keys of per-player and per-address rules hold player ids and IP hashes: only the daily stats and the global budgets are read.
@@ -605,7 +606,7 @@ describe("the queries", () => {
     expect(out.neverEmpty?.from ?? null).toBe(NEVER_EMPTY_FROM);
     const none = await collect(db as never, "alchemy", [], "2026-12-08", null);
     expect(none.neverEmpty).toBeNull();
-    expect(asked).toHaveLength(columns.length + 9);
+    expect(asked).toHaveLength(columns.length + 10);
   });
 
   it("count moves to a fresh browser from players.switched_away_at, by UTC day", async () => {
@@ -646,7 +647,7 @@ describe("the queries", () => {
     const asked: { sql: string; params: unknown[] }[] = [];
     const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: [] }) };
     const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-08", "2026-12-04");
-    expect(asked).toHaveLength(11);
+    expect(asked).toHaveLength(12);
     expect(asked.map((a) => returned(a.sql)).filter((c) => c === "" || identifier.test(c))).toEqual([]);
     const mine = asked.slice(-2);
     expect(mine.map((a) => returned(a.sql).split(",")[0])).toEqual(["arm", "arm"]);
@@ -846,5 +847,20 @@ describe("never empty-handed and the lab key", () => {
     const i = page.indexOf(line(week)!);
     expect(page[i - 1]).toMatch(/^Lab key, last 7 days: /);
     expect(page[i + 1]).toMatch(/^Experiment: /);
+  });
+});
+
+describe("dataChecksLine", () => {
+  const clean = { corrupt_cost: 0, broken_recipes: 0, bad_state: 0, challenge_gaps: 0, int4_max: 63_364 };
+  it("reads clean when every count is 0 and INT4 values are far from the limit", () => {
+    expect(dataChecksLine(clean)).toBe(
+      "Data checks: corrupt element costs 0, active recipes with a missing part 0, bad states 0, incomplete challenge days in the next 7 0; largest INT4 value 63,364 (limit 2,147,483,647).",
+    );
+  });
+  it("marks a failing count and an INT4 value past a tenth of the range", () => {
+    const line = dataChecksLine({ ...clean, corrupt_cost: 3_747, int4_max: 2_094_889_539 });
+    expect(line).toContain("corrupt element costs 3,747 !");
+    expect(line).toContain("largest INT4 value 2,094,889,539 ! (limit");
+    expect(line).not.toContain("missing part 0 !");
   });
 });
