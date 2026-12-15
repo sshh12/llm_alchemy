@@ -1,7 +1,7 @@
 // Workbench actions: spawning, selection, merging (with the optimistic pending tile and
 // all feedback tiers), removal, clear, tidy and undo/redo. The drag engine, keyboard
 // handlers and buttons all funnel through here.
-import type { CombineResponse, ElementDTO, ElementId, Tier } from "../../../shared/api.ts";
+import type { CombineResponse, ElementDTO, ElementId } from "../../../shared/api.ts";
 import { localDay } from "../../../shared/dates.ts";
 import { track, trackOncePerSession } from "../../lib/analytics.ts";
 import { ApiFailure, combine } from "../../lib/api.ts";
@@ -289,6 +289,7 @@ export async function mergeTiles(uids: readonly string[], at: Pt, opts: MergeOpt
       res = await combine({ ids, clientDate: localDay(), ...(sent ? { sort: sent.spec } : {}) });
       // The server has it but this screen does not (its first reply was lost before a retry, or it
       // was found in another tab or on another device): here it is new, so it joins the library.
+      // Such an answer has no entry: applyCombine takes its gold seal from `first` (isFirstDiscoverer).
       if (!res.newForPlayer && !useGame.getState().owned[res.result.id]) res = { ...res, newForPlayer: true };
       // Before applyCombine adds it to `owned`, so the sort engine never asks for it again.
       if (sent) ingestSortScore(sent.key, res);
@@ -331,7 +332,9 @@ function failMerge(pendingUid: string, saved: SavedTile[], at: Pt, e: unknown, u
 function succeedMerge(pendingUid: string, ids: ElementId[], res: CombineResponse, local: boolean): void {
   const result = res.result;
   const mineBefore = useGame.getState().stats.mine;
-  if (!local) applyCombine(res);
+  // The challenge tiers this answer ticked on this screen (game.ts tiersDoneHere): not always the
+  // ones the server calls newly completed. A cached answer ticks none.
+  const ticked = local ? [] : applyCombine(res);
   const rung = milestoneReached(mineBefore, useGame.getState().stats.mine);
   if (res.newForPlayer) noteFresh(result.id); // its art jumps the queue (src/app/lib/images.ts)
   recipeCache.set(ids, result.id);
@@ -362,10 +365,9 @@ function succeedMerge(pendingUid: string, ids: ElementId[], res: CombineResponse
     announce(`${result.name}.`);
   }
   if (onCanvas) offerUndo(recipe);
-  if (res.completed.length > 0) {
-    celebrate({ kind: "challenge", tiers: res.completed as Tier[] });
-    for (const tier of res.completed) track("challenge_complete", { tier });
-  }
+  // The card draws its targets from the challenge on screen: without one it would open empty.
+  if (ticked.length > 0 && useGame.getState().challenge) celebrate({ kind: "challenge", tiers: ticked });
+  for (const tier of ticked) track("challenge_complete", { tier });
   if (useGame.getState().day !== localDay()) {
     showToast({
       kind: "info",

@@ -64,10 +64,11 @@ export const env = {
   },
   /**
    * New combinations per UTC day across all players, not model calls: one combination can make
-   * up to four (first, hedge, corrective retry, its hedge) at ≈ $0.0001 each. So the cap costs
-   * about $20 a day at one call each, more in slow windows when calls are hedged, and in theory
-   * four times that. The busiest school day so far made 57,492 (2026-12-02), and reaching the
-   * cap stops every new combination until 00:00 UTC.
+   * up to five (first, hedge, third, corrective retry, its hedge or third) at ≈ $0.0001 each, and a
+   * second ask of never empty-handed adds its own. So the cap costs about $20 a day at one call
+   * each, more in slow windows when calls are hedged, and in theory five times that. The busiest
+   * school day so far made 57,492 (2026-12-02), and reaching the cap stops every new combination
+   * until 00:00 UTC.
    */
   get llmDailyCap() {
     return int("LLM_DAILY_CAP", 200_000);

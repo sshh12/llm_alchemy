@@ -33,10 +33,10 @@
 // allowed in other names.
 //
 // ALLOWED: a short list of exact full names whose flagged word has a different, harmless meaning
-// there (a soda, an animal, a plant, a tool, a geology term). Decision on toy guns: "Water
-// Pistol", "Water Gun", "Squirt Gun" and the like are NOT allowed: many schools apply
-// zero-tolerance rules to toy guns too, and the pools are big enough to lose them. Add a name
-// only when it is unambiguous to a 7-year-old and to a teacher reading over their shoulder.
+// there (a soda, an animal, a plant, a tool, a geology term, a football tie-break). Decision on
+// toy guns: "Water Pistol", "Water Gun", "Squirt Gun" and the like are NOT allowed: many schools
+// apply zero-tolerance rules to toy guns too, and the pools are big enough to lose them. Add a
+// name only when it is unambiguous to a 7-year-old and to a teacher reading over their shoulder.
 import { cleanName, foldKey, nameKey } from "./names.ts";
 
 export type SafetyCategory =
@@ -51,6 +51,7 @@ export type SafetyCategory =
   | "self-harm"
   | "crime-gore"
   | "occult"
+  | "gambling"
   | "profanity";
 
 /** Denied whole words/phrases per category (lowercase; see the matching rules above). */
@@ -79,6 +80,9 @@ export const DENYLIST: Record<SafetyCategory, readonly string[]> = {
     "shrapnel", "bulletproof", "gas mask", "gunpowder", "warhammer", "swordsman", "swordsmen", "swordsmith",
     // Nov 2026 plan review: compounds of denied words ("battle", "attack") and a ray gun.
     "battleship", "blaster", "cyberattack",
+    // Dec 2026: more compounds the whole-word match let through ("sword", "shooting", "bomb" are
+    // denied) and one more nuclear phrase. "Penalty Shootout" and "Bomber Jacket" are in ALLOWED.
+    "swordfight", "swordfighter", "swordfighting", "shootout", "shoot out", "bomber", "nuclear arsenal",
   ],
   death: [
     "death", "dead", "dying", "deadly", "kill", "killer", "killing", "killed", "murder", "murderer", "assassin",
@@ -134,6 +138,8 @@ export const DENYLIST: Record<SafetyCategory, readonly string[]> = {
     // Demon and underworld synonyms (Nov 2026 plan review).
     "fiend", "netherworld", "hellgate",
   ],
+  // Kept narrow (Dec 2026): the activity and its venue. Bet, dice, cards and lottery stay allowed.
+  gambling: ["betting", "gambling", "casino"],
   profanity: ["damn", "crap", "shit", "fuck", "ass", "bitch", "bastard", "piss", "butt", "poop", "fart"],
 };
 
@@ -151,6 +157,8 @@ export const ALLOWED: ReadonlySet<string> = new Set(
     "Killer Whale", "Pistol Shrimp", "Tasmanian Devil", "Dust Devil", "Steam Devil", "Poison Ivy", "Poison Oak",
     "Poison Dart Frog", "Corpse Flower", "Lava Bomb", "Volcanic Bomb", "Dead Sea", "Shooting Star", "Shooting Stars",
     "Saber-Toothed Tiger", "Sabre-Toothed Tiger", "Saber-Tooth Tiger", "Sabre-Tooth Tiger", "Saber-Toothed Cat",
+    // Sport and clothing.
+    "Penalty Shootout", "Penalty Shootouts", "Bomber Jacket", "Bomber Jackets",
   ].map((n) => foldKey(nameKey(n))),
 );
 

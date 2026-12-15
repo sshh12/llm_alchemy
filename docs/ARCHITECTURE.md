@@ -159,21 +159,35 @@ request: a combine that got no reply at all (`network`: the connection dropped; 
 offline or cancelled) is sent once more after 1.5 s with the rest of the first request's 15 s, at
 least 5 s (`combine` in `src/app/lib/api.ts`), so one combine can wait about 21.5 s. If the first
 request was stored before its reply was lost, the retry reads that recipe; the server then says
-the result is not new, and `mergeTiles` treats it as new anyway when this screen does not own it
-(so it joins the library; a world-first seal or a challenge tier from that lost reply shows after
-a reload). If the first request was still running, the retry asks the model itself (one more
+the result is not new, and `mergeTiles` treats it as new anyway when this screen does not own it,
+so it joins the library. What the lost reply would have shown comes with the later answer, in
+two fields that say what is true now and not only what this request did. `first`: the player is
+the first discoverer of the result, by this request or an earlier one (`firstEver` is true only
+on the request that created the element); the tile gets its gold seal from it
+(`isFirstDiscoverer` in `src/app/state/game.ts`). `done`: every tier of the day that this result
+is the target of and that the player has completed, now or earlier (`completed` holds only the
+tiers this request completed); each of them that the screen still shows open is ticked,
+celebrated and counted, once (`tiersDoneHere`), and one already ticked there is left alone. Both
+are optional: a server from before them sends neither, and the client then goes by `firstEver`
+and `completed`. If the first request was still running, the retry asks the model itself (one more
 model call and one more charge on the per-player limits) and the later store reads the winner
 (`Raced`). Provider failures
 are latency, in windows just after the top of the hour (off-peak every call answers within
 2.3 s), so:
 
 - **Hedge.** A call still unanswered after 3 s (`HEDGE_AFTER_MS`) is raced by a second, identical
-  call; the first response wins and the other call is aborted. A transient failure (connection,
-  timeout, 408, 409, 429, 5xx) before that starts the second call at once. At most two calls per
-  question, each with what is left of the deadline.
+  call. A transient failure (connection, timeout, 408, 409, 429, 5xx) before that starts the
+  second call at once.
+- **Third call.** A question still unanswered 6 s after it started (`THIRD_AFTER_MS`), with two
+  calls started, gets a third, identical call, whether both still run or one has failed. Since
+  2026-12-08 the provider also stalls in bursts on US school mornings (15:00-18:00 UTC), where
+  a call and its hedge both hang to the deadline; of calls stalled past 5 s the hedge rescues
+  about nine in ten, so a question that two calls have not answered gets one more fresh call.
+- The first response wins and the other calls are aborted. At most three calls per question,
+  each with what is left of the deadline; none starts with under 1 s of it left.
 - **Corrective retry.** An invalid answer (see "Game rules") is asked again, with feedback, as a
-  new question hedged the same way, while at least 2.5 s of the deadline remain
-  (`MIN_CORRECTIVE_MS`). A second invalid answer is `fizzled`.
+  new question raced the same way (its own hedge and third call), while at least 2.5 s of the
+  deadline remain (`MIN_CORRECTIVE_MS`). A second invalid answer is `fizzled`.
 - A provider failure, or no time left, is 503 `ai_unavailable`; nothing is saved.
 - **Second ask** ("never empty-handed", an experiment, **switched on** since the deploy of 2026-12-06 UTC, read from local day 2026-12-07: `NEVER_EMPTY` in
   `server/game/arm.ts`). When on, for players whose public id has an odd hex digit at index 30
@@ -194,8 +208,9 @@ are latency, in windows just after the top of the hour (off-peak every call answ
   drop-test reminder, which would point back at that answer, is left out. The second answer
   is used only when it is valid and not owned (an element the player lacks, or a brand-new
   one); otherwise the first answer stands, and nothing on this path can fail the combine or
-  ask a third time. No limit or budget is charged again, and its hedges are not counted in the
-  `llm:*` stats. Daily stats: `neh:reask` (a second ask was made), `neh:converted` (its answer
+  ask a third time. No limit or budget is charged again, and nothing it does is counted in the
+  `llm:*` stats (its hedge, its third call, an uncached answer). Daily stats: `neh:reask` (a
+  second ask was made), `neh:converted` (its answer
   was used), `neh:new` (the used answer was a brand-new element, so an extra world-first
   against the same `IMAGE_DAILY_CAP`) and `neh:kept` (the first answer stood; also counted for
   a slow first answer that got no second ask, so owned first answers other than current
@@ -212,11 +227,19 @@ are latency, in windows just after the top of the hour (off-peak every call answ
 
 Daily stats `llm:<event>` (counters as in "Abuse & cost defenses"): `hedged` (a hedge call was
 started), `hedge_won` (its response was the one used), `retried` (a second call was started
-because the first failed), `late` (the first answer took more than 5 s) and `fail:<kind>` =
+because the first failed), `third` (a third call was started), `third_won` (its response was
+the one used), `late` (the first answer took more than 5 s), `corrected` (a corrective retry
+was sent; once per combine), `uncached` (a response that was used had no prompt-cache hit: no
+cached input tokens on a prompt long enough to be cached; once per such response, so at most
+twice per combine, to see whether cache misses go with the slow windows) and `fail:<kind>` =
 `timeout` | `late_invalid` (an invalid answer came too late to correct) | `http_429` |
-`http_5xx` | `conn` | `other`. An ordinary fast answer counts nothing: the denominator is the
-day's `budget.llm` counter, charged once per new-recipe request before the model is asked and
-not again for a hedge or a retry.
+`http_5xx` | `conn` | `other`. An ordinary fast, cached answer counts nothing: the denominator
+is the day's `budget.llm` counter, charged once per new-recipe request before the model is asked
+and not again for a hedge, a third call, a retry or a corrective retry. So `hedged`, `retried`,
+`third` and `corrected` each count one more model call that no budget counts, and `uncached`
+counts no call at all: the OpenAI budget and the day's image cap (see "Images") go by
+`budget.llm` and `neh:reask` alone. The check-in's cost line gives the hedge, third and
+corrective calls beside its total (see "Analytics").
 
 ### Boot (`bootGame`, `src/app/state/game.ts`)
 
@@ -232,7 +255,11 @@ not again for a hedge or a retry.
   `last_seen_at` but counts no load (no `player_days` row), so a tab that is merely shown again
   is not a return day; the day counts from the next combine or reload. Without a session it is
   refused (401 `unauthorized`), never a PoW challenge. Any failure keeps what is on screen (the
-  next combine still offers a reload).
+  next combine still offers a reload), and the refresh is sent again the next time the tab is
+  shown.
+- Today's challenge is shown, not owned, so on a page load a failed read of it does not fail
+  the bootstrap: the game opens with no challenge for that load. A refresh fails instead: its
+  tab already shows a challenge, and an answer without one would take that away until a reload.
 - The error screen's network copy points school networks at `/teachers`.
 
 ## Content pages and search (`src/shared/pages.ts`)
@@ -449,6 +476,12 @@ cumulative weekday share of world-first discoveries by UTC hour (GA 2026-11-16..
   would spend it early and leave 1-4 pm Pacific without new art);
 - backlog: `cap × max(0, share − 0.05)`, whatever the player has had.
 
+A count passes while it is at most its line rounded up to a whole image, never above the cap
+(`grantableAt` in `server/ratelimit.ts`). Counts are whole and a line stays below the cap until
+the day ends, so checked against the line itself the last image of the cap could never be
+granted: images used read 1,780 of a cap of 1,781 every day. The retry hint of a pace denial is
+worked out from the line itself, so it is never early and can be up to one image of pace late.
+
 **The day's cap** (`imageCapFor` and `imageCapToday` in `server/ratelimit.ts`). Model calls and
 images share one OpenAI budget, `OPENAI_DAILY_USD` ($16.50 a UTC day). Model calls are always
 paid first and images get what is left:
@@ -458,7 +491,11 @@ paid first and images get what is left:
 with `LLM_CALL_USD` 0.0001, `IMAGE_USD` 0.0053 and `IMAGE_DAILY_FLOOR` 500 (constants in
 `server/env.ts`, which the check-in shares). `calls` is the largest daily model-call count of
 the 7 complete UTC days before the day, a day's count being its `budget.llm` counter plus its
-`neh:reask` stat (a second ask is a model call that `budget.llm` does not count). So the cap is
+`neh:reask` stat (a second ask is a model call that `budget.llm` does not count). Hedge calls,
+third calls and corrective retries are model calls too, and nothing adds them to `calls` (daily
+stats `llm:hedged`, `llm:third`, `llm:corrected`): over 2026-12-08..14 there were 17,632 hedge
+calls, about $1.76 beside the $37.57 of the 375,693 calls that were counted. The check-in's cost
+line gives their number (see "Analytics"). So, by the counted calls, the cap is
 2,000 up to 59,000 calls (the busiest day so far, 2026-12-02, had 57,492: nothing changed when
 this shipped), 1,698 at 75,000, 1,226 at 100,000, and the floor of 500 from about 138,500. The
 floor keeps every player's first image possible, at up to 500 × $0.0053 = $2.65 a day over
@@ -780,18 +817,28 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   fall as players grow; it is still in the `--json` output (`art_by_day`), unmarked.
   Then the last two for the latest school days (with GA's users who saw a real combine error or
   were refused by the platform rule, when the Google key in `.env` exists) and a line each for
-  model hedging, server denials, element reports, cost, function calls (the database count
+  model hedging (shares of the shown school days' `budget.llm` calls: hedged, won by the hedge,
+  answered after 5 s; once those days count them, also "a third call on N, it won M" and "X% of
+  calls got an uncached answer", the second over the calls of the days from the first that
+  counts one), server denials, element reports, cost, function calls (the database count
   for Netlify's billing period through the last finished UTC day, and a projection to the
   period's end: each day left at the median of the last 5 school days, or of the last 4 other
   days for a weekend or closure; "!" only when the projection passes the 2,000,000 allowance),
   data checks (`dataChecksSql`: counts that must be 0, each marked "!" otherwise: corrupt element
   costs, active recipes with a missing or inactive part, bad image/counter/player_days states,
-  incomplete challenge days in the next 7; and the largest value in a growing INT4 column, marked
-  past a tenth of the range),
-  the lab key (daily stats `labkey:*` over the last 7 finished UTC days, and the moves to a
-  fresh browser by transfer link or lab key over the same days, counted from
-  `players.switched_away_at` since `lab_key_used_at` keeps only the last use: "N issued, N
-  redeemed, N failed tries; N moves to a fresh browser (link or key)") and "Your school today" (`school:shown` and `school:opened` over the same days: "N loads
+  incomplete challenge days in the next 7, a day being complete with its three step counts and
+  three targets that are each an active, costed element, so a target id with no element row is
+  a gap; and the largest value in a growing INT4 column, marked past a tenth of the range. One
+  statement, which reads the elements table once. If it fails, the rest of the page still
+  prints and the line reads "Data checks: could not be read ! (<the error>)."),
+  the lab key (daily stats `labkey:*` over the last 7 finished UTC days; the labs those
+  redemptions opened, which are the players whose `lab_key_used_at` falls in those days; and
+  the moves to a fresh browser by transfer link or lab key over the same days, counted from
+  `players.switched_away_at`: "N issued, N redeemed into N labs, N failed tries; N moves to a
+  fresh browser (link or key)". Redemptions count uses, not labs or children: the 95 of
+  2026-12-08..14 were 25 labs opened again and again. The labs are a floor, since
+  `lab_key_used_at` keeps only a lab's last use: one opened in those days and again after
+  them is not counted) and "Your school today" (`school:shown` and `school:opened` over the same days: "N loads
   showed the chip, N wall opens (X per 100 loads)"; both count events, not players, so a
   reload is another load and a reopened wall another open). Last comes the never empty-handed
   experiment (see "The model call"): one line while `NEVER_EMPTY_FROM` is null, else a block
@@ -803,7 +850,11 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   apart (16-29 Nov) while the medians agreed. The counters line reads "Second asks: N made, N
   of them used (X%), N of those for a brand-new element; N first answers kept, N of them with
   no second ask (a slow first answer)". The cost line counts second asks as model calls, since
-  `budget.llm` does not. Under row 8 of the school days the page gives the images used of
+  `budget.llm` does not. Hedge, third and corrective calls are in neither its model calls nor
+  its total, as they are in neither the OpenAI budget nor the image cap: when the 7 days have
+  any (`llm:hedged` + `llm:retried` + `llm:third` + `llm:corrected`; a stat that does not exist
+  yet reads as 0) the line adds "Not counted in that: N extra model calls (hedges and retries;
+  third calls and corrective retries from 12-15), about $X.", at the same price per call. Under row 8 of the school days the page gives the images used of
   each day's cap (see "Images"; the same `imageCapFor`, over the counters it already loads):
   one line, "images used of 2,000", while no shown day's cap is below `IMAGE_DAILY_CAP`.
   Once model calls have lowered one, the caps get a line of their own ("of the day's image
@@ -812,9 +863,12 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   its latest day). `-- --json <file>` also writes the data the page is built from
   (`function_calls` by billing period: `period_from`, `period_to`, `period_to_date`,
   `per_school_day`, `per_other_day`, `projected` and `projected_pct`, in place of the old
-  calendar-month and 30-day fields; `lab_key.failed`, `lab_key.moves`, `school_today`, the
-  image cap as `days[].image_cap`, `image_cap_by_day`
-  for every UTC day through today and `cost.image_cap_lowered`, and under
+  calendar-month and 30-day fields; `lab_key.labs`, `lab_key.failed`, `lab_key.moves`,
+  `school_today`, the image cap as `days[].image_cap`, `image_cap_by_day`
+  for every UTC day through today and `cost.image_cap_lowered`, `cost.uncounted_calls` and
+  `cost.uncounted_usd`, `hedging.third`, `hedging.third_won` and `hedging.uncached_pct`, the
+  day's `third`, `third_won`, `corrected` and `uncached` in `llm_by_day`, `data_checks`, which
+  is `{error}` when the checks could not be read, and under
   `never_empty.counters` the keys `new` and `not_asked`, which was `no_time`).
   `npm run analytics:pull` is the on-demand deep
   dive: GA4, Search Console and Bing into about a dozen JSON files under the gitignored
@@ -893,8 +947,12 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     `first_discovery` = a **world-first** (no player made this element before), not the player's
     first discovery; it fires alongside `discovery` with `first: true` and carries `rarity` and
     `notable`.
-  - `challenge_complete`: once per player per day per tier (`tier` = easy/hard/expert; the server
-    dedupes on `challenge_completions`). One player finishing all three tiers = 3 events.
+  - `challenge_complete`: once per tier a combine answer ticks on the screen (`tier` =
+    easy/hard/expert; `tiersDoneHere`): a tier the answer calls done (`done`) that the loaded
+    challenge still shows open, so a completion whose reply was lost is still counted. The
+    server dedupes completions on `challenge_completions`, but a second tab or device that
+    still shows the tier open counts it again when it makes the target. One player finishing
+    all three tiers = 3 events.
   - `share`: `surface` (details/celebration), `outcome` (shared/downloaded/cancelled/failed), `first`.
   - `custom_sort`: a custom sort applied or activated (see "Custom sort"): `kind` (rank |
     groups), `groups` (how many), `from` (where it was picked: typed | example | recent | search |

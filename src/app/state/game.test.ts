@@ -1,8 +1,19 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { latencyBand, type BootstrapResponse } from "../../shared/api.ts";
+import { latencyBand, type BootstrapResponse, type CombineResponse, type DailyChallengeDTO, type ElementDTO, type Tier } from "../../shared/api.ts";
 import { localDay } from "../../shared/dates.ts";
 import { ApiFailure, setTransport } from "../lib/api.ts";
-import { applySchoolWall, bootGame, classifyEntry, refreshIfNewDay, retryDelayMs, shouldRetryBoot, useGame } from "./game.ts";
+import {
+  applyCombine,
+  applySchoolWall,
+  bootGame,
+  classifyEntry,
+  isFirstDiscoverer,
+  refreshIfNewDay,
+  retryDelayMs,
+  shouldRetryBoot,
+  tiersDoneHere,
+  useGame,
+} from "./game.ts";
 
 const PLAYER = { id: "0b3e5a1c-7d2f-4c8e-9a6b-1f2e3d4c5a01", createdAt: "2026-11-30T00:00:00.000Z", legacy: false };
 
@@ -259,5 +270,123 @@ describe("your school today", () => {
     useGame.setState({ school: { players: 5 } });
     applySchoolWall(null);
     expect(useGame.getState().school).toBeNull();
+  });
+});
+
+describe("combine answers", () => {
+  const el = (id: string, name: string): ElementDTO => ({
+    id,
+    name,
+    emoji: null,
+    img: null,
+    art: "missing",
+    description: null,
+    notable: false,
+    depth: 2,
+    rarity: "common",
+    starter: false,
+  });
+  const STEAM = el("10", "Steam");
+  const MUD = el("11", "Mud");
+  const LAVA = el("12", "Lava");
+  const DAY = "2026-12-14";
+  const NAMES = { easy: "Steam", hard: "Mud", expert: "Lava" };
+  const STATS = { known: 100, mine: 5, firsts: 1, challengesCompleted: 4, streak: { current: 2, best: 2 } };
+
+  /** Put the day's challenge on screen (Steam easy, Mud hard, Lava expert) with these tiers ticked. */
+  function show(ticked: Tier[] = []): DailyChallengeDTO {
+    const target = (tier: Tier, element: ElementDTO) => ({ tier, element, steps: 1, completed: ticked.includes(tier) });
+    const challenge = { day: DAY, targets: [target("easy", STEAM), target("hard", MUD), target("expert", LAVA)] };
+    useGame.setState({ status: "ready", elements: {}, owned: {}, stats: STATS, challenge, history: [] });
+    return challenge;
+  }
+
+  /** A server answer for `result`: not new and nothing completed, unless `over` says so. */
+  const answer = (result: ElementDTO, over: Partial<CombineResponse> = {}): CombineResponse => ({
+    result,
+    newForPlayer: false,
+    firstEver: false,
+    recipeNew: false,
+    completed: [],
+    ...over,
+  });
+
+  const ticked = () => useGame.getState().challenge?.targets.filter((t) => t.completed).map((t) => t.tier);
+
+  it("ticks a tier the server calls done while this screen shows it open, and counts it once", () => {
+    show(["easy"]);
+    // The reply that completed Mud was lost, so this answer completes nothing new.
+    const res = answer(MUD, { done: ["hard"] });
+    expect(applyCombine(res)).toEqual(["hard"]);
+    expect(ticked()).toEqual(["easy", "hard"]);
+    expect(useGame.getState().stats).toEqual({ ...STATS, challengesCompleted: 5 }); // the streak already has today
+    expect(useGame.getState().history).toEqual([{ day: DAY, completed: ["easy", "hard"], names: NAMES }]);
+    // Mud made again another way: the same answer, and the tier is ticked here now.
+    expect(applyCombine(res)).toEqual([]);
+    expect(useGame.getState().stats.challengesCompleted).toBe(5);
+  });
+
+  it("leaves a tier this screen already shows ticked alone", () => {
+    const challenge = show(["hard"]);
+    expect(applyCombine(answer(MUD, { done: ["hard"] }))).toEqual([]);
+    const s = useGame.getState();
+    expect(s.challenge).toBe(challenge);
+    expect(s.stats).toBe(STATS);
+    expect(s.history).toEqual([]);
+  });
+
+  it("follows `completed` when the server sends no `done`, as before", () => {
+    show();
+    expect(applyCombine(answer(STEAM, { completed: ["easy"] }))).toEqual(["easy"]);
+    expect(ticked()).toEqual(["easy"]);
+    // The day's first tier also extends the streak.
+    expect(useGame.getState().stats).toEqual({ ...STATS, challengesCompleted: 5, streak: { current: 3, best: 3 } });
+    expect(useGame.getState().history).toEqual([{ day: DAY, completed: ["easy"], names: NAMES }]);
+  });
+
+  it("counts a tier the server lists in both `completed` and `done` once", () => {
+    show();
+    expect(applyCombine(answer(STEAM, { completed: ["easy"], done: ["easy"] }))).toEqual(["easy"]);
+    expect(useGame.getState().stats.challengesCompleted).toBe(5);
+  });
+
+  it("ticks nothing while no challenge is loaded", () => {
+    show();
+    useGame.setState({ challenge: null });
+    expect(applyCombine(answer(STEAM, { completed: ["easy"] }))).toEqual([]);
+    expect(applyCombine(answer(STEAM, { completed: ["easy"], done: ["easy"] }))).toEqual([]);
+    expect(useGame.getState()).toMatchObject({ challenge: null, stats: STATS, history: [] });
+  });
+
+  it("names the open tiers among the done ones, easy first", () => {
+    expect(tiersDoneHere(answer(STEAM, { done: ["expert", "hard", "easy"] }), show(["hard"]))).toEqual(["easy"]);
+    // A tier whose target on this screen is not the result (a screen still showing another day).
+    expect(tiersDoneHere(answer(MUD, { done: ["easy"] }), show())).toEqual([]);
+    expect(tiersDoneHere(answer(STEAM, { completed: ["easy"], done: [] }), show())).toEqual([]);
+    expect(tiersDoneHere(answer(STEAM, { done: ["easy"] }), null)).toEqual([]);
+  });
+
+  it("takes the gold seal from the entry, then `first`, then firstEver", () => {
+    const entry = (first: boolean) => ({ ...STEAM, discoveredAt: "2026-12-14T10:00:00.000Z", first });
+    expect(isFirstDiscoverer(answer(STEAM, { entry: entry(true), first: false }))).toBe(true);
+    expect(isFirstDiscoverer(answer(STEAM, { entry: entry(false), first: true, firstEver: true }))).toBe(false);
+    expect(isFirstDiscoverer(answer(STEAM, { first: true }))).toBe(true);
+    expect(isFirstDiscoverer(answer(STEAM, { first: false, firstEver: true }))).toBe(false);
+    // A server from before `first`.
+    expect(isFirstDiscoverer(answer(STEAM, { firstEver: true }))).toBe(true);
+    expect(isFirstDiscoverer(answer(STEAM))).toBe(false);
+  });
+
+  it("seals an element the player found first on a request whose reply was lost", () => {
+    show();
+    // What mergeTiles passes on: the server says "not new", this screen does not own it, so it is new here.
+    applyCombine(answer(STEAM, { newForPlayer: true, first: true }));
+    const s = useGame.getState();
+    expect(s.owned[STEAM.id]).toMatchObject({ first: true });
+    // The library grows; the world-first counts move only with firstEver.
+    expect(s.stats).toEqual({ ...STATS, mine: 6 });
+    // The same answer from a server from before `first`: no seal, as before.
+    applyCombine(answer(MUD, { newForPlayer: true }));
+    expect(useGame.getState().owned[MUD.id]).toMatchObject({ first: false });
   });
 });

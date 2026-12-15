@@ -61,7 +61,7 @@
 // |                         |         |           |        | "school"); the answer is cached a minute per network       |
 //
 // Global budgets (all players): new recipes LLM_DAILY_CAP (200,000/UTC day ≈ $20 at one model
-// call each, more when calls are hedged, in theory four times that; see server/env.ts), images
+// call each, more when calls are hedged, in theory five times that; see server/env.ts), images
 // IMAGE_DAILY_CAP at most (2,000/UTC day ≈ $10.60; see server/env.ts), new players
 // PLAYER_DAILY_CAP (20,000/UTC day), and custom-sort scoring JEV_DAILY_CAP (2,500,000 Jev
 // questions/UTC day ≈ $10-13), charged by /api/sort and by the sort score /api/combine
@@ -89,7 +89,8 @@ export interface Limit {
   windowMs: number;
   /**
    * Paced budget: how much of `limit` may be used by `nowMs` (rising through the window, never
-   * above `limit`). The counter is keyed by `name` alone, so paced variants of one budget (the
+   * above `limit`). A count passes while it is at most this, rounded up to a whole unit
+   * (grantableAt). The counter is keyed by `name` alone, so paced variants of one budget (the
    * art lanes) share it.
    */
   allowance?: (nowMs: number) => number;
@@ -274,7 +275,9 @@ const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
  * The fresh lead tapers to nothing as the day's traffic completes, so the cap lasts to 24:00
  * UTC: a constant lead would spend it early and leave 1-4 pm Pacific without new art. For any
  * `had`, a line only rises through the day and never passes the cap, which the retry hint
- * (paceReachedAt) relies on; so does the cap being the same all day.
+ * (paceReachedAt) relies on; so does the cap being the same all day. A line reaches the cap only
+ * as the day ends, so a count is checked against it rounded up to a whole image (grantableAt):
+ * the day's last image can be granted, in the last minutes before 24:00 UTC.
  */
 export function imageBudget(lane: ArtLane, had = 0, cap = env.imageDailyCap): Limit {
   const lead = lane === "fresh" ? freshLead(had) : BACKLOG_LEAD;
@@ -303,13 +306,25 @@ export function counterKey(limit: Limit, subject: string, nowMs: number): string
   return `rl:${limit.name}:${subject}:${windowOf(nowMs, limit.windowMs).index}`;
 }
 
-/** How much of `limit` may be used at `nowMs`. */
+/** How much of `limit` may be used at `nowMs`: for a paced limit, its line at that moment. */
 export const allowedAt = (limit: Limit, nowMs: number): number =>
   limit.allowance ? Math.min(limit.limit, limit.allowance(nowMs)) : limit.limit;
 
 /**
+ * The highest count that passes `limit` at `nowMs`: a paced allowance rounded up to a whole
+ * unit, never above the limit. Counts are whole and a paced line stays below its limit until the
+ * window ends, so checked against the line itself the last unit could never be granted (images
+ * used read 1,780 of 1,781 every day). 1e-6 of a unit absorbs float noise, so a line at a whole
+ * number (2,000 × 28% = 560.0000000000002) is not rounded one further.
+ */
+const grantableAt = (limit: Limit, nowMs: number): number =>
+  limit.allowance ? Math.min(limit.limit, Math.ceil(allowedAt(limit, nowMs) - 1e-6)) : limit.limit;
+
+/**
  * When a paced limit's allowance first reaches `count` within the current window (it only grows
- * there), or the window end if it never does. Binary search to the second.
+ * there), or the window end if it never does. Binary search to the second. This is the line
+ * itself, not rounded up: the count passes up to one unit of pace earlier (grantableAt), so a
+ * retry at this time is never too early.
  */
 function paceReachedAt(limit: Limit, count: number, nowMs: number): number {
   const { endsAt } = windowOf(nowMs, limit.windowMs);
@@ -335,7 +350,7 @@ function violations(hits: Hit[], counts: Map<string, number>, nowMs: number): Vi
   const out: Violation[] = [];
   for (const h of hits) {
     const count = counts.get(counterKey(h.limit, h.subject, nowMs)) ?? 0;
-    if (count <= allowedAt(h.limit, nowMs)) continue;
+    if (count <= grantableAt(h.limit, nowMs)) continue;
     const { endsAt } = windowOf(nowMs, h.limit.windowMs);
     const paced = !!h.limit.allowance && count <= h.limit.limit;
     const retryAfterMs = paced

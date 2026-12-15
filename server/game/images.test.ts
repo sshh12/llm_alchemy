@@ -327,11 +327,12 @@ describe("POST /api/image under the OpenAI budget", () => {
     expect(m.bumpStat).toHaveBeenCalledWith("art:fresh:deferred_pace");
     counts.set(budgetKey, 740);
     expect(await ask()).toMatchObject({ state: "ready" });
-    // A player with five images started today is on the pace line, 1,226 × 28% = 343.3.
+    // A player with five images started today is on the pace line, 1,226 × 28% = 343.3, which a
+    // count is checked against rounded up: the 344th image passes and the 345th waits.
     had = "5";
-    counts.set(budgetKey, 344);
+    counts.set(budgetKey, 345);
     expect(await ask()).toMatchObject({ state: "deferred", reason: "pace" });
-    counts.set(budgetKey, 343);
+    counts.set(budgetKey, 344);
     expect(await ask()).toMatchObject({ state: "ready" });
   });
 

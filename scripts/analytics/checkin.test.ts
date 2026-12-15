@@ -136,8 +136,15 @@ describe("arithmetic", () => {
       hedged: 600,
       hedge_won: 300,
       late: 360,
+      // The counters of the 2026-12-15 deploy: a day without them reads 0.
+      third: 0,
+      third_won: 0,
+      corrected: 0,
+      uncached: 0,
     });
     expect(llmDay("2026-12-04", 10_000, 9_700, 250, counters, false)).toMatchObject({ failed: 50, source: "derived" });
+    const later = new Map([...counters, ["third", 40], ["third_won", 10], ["corrected", 700], ["uncached", 400]]);
+    expect(llmDay("2026-12-15", 10_000, 9_700, 250, later, true)).toMatchObject({ failed: 150, hedged: 600, third: 40, third_won: 10, corrected: 700, uncached: 400 });
   });
 
   it("reads a GA day from its three reports", () => {
@@ -222,6 +229,7 @@ describe("the page", () => {
       { name: "Steam", status: "active", reason: "wrong" },
     ],
     switches: [],
+    keyLabs: [],
     ga: [
       { day: "2026-12-02", combining_users: 200, error_users: 20, error_events: 60, limits: [] },
       { day: "2026-12-03", combining_users: 200, error_users: 30, error_events: 90, limits: [] },
@@ -234,7 +242,7 @@ describe("the page", () => {
   const opts = { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 };
   const checkin = build(raw, now, opts);
   const lines = (page: string) => page.split("\n").map((l) => l.replace(/\s+/g, " ").trim());
-  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], switches: [], neverEmpty: null, ga: null, gaNote: null };
+  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], switches: [], keyLabs: [], neverEmpty: null, ga: null, gaNote: null };
 
   it("builds the weeks, the school days and the lines", () => {
     expect(checkin.plan).toEqual({ reference: ["2026-11-09", "2026-11-16"], current: "2026-11-30", so_far: "2026-12-07" });
@@ -272,12 +280,14 @@ describe("the page", () => {
       ["12-07", 240, "counters"],
       ["12-08", 40, "counters"],
     ]);
-    expect(checkin.hedging).toEqual({ from: "2026-12-03", to: "2026-12-08", hedged_pct: 2, hedge_won_pct: 50, late_pct: 1 }); // from the counters' first day
+    // From the counters' first day. No third call and no uncached answer is counted yet.
+    expect(checkin.hedging).toEqual({ from: "2026-12-03", to: "2026-12-08", hedged_pct: 2, hedge_won_pct: 50, late_pct: 1, third: 0, third_won: 0, uncached_pct: null });
     expect(checkin.denials).toEqual([
       { rule: "llm.player", events: 40, ga_users: 6 },
       { rule: "llm.player.day", events: 90, ga_users: 1 },
     ]);
     expect(checkin.cost).toMatchObject({ from: "2026-12-02", to: "2026-12-08", images: 9_500, model_calls: 50_000, total_usd: 55.35, per_30_days_usd: 237 });
+    expect(checkin.cost).toMatchObject({ uncounted_calls: 800, uncounted_usd: 0.08 }); // the hedge calls of 12-07 and 12-08
     // 11-26 to 12-08, then 8 school days left at the median of 12-02..12-08 (8,460, 8,460, 8,560,
     // 13,540, 13,390); the weekends had no calls and the winter break starts 12-21.
     expect(checkin.function_calls).toEqual({
@@ -341,7 +351,7 @@ describe("the page", () => {
       "Model hedging, 12-03 to 12-08: 2.0% of calls hedged, the hedge won 50% of those, 1.0% answered after 5 s.",
       "Server denials, 12-02 to 12-08 (users from GA, added up over the days): llm.player 40 events, 6 users; llm.player.day 90 events, 1 user. Art rules are in row 8.",
       "Element reports, last 7 days: 3, 2 marked inappropriate: Mud Pie.",
-      "Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring.",
+      "Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring. Not counted in that: 800 extra model calls (hedges and retries; third calls and corrective retries from 12-15), about $0.08.",
       "Function calls (database count): 69,330 this billing period (11-26 to 12-25) through 12-08, on course for about 0.14 million (7% of 2,000,000).",
       "Lab key, last 7 days: none yet.",
       "Your school today, last 7 days: none yet.",
@@ -362,7 +372,8 @@ describe("the page", () => {
       return page.slice(row8 + 1, row8 + 3);
     };
     const costLine = (page: string[]) => page.find((l) => l.startsWith("Cost, "))!;
-    const plain = "Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring.";
+    const plain =
+      "Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring. Not counted in that: 800 extra model calls (hedges and retries; third calls and corrective retries from 12-15), about $0.08.";
 
     it("shows each day's cap once model calls have lowered one, and says so on the cost line", () => {
       // 75,000 model calls on 12-03 leave 1,698 images a day from 12-04. On 12-07, 90,000 charged
@@ -402,7 +413,7 @@ describe("the page", () => {
       expect(c.cost.image_cap_lowered).toEqual({ day: "2026-12-08", image_cap: 1_226 });
       const page = lines(render(c));
       expect(artLines(page)).toEqual(["images used 2,000 2,000 1,698 1,698 1,200", "of the day's image cap 2,000 2,000 1,698 1,698 1,226 above 500"]);
-      expect(costLine(page)).toMatch(/ excluding sort scoring\. OpenAI budget \$16\.50 a day: model calls come first, so the image cap was 1,226 on 12-08\.$/);
+      expect(costLine(page)).toMatch(/ excluding sort scoring\. Not counted in that: [^.]+, about \$0\.08\. OpenAI budget \$16\.50 a day: model calls come first, so the image cap was 1,226 on 12-08\.$/);
     });
 
     it("marks a day whose cap is at the floor", () => {
@@ -456,6 +467,43 @@ describe("the page", () => {
       expect(small.cost.image_cap_lowered).toBeNull();
       expect(lines(render(small))).toContain("images used of 1,000 2,000 2,000 2,000 2,000 1,500");
     });
+
+    it("says how many extra model calls the cost and the cap leave out", () => {
+      // 800 hedge calls are in the page's data; with 150 third calls and 16,682 corrective retries
+      // the seven days hold 17,632. A day before them and today are not counted.
+      const more = [stat("llm:third", "2026-12-08", 150), stat("llm:corrected", "2026-12-07", 16_682), stat("llm:third", "2026-12-01", 999), stat("llm:corrected", "2026-12-09", 77)];
+      const c = build({ ...raw, counters: [...raw.counters, ...more] }, now, opts);
+      expect(c.cost).toMatchObject({ uncounted_calls: 17_632, uncounted_usd: 1.76 });
+      expect(costLine(lines(render(c)))).toBe(plain.replace("800 extra model calls (hedges and retries; third calls and corrective retries from 12-15), about $0.08.", "17,632 extra model calls (hedges and retries; third calls and corrective retries from 12-15), about $1.76."));
+      // They change neither the cost nor any day's image cap: 100,000 of them on 12-07 would
+      // lower the cap of 12-08 if they counted as model calls.
+      expect(c.cost).toMatchObject({ model_calls: 50_000, total_usd: 55.35, per_30_days_usd: 237, image_cap_lowered: null });
+      const many = build({ ...raw, counters: [...raw.counters, stat("llm:corrected", "2026-12-07", 100_000)] }, now, opts);
+      expect(many.image_cap_by_day).toEqual(checkin.image_cap_by_day);
+      expect(many.cost).toMatchObject({ model_calls: 50_000, total_usd: 55.35, uncounted_calls: 100_800, uncounted_usd: 10.08 });
+      // No clause while the seven days count none: stats that do not exist read as 0.
+      const hedges = (n: number) => build({ ...raw, counters: [...raw.counters.filter((x) => !x.key.startsWith("stat:llm:hedged:")), ...(n > 0 ? [stat("llm:hedged", "2026-12-08", n)] : [])] }, now, opts);
+      expect(hedges(0).cost).toMatchObject({ uncounted_calls: 0, uncounted_usd: 0 });
+      expect(costLine(lines(render(hedges(0))))).toMatch(/, excluding sort scoring\.$/);
+      expect(costLine(lines(render(hedges(1))))).toMatch(/ excluding sort scoring\. Not counted in that: 1 extra model call \(hedges and retries; third calls and corrective retries from 12-15\), about \$0\.00\.$/);
+    });
+  });
+
+  it("adds third calls and uncached answers to the hedging line once they are counted", () => {
+    const hedgingLine = (...more: Raw["counters"]) => lines(render(build({ ...raw, counters: [...raw.counters, ...more] }, now, opts))).find((l) => l.startsWith("Model hedging"));
+    const before = "Model hedging, 12-03 to 12-08: 2.0% of calls hedged, the hedge won 50% of those, 1.0% answered after 5 s";
+    expect(hedgingLine()).toBe(`${before}.`);
+    expect(hedgingLine(stat("llm:third", "2026-12-08", 40), stat("llm:third_won", "2026-12-08", 10))).toBe(`${before}; a third call on 40, it won 10.`);
+    expect(hedgingLine(stat("llm:third", "2026-12-07", 1_200), stat("llm:third", "2026-12-08", 34))).toBe(`${before}; a third call on 1,234, it won 0.`);
+    // Uncached answers are a share of the calls of the days from the first that counts one: 400
+    // of the 8,000 calls of 12-08, not of the 40,000 of all four days.
+    const third = [stat("llm:third", "2026-12-08", 40), stat("llm:third_won", "2026-12-08", 10)];
+    expect(hedgingLine(...third, stat("llm:uncached", "2026-12-08", 400))).toBe(`${before}; a third call on 40, it won 10; 5.0% of calls got an uncached answer.`);
+    // A later day that counts none is still among them: 600 of 12,000 + 8,000.
+    expect(hedgingLine(stat("llm:uncached", "2026-12-07", 600))).toBe(`${before}; 3.0% of calls got an uncached answer.`);
+    const c = build({ ...raw, counters: [...raw.counters, ...third, stat("llm:uncached", "2026-12-08", 400)] }, now, opts);
+    expect(c.hedging).toMatchObject({ hedged_pct: 2, third: 40, third_won: 10, uncached_pct: 5 });
+    expect(c.llm_by_day.at(-1)).toMatchObject({ day: "2026-12-08", third: 40, third_won: 10, uncached: 400, corrected: 0 });
   });
 
   it("keeps the value columns in line", () => {
@@ -598,7 +646,7 @@ describe("the queries", () => {
     const out = await collect(db as never, "alchemy", [], "2026-12-08");
     const columns = asked.map(returned);
     // Never empty-handed adds its two queries once it has a start day; the data checks are one.
-    expect(columns).toHaveLength(NEVER_EMPTY_FROM === null ? 10 : 12);
+    expect(columns).toHaveLength(NEVER_EMPTY_FROM === null ? 11 : 13);
     expect(columns.filter((c) => c === "" || identifier.test(c))).toEqual([]);
     expect(returned("WITH c AS (SELECT 1) SELECT day, p.public_id, count(*) AS n FROM c")).toMatch(identifier); // the check can see one
     // Counter keys of per-player and per-address rules hold player ids and IP hashes: only the daily stats and the global budgets are read.
@@ -606,7 +654,7 @@ describe("the queries", () => {
     expect(out.neverEmpty?.from ?? null).toBe(NEVER_EMPTY_FROM);
     const none = await collect(db as never, "alchemy", [], "2026-12-08", null);
     expect(none.neverEmpty).toBeNull();
-    expect(asked).toHaveLength(columns.length + 10);
+    expect(asked).toHaveLength(columns.length + 11);
   });
 
   it("count moves to a fresh browser from players.switched_away_at, by UTC day", async () => {
@@ -617,7 +665,63 @@ describe("the queries", () => {
     const sql = asked.find((s) => s.includes("switched_away_at::DATE"))!;
     expect(returned(sql)).toBe("switched_away_at::DATE::STRING AS day, count::INT4 AS n");
     expect(sql).toContain("WHERE switched_away_at >= now() - INTERVAL '8 days'"); // the lab key line's seven days
-    expect(asked.join("\n")).not.toContain("lab_key_used_at"); // it keeps only a player's last use
+    expect(sql).not.toContain("lab_key_used_at"); // not a count of moves: it keeps only a lab's last use
+  });
+
+  it("count the labs a key opened from players.lab_key_used_at, by the UTC day of the last use", async () => {
+    const asked: string[] = [];
+    const db = { query: async (sql: string) => (asked.push(sql), { rows: [] }) };
+    const out = await collect(db as never, "alchemy", [], "2026-12-08", null);
+    expect(out.keyLabs).toEqual([]);
+    const mine = asked.filter((s) => s.includes("lab_key_used_at"));
+    expect(mine).toHaveLength(1);
+    // One row per day, a count of labs: a lab has one last use, so it is in one day.
+    expect(returned(mine[0]!)).toBe("lab_key_used_at::DATE::STRING AS day, count::INT4 AS n");
+    expect(mine[0]).toContain("WHERE lab_key_used_at >= now() - INTERVAL '8 days'"); // the lab key line's seven days
+  });
+
+  it("check the data in one statement that reads the elements once and asks three good targets of a day", async () => {
+    const asked: string[] = [];
+    const row = { corrupt_cost: "0", broken_recipes: "2", bad_state: "0", challenge_gaps: "1", int4_max: "669254" };
+    const db = { query: async (sql: string) => (asked.push(sql), { rows: sql.includes("AS challenge_gaps") ? [row] : [] }) };
+    const out = await collect(db as never, "alchemy", [], "2026-12-08", null);
+    expect(out.dataChecks).toEqual({ corrupt_cost: 0, broken_recipes: 2, bad_state: 0, challenge_gaps: 1, int4_max: 669_254 });
+    const mine = asked.filter((s) => s.includes("AS challenge_gaps"));
+    expect(mine).toHaveLength(1);
+    const sql = mine[0]!;
+    expect(returned(sql)).toBe("corrupt_cost, broken_recipes, bad_state, challenge_gaps, int4_max");
+    // Elements: the lookups by id of a recipe's parts and of a day's targets, and one read of the
+    // whole table for both counts and both largest values.
+    expect(sql.match(/\b(?:FROM|JOIN) alchemy\.elements\b( e\b)?/g)).toEqual(["JOIN alchemy.elements e", "FROM alchemy.elements e", "FROM alchemy.elements"]);
+    expect(sql).toMatch(/max\(steps\) AS max_steps,\s+max\(image_attempts\) AS max_image_attempts\s+FROM alchemy\.elements\) AS el\) AS d$/);
+    expect(sql.match(/count\(\*\) FILTER \(WHERE /g)).toHaveLength(2);
+    // A day is complete only with three targets that are active, costed elements: a target id
+    // with no element row is a gap, which "no target row is inactive or uncosted" let through.
+    expect(sql).toContain("AND (SELECT count(*) FROM alchemy.elements e WHERE e.id IN (c.easy_id, c.hard_id, c.expert_id) AND e.status = 'active' AND e.steps IS NOT NULL) = 3))::INT8 AS challenge_gaps");
+    expect(sql).not.toContain("NOT EXISTS");
+  });
+
+  it("keep the page when the data checks fail: their line says they could not be read", async () => {
+    const failing = (marker: string, asked: string[] = []) => ({
+      asked,
+      query: async (sql: string) => {
+        asked.push(sql);
+        if (sql.includes(marker)) throw new Error("canceling statement due to\n  statement timeout ");
+        return { rows: [] };
+      },
+    });
+    const db = failing("AS challenge_gaps");
+    const out = await collect(db as never, "alchemy", [], "2026-12-08", "2026-12-04");
+    expect(out.dataChecks).toEqual({ error: "canceling statement due to statement timeout" });
+    expect(db.asked).toHaveLength(13); // the two queries after it still ran
+    const c = build({ ...out, ga: null, gaNote: null }, at("2026-12-09T15:00:00Z"), { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 });
+    expect(c.data_checks).toEqual({ error: "canceling statement due to statement timeout" });
+    const page = render(c).split("\n");
+    const line = page.indexOf("Data checks: could not be read ! (canceling statement due to statement timeout).");
+    expect(page[line - 1]).toMatch(/^Function calls /);
+    expect(page[line + 1]).toMatch(/^Lab key, /);
+    // Only the data checks are let off: any other query that fails still fails the page.
+    await expect(collect(failing(".counters WHERE key LIKE") as never, "alchemy", [], "2026-12-08", null)).rejects.toThrow("statement timeout");
   });
 
   it("read row 8 from real players' discoveries by combining: unpainted then, not blocked, painted within the hour", async () => {
@@ -647,7 +751,7 @@ describe("the queries", () => {
     const asked: { sql: string; params: unknown[] }[] = [];
     const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: [] }) };
     const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-08", "2026-12-04");
-    expect(asked).toHaveLength(12);
+    expect(asked).toHaveLength(13);
     expect(asked.map((a) => returned(a.sql)).filter((c) => c === "" || identifier.test(c))).toEqual([]);
     const mine = asked.slice(-2);
     expect(mine.map((a) => returned(a.sql).split(",")[0])).toEqual(["arm", "arm"]);
@@ -673,7 +777,7 @@ describe("never empty-handed and the lab key", () => {
   const index = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY;
   const stat = (name: string, day: string, count: number) => ({ key: `stat:${name}:${index(day)}`, count });
   const lines = (page: string) => page.split("\n").map((l) => l.replace(/\s+/g, " ").trim());
-  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], switches: [], neverEmpty: null, ga: null, gaNote: null };
+  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], switches: [], keyLabs: [], neverEmpty: null, ga: null, gaNote: null };
   const yields: ArmYield[] = [
     { arm: "control", players: 400, mean: 0.6, sd: 0.2 },
     { arm: "treatment", players: 400, mean: 0.7, sd: 0.2 },
@@ -796,9 +900,15 @@ describe("never empty-handed and the lab key", () => {
   it("adds up the lab keys of the last seven finished UTC days", () => {
     const keys = (...counters: Raw["counters"]) => build({ ...empty, counters }, now, opts);
     const counted = [stat("labkey:issued", "2026-12-01", 100), stat("labkey:issued", "2026-12-02", 9), stat("labkey:issued", "2026-12-08", 5), stat("labkey:redeemed", "2026-12-08", 3), stat("labkey:issued", "2026-12-09", 50)];
-    const both = keys(...counted);
-    expect(both.lab_key).toEqual({ from: "2026-12-02", to: "2026-12-08", issued: 14, redeemed: 3, failed: 0, moves: 0 });
-    expect(lines(render(both))).toContain("Lab key, last 7 days: 14 issued, 3 redeemed, 0 failed tries; 0 moves to a fresh browser (link or key).");
+    // Three redemptions opened one lab. Labs are counted on the day of their last use, over the same seven days.
+    const keyLabs = [{ day: "2026-12-01", n: 40 }, { day: "2026-12-08", n: 1 }, { day: "2026-12-09", n: 6 }];
+    const both = build({ ...empty, counters: counted, keyLabs }, now, opts);
+    expect(both.lab_key).toEqual({ from: "2026-12-02", to: "2026-12-08", issued: 14, redeemed: 3, labs: 1, failed: 0, moves: 0 });
+    expect(lines(render(both))).toContain("Lab key, last 7 days: 14 issued, 3 redeemed into 1 lab, 0 failed tries; 0 moves to a fresh browser (link or key).");
+    // Redemptions are uses, not labs or children: 95 of them were 25 labs entered again and again.
+    const again = build({ ...empty, counters: [stat("labkey:redeemed", "2026-12-07", 60), stat("labkey:redeemed", "2026-12-08", 35)], keyLabs: [{ day: "2026-12-02", n: 10 }, { day: "2026-12-08", n: 15 }] }, now, opts);
+    expect(again.lab_key).toMatchObject({ redeemed: 95, labs: 25 });
+    expect(lines(render(again))).toContain("Lab key, last 7 days: 0 issued, 95 redeemed into 25 labs, 0 failed tries; 0 moves to a fresh browser (link or key).");
     expect(lines(render(keys(stat("labkey:issued", "2026-12-08", 1_250))))).toContain("Lab key, last 7 days: 1,250 issued, 0 redeemed, 0 failed tries; 0 moves to a fresh browser (link or key).");
     // Tries that opened nothing (labkey:failed), also when nothing else is counted.
     const tried = keys(stat("labkey:issued", "2026-12-08", 5), stat("labkey:failed", "2026-12-01", 900), stat("labkey:failed", "2026-12-07", 39), stat("labkey:failed", "2026-12-08", 1));
@@ -807,11 +917,16 @@ describe("never empty-handed and the lab key", () => {
     expect(lines(render(keys(stat("labkey:failed", "2026-12-08", 1))))).toContain("Lab key, last 7 days: 0 issued, 0 redeemed, 1 failed try; 0 moves to a fresh browser (link or key).");
     // Moves to a fresh browser, by transfer link or lab key (players.switched_away_at), over the same seven days.
     const switches = [{ day: "2026-12-01", n: 50 }, { day: "2026-12-02", n: 4 }, { day: "2026-12-08", n: 5 }, { day: "2026-12-09", n: 7 }];
-    const moved = build({ ...empty, counters: counted, switches }, now, opts);
+    const moved = build({ ...empty, counters: counted, keyLabs, switches }, now, opts);
     expect(moved.lab_key).toEqual({ ...both.lab_key, moves: 9 });
-    expect(lines(render(moved))).toContain("Lab key, last 7 days: 14 issued, 3 redeemed, 0 failed tries; 9 moves to a fresh browser (link or key).");
-    const one = build({ ...empty, counters: [stat("labkey:redeemed", "2026-12-08", 1)], switches: [{ day: "2026-12-08", n: 1 }] }, now, opts);
-    expect(lines(render(one))).toContain("Lab key, last 7 days: 0 issued, 1 redeemed, 0 failed tries; 1 move to a fresh browser (link or key).");
+    expect(lines(render(moved))).toContain("Lab key, last 7 days: 14 issued, 3 redeemed into 1 lab, 0 failed tries; 9 moves to a fresh browser (link or key).");
+    // The labs are a floor: a lab opened on 12-08 and again today is counted under today, outside the seven days.
+    const one = build({ ...empty, counters: [stat("labkey:redeemed", "2026-12-08", 1)], keyLabs: [{ day: "2026-12-09", n: 1 }], switches: [{ day: "2026-12-08", n: 1 }] }, now, opts);
+    expect(lines(render(one))).toContain("Lab key, last 7 days: 0 issued, 1 redeemed into 0 labs, 0 failed tries; 1 move to a fresh browser (link or key).");
+    // A lab opened with no redemption counted still shows.
+    const uncounted = build({ ...empty, keyLabs: [{ day: "2026-12-08", n: 2 }] }, now, opts);
+    expect(uncounted.lab_key).toEqual({ from: "2026-12-02", to: "2026-12-08", issued: 0, redeemed: 0, labs: 2, failed: 0, moves: 0 });
+    expect(lines(render(uncounted))).toContain("Lab key, last 7 days: 0 issued, 0 redeemed into 2 labs, 0 failed tries; 0 moves to a fresh browser (link or key).");
     const none = keys(stat("labkey:issued", "2026-12-01", 100));
     expect(none.lab_key).toBeNull();
     expect(lines(render(none))).toContain("Lab key, last 7 days: none yet.");
@@ -862,5 +977,8 @@ describe("dataChecksLine", () => {
     expect(line).toContain("corrupt element costs 3,747 !");
     expect(line).toContain("largest INT4 value 2,094,889,539 ! (limit");
     expect(line).not.toContain("missing part 0 !");
+  });
+  it("says so, marked, when the checks could not be read", () => {
+    expect(dataChecksLine({ error: 'relation "alchemy.challenges" does not exist' })).toBe('Data checks: could not be read ! (relation "alchemy.challenges" does not exist).');
   });
 });

@@ -93,6 +93,23 @@ describe("schoolSafety", () => {
     for (const name of ["Toxic", "Blast", "Tombola", "Ship", "Cyber", "Bar", "Cider", "Chocolate Bar", "Apple Cider Vinegar"]) expect(isSchoolSafe(name), name).toBe(true);
   });
 
+  it("denies the Dec 2026 misses: compounds of denied words, a nuclear phrase and gambling", () => {
+    const cases: [string, string][] = [
+      ["Swordfight", "violence"], ["Swordfights", "violence"], ["Shootout", "violence"], ["Wild West Shootout", "violence"], ["Bomber", "violence"],
+      ["Stealth Bomber", "violence"], ["Bombers", "violence"], ["Nuclear Arsenal", "violence"], ["Nuclear-Arsenal", "violence"],
+      ["Betting", "gambling"], ["Betting Shop", "gambling"], ["Gambling", "gambling"], ["Casino", "gambling"], ["Casinos", "gambling"],
+    ];
+    for (const [name, category] of cases) expect(schoolSafety(name).category, name).toBe(category);
+    expect(schoolSafety("Nuclear Arsenal")).toEqual({ ok: false, category: "violence", match: "Nuclear Arsenal" });
+    // The football tie-break is allowed by its exact name, whatever the case or hyphen.
+    for (const name of ["Penalty Shootout", "penalty shootout", "Penalty-Shootout"]) expect(isSchoolSafe(name), name).toBe(true);
+    for (const name of ["Shootout", "Shoot-Out", "Shoot Out", "Swordfighter", "Swordfighting", "Penalty Shootout Brawl", "Shootout at Noon", "Bomber Squadron"]) expect(isSchoolSafe(name), name).toBe(false);
+    // Neighbours stay allowed: the matching is whole-word and the gambling list is narrow.
+    for (const name of ["Swordfish", "Shoot", "Bamboo Shoot", "Bombay", "Nuclear", "Nuclear Reactor", "Arsenal", "Bet", "Alphabet", "Dice", "Playing Cards", "Lottery"]) {
+      expect(isSchoolSafe(name), name).toBe(true);
+    }
+  });
+
   it("keeps the lists normalized", () => {
     for (const terms of Object.values(DENYLIST)) {
       for (const t of terms) expect(t).toBe(t.toLowerCase().trim());

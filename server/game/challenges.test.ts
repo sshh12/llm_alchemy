@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ElementRow } from "./dto.ts";
-import { computeStreak, dailyChallenge, isTodayTarget, plausibleDays, resolveDay, tiersFor, type ChallengeRow } from "./challenges.ts";
+import { completeTiers, computeStreak, dailyChallenge, isTodayTarget, plausibleDays, resolveDay, tiersFor, type ChallengeRow } from "./challenges.ts";
 
 const m = vi.hoisted(() => ({ db: vi.fn() }));
 vi.mock("../db.ts", async (orig) => ({
@@ -128,5 +128,73 @@ describe("today's targets", () => {
     );
     expect(await isTodayTarget("3", now)).toBe(true);
     expect(await isTodayTarget("4", now)).toBe(false);
+  });
+});
+
+describe("completing tiers", () => {
+  const targets = (day: string, easy: string, hard: string, expert: string): ChallengeRow => ({
+    day,
+    easy_id: easy,
+    hard_id: hard,
+    expert_id: expert,
+    easy_steps: 2,
+    hard_steps: 4,
+    expert_steps: 6,
+  });
+  /** The tiers the insert writes (RETURNING tier): the others it was given were complete already. */
+  let written: string[];
+  /** Parameters of each insert. */
+  let inserts: unknown[][];
+
+  beforeEach(() => {
+    written = [];
+    inserts = [];
+    m.db.mockReset();
+    m.db.mockImplementation(async (sql: string, params: unknown[]) => {
+      if (sql.includes("FROM test.challenges")) {
+        if (params[0] === "2031-04-01") return [targets("2031-04-01", "1", "2", "3")];
+        return params[0] === "2031-04-02" ? [targets("2031-04-02", "5", "6", "5")] : []; // one element, two tiers
+      }
+      if (sql.includes("INSERT INTO test.challenge_completions")) {
+        inserts.push(params);
+        return written.map((tier) => ({ tier }));
+      }
+      throw new Error(`unexpected ${sql}`);
+    });
+  });
+
+  it("writes nothing for a result that is no target, or on a day without a challenge", async () => {
+    expect(await completeTiers("7", "2031-04-01", "9")).toEqual({ completed: [], done: [] });
+    expect(await completeTiers("7", "2031-04-03", "1")).toEqual({ completed: [], done: [] });
+    expect(inserts).toEqual([]);
+  });
+
+  it("gives a tier this call completed as completed and as done", async () => {
+    written = ["hard"];
+    expect(await completeTiers("7", "2031-04-01", "2")).toEqual({ completed: ["hard"], done: ["hard"] });
+    expect(inserts).toEqual([["7", "2031-04-01", ["hard"]]]);
+  });
+
+  it("gives a tier completed by an earlier call as done only, from the same one statement", async () => {
+    expect(await completeTiers("7", "2031-04-01", "2")).toEqual({ completed: [], done: ["hard"] });
+    expect(inserts).toHaveLength(1);
+    // No read of the player's completions: the insert is the only statement besides the (cached) day's row.
+    expect(m.db.mock.calls.filter(([sql]) => !String(sql).includes("FROM test.challenges"))).toHaveLength(1);
+  });
+
+  it("lists every tier the result is the target of, in tier order", async () => {
+    written = ["expert"]; // easy was completed earlier
+    expect(await completeTiers("7", "2031-04-02", "5")).toEqual({ completed: ["expert"], done: ["easy", "expert"] });
+    expect(inserts).toEqual([["7", "2031-04-02", ["easy", "expert"]]]);
+    written = ["expert", "easy"];
+    expect(await completeTiers("8", "2031-04-02", "5")).toEqual({ completed: ["easy", "expert"], done: ["easy", "expert"] });
+  });
+
+  it("throws when the write fails: nothing is known to be done", async () => {
+    m.db.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM test.challenges")) return [targets("2031-04-01", "1", "2", "3")];
+      throw new Error("connection terminated");
+    });
+    await expect(completeTiers("7", "2031-04-01", "2")).rejects.toThrow("connection terminated");
   });
 });

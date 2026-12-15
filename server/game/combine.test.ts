@@ -321,7 +321,7 @@ describe("combine with an active custom sort", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     isNew = true;
     m.playerForClaims.mockResolvedValue(PLAYER);
-    m.completeTiers.mockResolvedValue([]);
+    m.completeTiers.mockResolvedValue({ completed: [], done: [] });
     m.hit.mockResolvedValue({ ok: true });
     m.scoreElements.mockResolvedValue(outcome(640));
     // A known recipe: Water (1) + Earth (2) → Mud.
@@ -385,6 +385,94 @@ describe("combine with an active custom sort", () => {
   });
 });
 
+// ---------------------------------------------------------------- tiers done, first discoverer
+
+describe("a combine's done tiers and first discoverer", () => {
+  /** Who discovered Mud first, and whether this request adds it to the player's library. */
+  let discoveredBy: string | null;
+  let isNew: boolean;
+
+  const combine = async () => {
+    const res = await combineElements(
+      new Request("https://alchemy.test/api/combine", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ia-client": "1", cookie: `ia_session=${encodeSession("77", 1)}` },
+        body: JSON.stringify({ ids: ["1", "2"], clientDate: "2026-11-07" }),
+      }),
+      { ip: "203.0.113.7" } as Context,
+    );
+    expect(res.status).toBe(200);
+    return (await res.json()) as CombineResponse;
+  };
+
+  beforeEach(() => {
+    process.env.SESSION_SECRET = "test-secret-".padEnd(48, "x");
+    vi.clearAllMocks();
+    discoveredBy = "77";
+    isNew = true;
+    m.playerForClaims.mockResolvedValue({ id: "77", public_id: "pub-77", legacy_user_id: null, created_at: new Date(), session_version: 1, legacy_import_count: 0 });
+    m.completeTiers.mockResolvedValue({ completed: [], done: [] });
+    // A known recipe: Water (1) + Earth (2) make Mud.
+    m.db.mockImplementation(async (sql: string) => {
+      if (/FROM \S+discoveries d\s+JOIN/.test(sql)) return [row({ id: "1", name: "Water", status: "active" }), row({ id: "2", name: "Earth", status: "active" })];
+      if (/WHERE r\.ingredient_ids = \$1::INT8\[\]/.test(sql)) {
+        return [{ recipe_id: "500", recipe_status: "active", protected: false, ...row({ id: MUD.id, name: "Mud", status: "active", discovered_by: discoveredBy }) }];
+      }
+      if (/INSERT INTO \S+discoveries/.test(sql)) return isNew ? [{ discovered_at: new Date("2026-11-07T10:00:00Z") }] : [];
+      if (/INSERT INTO \S+player_days/.test(sql)) return [];
+      throw new Error(`unexpected query: ${sql}`);
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("sends a tier this request completed as completed and as done", async () => {
+    m.completeTiers.mockResolvedValue({ completed: ["easy"], done: ["easy"] });
+    expect(await combine()).toMatchObject({ result: { name: "Mud" }, completed: ["easy"], done: ["easy"] });
+    expect(m.completeTiers).toHaveBeenCalledTimes(1); // both lists from the one call
+    expect(m.completeTiers).toHaveBeenCalledWith("77", expect.any(String), MUD.id);
+  });
+
+  it("sends a tier an earlier request completed as done only", async () => {
+    isNew = false; // the player owns the target already and makes it again
+    m.completeTiers.mockResolvedValue({ completed: [], done: ["hard"] });
+    expect(await combine()).toMatchObject({ newForPlayer: false, completed: [], done: ["hard"] });
+  });
+
+  it("sends both lists empty for a result that is no target, and when the completion write fails", async () => {
+    expect(await combine()).toMatchObject({ completed: [], done: [] });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    m.completeTiers.mockRejectedValue(new Error("connection terminated"));
+    expect(await combine()).toMatchObject({ result: { name: "Mud" }, newForPlayer: true, completed: [], done: [] });
+    expect(error).toHaveBeenCalledWith("[combine] challenge completion failed: connection terminated");
+  });
+
+  it("says on every response whether the player is the result's first discoverer", async () => {
+    // New for the player: the same answer as the entry's.
+    expect(await combine()).toMatchObject({ newForPlayer: true, firstEver: false, first: true, entry: { first: true } });
+    // Made again: no entry, and firstEver is false, but `first` still says so.
+    isNew = false;
+    const again = await combine();
+    expect(again).toMatchObject({ newForPlayer: false, firstEver: false, first: true });
+    expect(again.entry).toBeUndefined();
+    // Another player's discovery, or one with no discoverer (a starter, a legacy element), made again or new.
+    for (const [other, added] of [["99", false], [null, true]] as const) {
+      discoveredBy = other;
+      isNew = added;
+      expect(await combine()).toMatchObject({ newForPlayer: added, first: false });
+    }
+  });
+
+  it("adds the two fields and leaves what older clients read as it was", async () => {
+    m.completeTiers.mockResolvedValue({ completed: ["easy"], done: ["easy"] });
+    const { done, first, ...old } = await combine();
+    expect([done, first]).toEqual([["easy"], true]);
+    expect(Object.keys(old)).toEqual(["result", "newForPlayer", "firstEver", "recipeNew", "completed", "entry"]);
+    expect(old).toMatchObject({ newForPlayer: true, firstEver: false, recipeNew: false, completed: ["easy"] }); // completed: newly completed
+  });
+});
+
 // ---------------------------------------------------------------- fizzles
 
 describe("fizzle reasons", () => {
@@ -422,7 +510,7 @@ describe("a new recipe's stats", () => {
     vi.clearAllMocks();
     vi.spyOn(console, "info").mockImplementation(() => {});
     m.playerForClaims.mockResolvedValue({ id: "77", public_id: "pub-77", legacy_user_id: null, created_at: new Date(), session_version: 1, legacy_import_count: 0 });
-    m.completeTiers.mockResolvedValue([]);
+    m.completeTiers.mockResolvedValue({ completed: [], done: [] });
     m.bumpStat.mockResolvedValue(undefined);
     m.proposeElement.mockResolvedValue(proposal);
     m.withTx.mockResolvedValue({ result: row({ status: "active" }), recipeNew: true, firstEver: true, discoveredAt: new Date("2026-12-01T15:00:00Z") });
@@ -446,7 +534,7 @@ describe("a new recipe's stats", () => {
 
   it("counts nothing for an ordinary answer", async () => {
     const res = await invent();
-    expect(await res.json()).toMatchObject({ firstEver: true, recipeNew: true, result: { name: "Rain Forest" } });
+    expect(await res.json()).toMatchObject({ firstEver: true, first: true, recipeNew: true, result: { name: "Rain Forest" } });
     expect(m.bumpStat).not.toHaveBeenCalled();
   });
 
@@ -459,6 +547,15 @@ describe("a new recipe's stats", () => {
     });
     expect((await invent()).status).toBe(200);
     expect(stats()).toEqual(["llm:hedge_won", "llm:hedged", "llm:late"]);
+  });
+
+  it("counts a third call, a corrective retry and cache misses with no other wiring, a miss once per response", async () => {
+    m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Report) => {
+      for (const event of ["hedged", "third", "third_won", "late", "uncached", "corrected", "uncached"]) report(event);
+      return proposal;
+    });
+    expect((await invent()).status).toBe(200);
+    expect(stats()).toEqual(["llm:corrected", "llm:hedged", "llm:late", "llm:third", "llm:third_won", "llm:uncached", "llm:uncached"]);
   });
 
   it("counts alongside the store, and answers only once the counters are written", async () => {
@@ -556,7 +653,7 @@ describe("never empty-handed", () => {
     lookups = [];
     lookupFails = () => false;
     player(TREATMENT);
-    m.completeTiers.mockResolvedValue([]);
+    m.completeTiers.mockResolvedValue({ completed: [], done: [] });
     m.isTodayTarget.mockReset();
     m.isTodayTarget.mockResolvedValue(false);
     m.bumpStat.mockResolvedValue(undefined);
@@ -743,8 +840,8 @@ describe("never empty-handed", () => {
 
   it("keeps an owned first answer that is a challenge target, so the mix still completes the tier", async () => {
     m.isTodayTarget.mockImplementation(async (id: string) => id === "901");
-    m.completeTiers.mockResolvedValue(["easy"]);
-    expect(await mixed()).toMatchObject({ result: { name: "Steam" }, recipeNew: true, completed: ["easy"] });
+    m.completeTiers.mockResolvedValue({ completed: ["easy"], done: ["easy"] });
+    expect(await mixed()).toMatchObject({ result: { name: "Steam" }, recipeNew: true, completed: ["easy"], done: ["easy"] });
     expect(asks()).toBe(1);
     expect(lookups).toEqual(["steam"]);
     expect(m.isTodayTarget.mock.calls).toEqual([["901"]]);

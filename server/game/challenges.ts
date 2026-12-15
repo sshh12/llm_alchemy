@@ -64,11 +64,24 @@ export async function isTodayTarget(elementId: string, now = new Date()): Promis
   return challenges.some((c) => c != null && tiersFor(c, elementId).length > 0);
 }
 
-/** Record completions for any target produced by a combine; returns the newly completed tiers. */
-export async function completeTiers(playerId: string, day: string, resultId: string, client?: Queryable): Promise<Tier[]> {
+/** What making a result did for the day's tiers (completeTiers), both lists in tier order. */
+export interface TierCompletions {
+  /** Tiers this call newly completed. */
+  completed: Tier[];
+  /** Every tier whose target is the result: complete for the player, by this call or an earlier one. */
+  done: Tier[];
+}
+
+/**
+ * Record completions for any target produced by a combine. `completed` is what this call newly
+ * completed. `done` is every tier of the day whose target is the result: once the insert has run,
+ * each of them is complete for the player, by this call or an earlier one, so it needs no read of
+ * its own. A failed insert throws, and then nothing is known to be complete.
+ */
+export async function completeTiers(playerId: string, day: string, resultId: string, client?: Queryable): Promise<TierCompletions> {
   const c = await getChallenge(day);
   const tiers = c ? tiersFor(c, resultId) : [];
-  if (tiers.length === 0) return [];
+  if (tiers.length === 0) return { completed: [], done: [] };
   const rows = await q<{ tier: Tier }>(
     `INSERT INTO ${t("challenge_completions")} (player_id, day, tier, source)
      SELECT $1, $2, tier, 'live' FROM unnest($3::STRING[]) AS u(tier)
@@ -77,7 +90,7 @@ export async function completeTiers(playerId: string, day: string, resultId: str
     [playerId, day, tiers],
     client,
   );
-  return TIERS.filter((tier) => rows.some((r) => r.tier === tier));
+  return { completed: TIERS.filter((tier) => rows.some((r) => r.tier === tier)), done: tiers };
 }
 
 /** Today's challenge for the bootstrap response (fresh element rows so art state is current). */

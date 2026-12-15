@@ -33,7 +33,7 @@ import { BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson
 import { BUDGETS, LIMITS, bumpStat, enforce, hit } from "../ratelimit.ts";
 import { playerForClaims, sessionClaims } from "../session.ts";
 import { NEVER_EMPTY, armOf } from "./arm.ts";
-import { completeTiers, isTodayTarget, resolveDay } from "./challenges.ts";
+import { completeTiers, isTodayTarget, resolveDay, type TierCompletions } from "./challenges.ts";
 import { ELEMENT_COLS, isElementId, sortIds, toElementDTO, type ElementRow, STEPS_MAX } from "./dto.ts";
 import { countActivity } from "./players.ts";
 import { SortSpecSchema } from "./sortSpec.ts";
@@ -201,7 +201,6 @@ async function reviveOrphan(c: Queryable, id: string): Promise<ResultRow | undef
   }
 }
 
-/** Resolve the proposal to an element row: exact name, then a near-identical (folded) name, else insert. */
 /**
  * Lower an existing element's depth/steps to this recipe's cost. It is bookkeeping, so it never
  * fails the combine: it runs in a savepoint, and an error (other than a transaction retry) is
@@ -241,6 +240,7 @@ async function lowerCost(
   }
 }
 
+/** Resolve the proposal to an element row: exact name, then a near-identical (folded) name, else insert. */
 export async function resolveElement(
   c: pg.PoolClient,
   proposal: ElementProposal,
@@ -499,9 +499,12 @@ async function neverEmpty(
 
 /**
  * Ask the model what a new combination makes and store the answer. Daily stats, besides
- * "fizzle:<reason>": "llm:hedged", "llm:hedge_won", "llm:retried" and "llm:late" (what the model
- * call reported, server/ai/llm.ts CombineEvent) and "llm:fail:<kind>" (AiFailureKind) when it gave
- * no usable answer in time. An ordinary fast answer counts nothing: budget.llm counts the calls.
+ * "fizzle:<reason>": "llm:hedged", "llm:hedge_won", "llm:retried", "llm:third", "llm:third_won",
+ * "llm:late", "llm:corrected" and "llm:uncached" (what the model call reported, server/ai/llm.ts
+ * CombineEvent) and "llm:fail:<kind>" (AiFailureKind) when it gave no usable answer in time. An
+ * ordinary fast, cached answer counts nothing: budget.llm counts the first call of each
+ * combination, and "llm:hedged", "llm:retried", "llm:third" and "llm:corrected" each count one
+ * more call that it does not.
  * `reask`: the answer goes through neverEmpty first (its "neh:*" stats are counted here too).
  */
 async function invent(playerId: string, ip: string, key: string[], owned: ElementRow[], reask: boolean): Promise<Outcome> {
@@ -586,12 +589,12 @@ export async function combineElements(req: Request, context: Context): Promise<R
   const scoring =
     body.sort && outcome.discoveredAt ? scoreDiscovery(body.sort, outcome.result) : Promise.resolve(undefined);
   const day = resolveDay(body.clientDate);
-  const [completed, sortScore] = await Promise.all([
+  const [tiers, sortScore] = await Promise.all([
     // The discovery is already stored: a failed completion must not turn it into an error (the
-    // tier completes on the next make).
-    completeTiers(player.id, day, outcome.result.id).catch((e: unknown) => {
+    // tier completes on the next make). Nothing is known to be done then, so `done` is empty too.
+    completeTiers(player.id, day, outcome.result.id).catch((e: unknown): TierCompletions => {
       console.error(`[combine] challenge completion failed: ${(e as Error).message}`);
-      return [] as Awaited<ReturnType<typeof completeTiers>>;
+      return { completed: [], done: [] };
     }),
     scoring,
     countActivity(player.id, "combines", day, undefined, ip),
@@ -602,7 +605,9 @@ export async function combineElements(req: Request, context: Context): Promise<R
     newForPlayer: outcome.discoveredAt != null,
     firstEver: outcome.firstEver,
     recipeNew: outcome.recipeNew,
-    completed,
+    completed: tiers.completed,
+    done: tiers.done,
+    first: outcome.result.discovered_by === player.id,
     ...(outcome.discoveredAt
       ? {
           entry: {

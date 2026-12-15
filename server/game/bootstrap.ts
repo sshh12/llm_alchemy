@@ -175,8 +175,12 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     libraryWithStarters(),
     countFirsts(playerId),
     knownCount(),
-    // Today's challenge is shown, not owned: a failed read shows no challenge for this load.
+    // Today's challenge is shown, not owned: a failed read shows no challenge for this load. A
+    // refresh fails instead: its tab already shows a challenge, which "no challenge" would take
+    // away until a reload, while a failed refresh keeps it and is sent again the next time the tab
+    // is shown (src/app/state/game.ts refreshIfNewDay).
     dailyChallenge(playerId, today).catch((e: unknown) => {
+      if (body.refresh) throw e;
       console.warn(`[bootstrap] challenge not loaded: ${(e as Error).message}`);
       return null;
     }),

@@ -14,7 +14,8 @@ export { DEADLINE_MS } from "./llm.ts";
 export type { CombineRun } from "./llm.ts";
 
 /**
- * `report` hears the live model's hedges, retries and late answers; the mock has none. `run`
+ * `report` hears the live model's hedges, third calls, retries, corrective retries, late and
+ * uncached answers (CombineEvent in ./llm.ts); the mock has none. `run`
  * carries one combine's deadline and answer into a second ask (CombineRun); the mock ignores it
  * and `avoid`, so it gives the same answer again.
  */

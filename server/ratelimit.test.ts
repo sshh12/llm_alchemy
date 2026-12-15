@@ -457,10 +457,11 @@ describe("art pacing", () => {
     if (heavy.ok) throw new Error("expected a denial");
     expect(heavy.paced).toBe(true);
     expect(heavy.retryAfterMs / MIN).toBeCloseTo(311.1, 0);
-    // The pace line is 560 at 12:00 and grows one a minute: 561 is reached 30 s after 12:00:30,
-    // but a paced retry is never hinted under a minute.
-    const soon = evaluate([{ limit: sixth, subject: "all" }], new Map([[key, 561]]), noon + 30_000);
-    expect(soon).toMatchObject({ ok: false, retryAfterMs: MIN });
+    // The pace line is 846 at 15:00 and grows 200 an hour: 848 is reached 36 s later, but a paced
+    // retry is never hinted under a minute.
+    const three = at("2026-11-23T15:00:00Z");
+    const soon = evaluate([{ limit: sixth, subject: "all" }], new Map([[counterKey(BUDGETS.image, "all", three), 848]]), three);
+    expect(soon).toMatchObject({ ok: false, paced: true, retryAfterMs: MIN });
     // Late in the day fresh art still has a time today: 1,990 is allowed from about 23:39 UTC
     // for a first image and 23:48 for a sixth.
     const evening = at("2026-11-23T21:30:00Z");
@@ -476,6 +477,79 @@ describe("art pacing", () => {
     const late = at("2026-11-23T23:30:00Z");
     const never = evaluate([{ limit: backlog, subject: "all" }], new Map([[counterKey(BUDGETS.image, "all", late), 1_950]]), late);
     expect(never).toMatchObject({ ok: false, paced: true, retryAfterMs: 30 * MIN });
+  });
+
+  describe("a count is checked against its line rounded up to a whole image", () => {
+    /** Whether a post-increment `count` of the day's images passes `limit` at `t`. */
+    const check = (limit: Limit, count: number, t: number) => evaluate([{ limit, subject: "all" }], new Map([[counterKey(BUDGETS.image, "all", t), count]]), t);
+    const end = midnight + DAY - 1;
+
+    it("passes a count up to the next whole image above the line, and no further", () => {
+      // The pace line is 560 at 12:00 (560.0000000000002 as a float, which is not rounded up to 561).
+      expect(allowedAt(sixth, noon)).toBeGreaterThan(560);
+      expect(check(sixth, 560, noon)).toEqual({ ok: true });
+      expect(check(sixth, 561, noon)).toMatchObject({ ok: false, paced: true });
+      // Half a minute later it is 560.5: the 561st image passes and the 562nd waits.
+      expect(check(sixth, 561, noon + 30_000)).toEqual({ ok: true });
+      expect(check(sixth, 562, noon + 30_000)).toMatchObject({ ok: false, paced: true });
+      // A first image under a cap of 1,226: 740.5 at 12:00.
+      const lowFirst = imageBudget("fresh", 0, 1_226);
+      expect(check(lowFirst, 741, noon)).toEqual({ ok: true });
+      expect(check(lowFirst, 742, noon)).toMatchObject({ ok: false, paced: true });
+    });
+
+    it("lets the last image of the day's cap be granted, which the line itself never reaches", () => {
+      // 1,781 is the cap of the days whose images used read 1,780.
+      for (const cap of [2_000, 1_781, 1_226, 500]) {
+        for (const had of [0, 5]) {
+          const line = imageBudget("fresh", had, cap);
+          expect(allowedAt(line, end)).toBeLessThan(cap);
+          expect(check(line, cap, end)).toEqual({ ok: true });
+          expect(check(line, cap, midnight + DAY - MIN)).toEqual({ ok: true }); // through the day's last minute
+          // An hour earlier it is still over pace. The line itself reaches the cap only as the day
+          // ends, so that is the retry hint.
+          expect(check(line, cap, midnight + 23 * HOUR)).toEqual({ ok: false, limit: line, retryAfterMs: HOUR, paced: true });
+        }
+      }
+    });
+
+    it("never passes a count above the cap, at any time of day", () => {
+      for (const cap of [2_000, 1_781, 500]) {
+        const lines = [...[0, 1, 5, 60].map((had) => imageBudget("fresh", had, cap)), imageBudget("backlog", 0, cap)];
+        for (const line of lines) {
+          for (let t = midnight; t < midnight + DAY; t += 7 * MIN) expect(check(line, cap + 1, t).ok).toBe(false);
+          // At the day's very end too, as a spent budget and not as pace.
+          expect(check(line, cap + 1, end)).toEqual({ ok: false, limit: line, retryAfterMs: 1_000 });
+        }
+      }
+    });
+
+    it("passes nothing while a line is at zero, and backlog art no more than its 95%", () => {
+      expect(check(sixth, 1, midnight)).toMatchObject({ ok: false, paced: true });
+      expect(check(sixth, 1, midnight + 1_000)).toEqual({ ok: true }); // the line has left zero
+      expect(check(backlog, 1, at("2026-11-23T00:30:00Z"))).toMatchObject({ ok: false, paced: true }); // still waiting for the day's traffic
+      expect(check(backlog, 1_900, end)).toEqual({ ok: true });
+      expect(check(backlog, 1_901, end)).toMatchObject({ ok: false, paced: true });
+    });
+
+    it("charges the day's last image, and denies the next as a spent budget", async () => {
+      const late = midnight + DAY - 30_000; // 23:59:30
+      const key = counterKey(BUDGETS.image, "all", late);
+      const line = imageBudget("fresh", 3, 1_781);
+      db.counts.set(key, 1_780);
+      expect(await hit([{ limit: line, subject: "all" }], late)).toEqual({ ok: true });
+      expect(db.counts.get(key)).toBe(1_781); // images used: 1,781 of 1,781
+      expect(await hit([{ limit: line, subject: "all" }], late)).toEqual({ ok: false, limit: line, retryAfterMs: 30_000 });
+      expect(db.counts.get(key)).toBe(1_781); // refunded
+      expect(stat("denied:budget.image", late)).toBe(1);
+    });
+
+    it("leaves a limit that is not paced as it was", () => {
+      const plain = { name: "t", limit: 2.5, windowMs: MIN };
+      const key = counterKey(plain, "s", 0);
+      expect(evaluate([{ limit: plain, subject: "s" }], new Map([[key, 2]]), 0)).toEqual({ ok: true });
+      expect(evaluate([{ limit: plain, subject: "s" }], new Map([[key, 3]]), 0)).toMatchObject({ ok: false }); // not rounded up to 3
+    });
   });
 
   it("follows IMAGE_DAILY_CAP, read lazily", () => {

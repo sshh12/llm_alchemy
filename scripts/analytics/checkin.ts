@@ -18,7 +18,19 @@
 // images used of the day's cap, the caps on a line of their own once the OpenAI budget has
 // lowered one, with "!" on a day at the floor), and one line each for model hedging, server
 // denials, element reports, cost (it says so when that budget lowered a shown day's image cap),
-// function calls, the lab key and "Your school today".
+// function calls, data checks, the lab key and "Your school today". To read four of them:
+//   Model hedging  shares of the model calls the budget counts. Third calls, and answers
+//                  whose response had no prompt-cache hit ("uncached"), are on the line once
+//                  their counters exist: they began with the deploy of 2026-12-15 UTC.
+//   Cost           model calls are first asks and second asks, which is also all that the
+//                  OpenAI budget and the image cap count. Hedge, third and corrective calls are
+//                  in neither: "Not counted in that" gives how many there were and what they
+//                  add at the same price per call.
+//   Data checks    every count must be 0. "could not be read !" means the query failed: it
+//                  says nothing about the data, and the rest of the page is still good.
+//   Lab key        "redeemed" counts uses, not labs or children: "95 redeemed into 25 labs" is
+//                  25 labs opened 95 times. The labs are a floor: the database keeps only a
+//                  lab's last use, so a lab opened again after the 7 days is not among them.
 // Last, the "never empty-handed" experiment: one line while it is off, and its reads by arm once
 // NEVER_EMPTY_FROM below is set.
 // --json also writes what the page is built from: every week, cohorts by day, referrer class and
@@ -58,6 +70,13 @@ const ART_TIMES_FROM = "2026-11-23";
 const FUNCTION_CALLS_PER_MONTH = 2_000_000;
 /** School days in the "last school days" block. */
 const LAST_DAYS = 5;
+/**
+ * Daily stats of the model calls that budget.llm does not count: it is charged once per new
+ * combination, and a hedge, a third call and a corrective retry are each one more call to the
+ * model. So the cost line's model calls, the OpenAI budget and the image cap (modelCallsOn)
+ * leave them out.
+ */
+const UNCOUNTED_CALLS = ["llm:hedged", "llm:retried", "llm:third", "llm:corrected"] as const;
 
 /**
  * The "never empty-handed" experiment (server/game/combine.ts neverEmpty; NEVER_EMPTY in
@@ -263,7 +282,8 @@ export function parseDayCounter(key: string): { kind: "stat" | "budget"; name: s
  * made before the model call and kept when it fails. `llm` holds the day's stat:llm:* counters
  * without the prefix; `counted` says they cover the whole day (they began part-way through their
  * first day, and a later day with none was not counted). Otherwise the failures are derived:
- * calls minus new recipes minus fizzles.
+ * calls minus new recipes minus fizzles. A counter the day does not have reads as 0: third,
+ * third_won, corrected and uncached began with the deploy of 2026-12-15 UTC.
  */
 export function llmDay(day: string, calls: number, newRecipes: number, fizzles: number, llm: ReadonlyMap<string, number>, counted: boolean) {
   const failed = counted ? sum([...llm].filter(([name]) => name.startsWith("fail:")).map(([, n]) => n)) : Math.max(0, calls - newRecipes - fizzles);
@@ -278,6 +298,10 @@ export function llmDay(day: string, calls: number, newRecipes: number, fizzles: 
     hedged: llm.get("hedged") ?? 0,
     hedge_won: llm.get("hedge_won") ?? 0,
     late: llm.get("late") ?? 0,
+    third: llm.get("third") ?? 0,
+    third_won: llm.get("third_won") ?? 0,
+    corrected: llm.get("corrected") ?? 0,
+    uncached: llm.get("uncached") ?? 0,
   };
 }
 
@@ -374,10 +398,15 @@ export interface Raw {
   reports: { name: string; status: string; reason: string | null }[];
   /** Moves to a fresh browser per UTC day, over the last 8 days (players.switched_away_at). */
   switches: { day: string; n: number }[];
+  /**
+   * Labs opened by lab key, by the UTC day of their latest opening, over the last 8 days
+   * (players.lab_key_used_at keeps only the last use, so a lab is in one day).
+   */
+  keyLabs: { day: string; n: number }[];
   /** Never empty-handed by arm, over the complete local days since `from`; null while NEVER_EMPTY_FROM is. */
   neverEmpty: { from: string; yield: ArmYield[]; day0: ArmDay0[] } | null;
-  /** Data checks (dataChecksSql); absent in older fixtures. */
-  dataChecks?: DataChecks | null;
+  /** Data checks (dataChecksSql), or why they could not be read; absent in older fixtures. */
+  dataChecks?: DataChecks | DataChecksUnread | null;
   ga: GaDay[] | null;
   /** Why `ga` is null. */
   gaNote: string | null;
@@ -504,6 +533,10 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const hedgeDays = days.map((d) => llmOn.get(d.day)).filter(defined).filter((x) => family(x.day, "llm:").size > 0);
   const hedgeCalls = sum(hedgeDays.map((x) => x.calls));
   const hedged = sum(hedgeDays.map((x) => x.hedged));
+  // Uncached answers are counted from a later deploy than the other counters, so their share is
+  // over the calls of the days from the first that counts one: over every day it would read low.
+  const firstUncached = hedgeDays.findIndex((x) => x.uncached > 0);
+  const uncachedDays = firstUncached < 0 ? [] : hedgeDays.slice(firstUncached);
   const hedging =
     hedgeDays.length === 0
       ? null
@@ -513,6 +546,11 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
           hedged_pct: pct(hedged, hedgeCalls),
           hedge_won_pct: pct(sum(hedgeDays.map((x) => x.hedge_won)), hedged),
           late_pct: pct(sum(hedgeDays.map((x) => x.late)), hedgeCalls),
+          /** Third calls started, and those whose response was the one used; 0 while none is counted. */
+          third: sum(hedgeDays.map((x) => x.third)),
+          third_won: sum(hedgeDays.map((x) => x.third_won)),
+          /** Null while no shown day counts an uncached answer. */
+          uncached_pct: pct(sum(uncachedDays.map((x) => x.uncached)), sum(uncachedDays.map((x) => x.calls))),
         };
 
   // Denials on the same school days, art rules aside (row 8 covers art). The counters count
@@ -535,6 +573,8 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const images = sum(costDays.map((d) => budgets.get(d)?.image ?? 0));
   const modelCalls = sum(costDays.map(modelCallsOn));
   const usd = images * IMAGE_USD + modelCalls * LLM_CALL_USD;
+  // A stat that does not exist yet reads as 0.
+  const uncountedCalls = sum(costDays.flatMap((d) => UNCOUNTED_CALLS.map((name) => stats.get(d)?.get(name) ?? 0)));
   // The image cap of every UTC day from the first with model calls through today (today's is
   // already fixed: it rests on complete days), and the shown school day with the lowest cap, the
   // latest of them, when the OpenAI budget lowered it.
@@ -550,7 +590,9 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const keysIssued = lastSeven("labkey:issued");
   const keysRedeemed = lastSeven("labkey:redeemed");
   const keysFailed = lastSeven("labkey:failed");
-  const moves = sum(raw.switches.filter((x) => x.day >= costDays[0]! && x.day <= utcThrough).map((x) => x.n));
+  const inSeven = (x: { day: string }) => x.day >= costDays[0]! && x.day <= utcThrough;
+  const moves = sum(raw.switches.filter(inSeven).map((x) => x.n));
+  const keyLabs = sum(raw.keyLabs.filter(inSeven).map((x) => x.n));
   const schoolShown = lastSeven("school:shown");
   const schoolOpened = lastSeven("school:opened");
 
@@ -637,18 +679,25 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       model_call_usd: LLM_CALL_USD,
       total_usd: Math.round(100 * usd) / 100,
       per_30_days_usd: Math.round((usd * 30) / 7),
+      /**
+       * Hedge, third and corrective calls of the same days (UNCOUNTED_CALLS) and what they add at
+       * model_call_usd: in neither model_calls nor total_usd, as the OpenAI budget and the image
+       * cap do not count them either.
+       */
+      uncounted_calls: uncountedCalls,
+      uncounted_usd: Math.round(100 * uncountedCalls * LLM_CALL_USD) / 100,
       /** OPENAI_DAILY_USD: model calls come first and a day's images get what is left of it. */
       openai_daily_usd: opts.openaiDailyUsd,
       /** The shown school day whose image cap that budget lowered the most; null when it lowered none. */
       image_cap_lowered: lowestCap ? { day: lowestCap.day, image_cap: lowestCap.image_cap } : null,
     },
+    /** Data checks (DataChecks), or the error that kept them from being read (DataChecksUnread); null when they were not collected. */
+    data_checks: raw.dataChecks ?? null,
     /**
      * Netlify's billing period (billingPeriod): the calls of its complete UTC days, the medians
      * each day left is projected at (per_school_day, per_other_day; null before there is such a
      * day) and the projection for the whole period, also as a share of the allowance.
      */
-    /** Data checks (DataChecks); null when they were not collected. */
-    data_checks: raw.dataChecks ?? null,
     function_calls: {
       period_from: period.from,
       period_to: period.to,
@@ -661,14 +710,17 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     },
     /**
      * Lab keys issued and redeemed, and tries that opened nothing (daily stats labkey:*), over the
-     * cost line's seven days, with `moves`: browsers that opened another lab, by transfer link or
-     * lab key, while their own player had made nothing (players.switched_away_at). Null when no
-     * labkey stat is counted and no browser moved.
+     * cost line's seven days, with `labs`: the labs those redemptions opened, each counted once
+     * however often it was opened (players.lab_key_used_at in those days). It is a floor: the
+     * column keeps only the last use, so a lab opened again since is not counted. And `moves`:
+     * browsers that opened another lab, by transfer link or lab key, while their own player had
+     * made nothing (players.switched_away_at). Null when no labkey stat is counted, no lab was
+     * opened and no browser moved.
      */
     lab_key:
-      keysIssued.length + keysRedeemed.length + keysFailed.length === 0 && moves === 0
+      keysIssued.length + keysRedeemed.length + keysFailed.length === 0 && moves === 0 && keyLabs === 0
         ? null
-        : { from: costDays[0]!, to: utcThrough, issued: sum(keysIssued), redeemed: sum(keysRedeemed), failed: sum(keysFailed), moves },
+        : { from: costDays[0]!, to: utcThrough, issued: sum(keysIssued), redeemed: sum(keysRedeemed), labs: keyLabs, failed: sum(keysFailed), moves },
     /**
      * "Your school today" over the same seven days (daily stats school:*): page loads that showed
      * the chip, wall requests that passed the rule, and the opens per 100 of those loads. Both
@@ -897,9 +949,12 @@ export function render(c: Checkin): string {
 
   const h = c.hedging;
   const began = c.llm_counters_from;
+  // Third calls and uncached answers join the line once the window counts one.
+  const third = h && h.third > 0 ? `; a third call on ${int(h.third)}, it won ${int(h.third_won)}` : "";
+  const uncached = h && h.uncached_pct !== null ? `; ${pc1(h.uncached_pct)} of calls got an uncached answer` : "";
   out.push(
     h
-      ? `Model hedging, ${md(h.from)} to ${md(h.to)}: ${pc1(h.hedged_pct ?? 0)} of calls hedged, the hedge won ${pc0(h.hedge_won_pct ?? 0)} of those, ${pc1(h.late_pct ?? 0)} answered after 5 s.`
+      ? `Model hedging, ${md(h.from)} to ${md(h.to)}: ${pc1(h.hedged_pct ?? 0)} of calls hedged, the hedge won ${pc0(h.hedge_won_pct ?? 0)} of those, ${pc1(h.late_pct ?? 0)} answered after 5 s${third}${uncached}.`
       : began !== null && began > c.utc_days_through
         ? `Model hedging: counters began ${md(began)}; that UTC day is not over yet.`
         : began !== null && span
@@ -916,6 +971,7 @@ export function render(c: Checkin): string {
   const low = k.image_cap_lowered;
   out.push(
     `Cost, ${md(k.from)} to ${md(k.to)}: ${int(k.images)} images at $${k.image_usd} and ${int(k.model_calls)} model calls at about $${k.model_call_usd} come to $${k.total_usd.toFixed(2)}, about $${int(k.per_30_days_usd)} per 30 days, excluding sort scoring.` +
+      (k.uncounted_calls > 0 ? ` Not counted in that: ${count(k.uncounted_calls, "extra model call")} (hedges and retries; third calls and corrective retries from 12-15), about $${k.uncounted_usd.toFixed(2)}.` : "") +
       (low ? ` OpenAI budget $${k.openai_daily_usd.toFixed(2)} a day: model calls come first, so the image cap was ${int(low.image_cap)} on ${md(low.day)}.` : ""),
   );
   const f = c.function_calls;
@@ -929,8 +985,10 @@ export function render(c: Checkin): string {
   out.push(`Function calls (database count): ${int(f.period_to_date)} this billing period (${md(f.period_from)} to ${md(f.period_to)}) ${through}${course}.`);
   if (c.data_checks) out.push(dataChecksLine(c.data_checks));
   const keys = c.lab_key;
+  // "95 redeemed" alone read as 95 children: it was 25 labs, opened again and again.
+  const into = keys && keys.redeemed + keys.labs > 0 ? ` into ${count(keys.labs, "lab")}` : "";
   out.push(
-    `Lab key, last 7 days: ${keys ? `${int(keys.issued)} issued, ${int(keys.redeemed)} redeemed, ${int(keys.failed)} failed ${keys.failed === 1 ? "try" : "tries"}; ${count(keys.moves, "move")} to a fresh browser (link or key)` : "none yet"}.`,
+    `Lab key, last 7 days: ${keys ? `${int(keys.issued)} issued, ${int(keys.redeemed)} redeemed${into}, ${int(keys.failed)} failed ${keys.failed === 1 ? "try" : "tries"}; ${count(keys.moves, "move")} to a fresh browser (link or key)` : "none yet"}.`,
   );
   const school = c.school_today;
   out.push(
@@ -946,10 +1004,6 @@ export function render(c: Checkin): string {
 // ------------------------------------------------------------------ queries
 
 /**
- * `through`: the last complete local day (lastLocalDay), the end of the never empty-handed reads.
- * `neverEmptyFrom`: their first day; null skips those two queries.
- */
-/**
  * Data checks, added 2026-12-08 after corrupt negative steps spread unseen for weeks: counts that
  * must be 0, and the largest value in an INT4 column that grows (steps double with each depth).
  */
@@ -960,44 +1014,62 @@ export interface DataChecks {
   broken_recipes: number;
   /** Bad image states, stuck leases, future timestamps, negative or stale counters, impossible player_days rows. */
   bad_state: number;
-  /** Of the next 7 challenge days, those missing, uncosted or with a target that is inactive or uncosted. */
+  /** Of the next 7 challenge days, those missing, uncosted or without three targets that are each an active, costed element. */
   challenge_gaps: number;
   /** The largest value in a growing INT4 column: elements.steps, recent player_days counts, challenge steps, image_attempts. */
   int4_max: number;
 }
+/** The data checks could not be read: the query's error message, in place of the counts. */
+export interface DataChecksUnread {
+  error: string;
+}
 /** An INT4 value above a tenth of the type's range is marked. */
-export const INT4_WARN = 214_748_364;
+const INT4_WARN = 214_748_364;
 
+/**
+ * One statement, one row. The elements table is read once (`el`): its two counts and its two
+ * largest values each had a scan of their own. The recipe check and the challenge check still
+ * look elements up by id. A challenge day is complete only with three target rows that are
+ * active and costed: a target id with no element row at all is a gap too.
+ */
 const dataChecksSql = (s: string) => `
   SELECT corrupt_cost, broken_recipes, bad_state, challenge_gaps, int4_max FROM (SELECT
-    (SELECT count(*) FROM ${s}.elements
-      WHERE depth < 0 OR steps < 0 OR steps < depth
-         OR (is_starter AND (depth IS DISTINCT FROM 0 OR steps IS DISTINCT FROM 0))
-         OR (NOT is_starter AND (depth < 1 OR steps < 1))
-         OR (depth IS NULL) <> (steps IS NULL))::INT8 AS corrupt_cost,
+    el.corrupt_cost::INT8 AS corrupt_cost,
     (SELECT count(DISTINCT u.rid) FROM (
         SELECT r.id AS rid, unnest(r.ingredient_ids || r.result_id) AS eid FROM ${s}.recipes r WHERE r.status = 'active'
       ) AS u LEFT JOIN ${s}.elements e ON e.id = u.eid WHERE e.id IS NULL OR e.status <> 'active')::INT8 AS broken_recipes,
-    ((SELECT count(*) FROM ${s}.elements
-       WHERE image_status NOT IN ('none', 'pending', 'ready', 'blocked', 'failed')
-          OR (image_status = 'ready' AND image_key IS NULL)
-          OR (image_status = 'pending' AND (image_lease_until IS NULL OR image_lease_until < now() - INTERVAL '10 minutes'))
-          OR image_attempts < 0 OR created_at > now() + INTERVAL '5 minutes')
+    (el.bad_images
      + (SELECT count(*) FROM ${s}.counters WHERE count < 0 OR expires_at > now() + INTERVAL '92 days' OR expires_at < now() - INTERVAL '3 hours')
      + (SELECT count(*) FROM ${s}.player_days
          WHERE day >= current_date - 2 AND (loads < 0 OR combines < 0 OR active_secs < 0 OR last_at > now() + INTERVAL '5 minutes' OR day > current_date + 1)))::INT8 AS bad_state,
     (7 - (SELECT count(*) FROM ${s}.challenges c
        WHERE c.day BETWEEN current_date AND current_date + 6
          AND c.easy_steps IS NOT NULL AND c.hard_steps IS NOT NULL AND c.expert_steps IS NOT NULL
-         AND NOT EXISTS (SELECT 1 FROM ${s}.elements e WHERE e.id IN (c.easy_id, c.hard_id, c.expert_id) AND (e.status <> 'active' OR e.steps IS NULL))))::INT8 AS challenge_gaps,
+         AND (SELECT count(*) FROM ${s}.elements e WHERE e.id IN (c.easy_id, c.hard_id, c.expert_id) AND e.status = 'active' AND e.steps IS NOT NULL) = 3))::INT8 AS challenge_gaps,
     greatest(
-      (SELECT max(steps) FROM ${s}.elements),
+      el.max_steps,
       (SELECT max(greatest(loads, combines, sessions, active_secs)) FROM ${s}.player_days WHERE day >= current_date - 2),
       (SELECT max(greatest(easy_steps, hard_steps, expert_steps)) FROM ${s}.challenges WHERE day >= current_date - 1),
-      (SELECT max(image_attempts) FROM ${s}.elements))::INT8 AS int4_max) AS d`;
+      el.max_image_attempts)::INT8 AS int4_max
+    FROM (SELECT
+        count(*) FILTER (WHERE depth < 0 OR steps < 0 OR steps < depth
+           OR (is_starter AND (depth IS DISTINCT FROM 0 OR steps IS DISTINCT FROM 0))
+           OR (NOT is_starter AND (depth < 1 OR steps < 1))
+           OR (depth IS NULL) <> (steps IS NULL)) AS corrupt_cost,
+        count(*) FILTER (WHERE image_status NOT IN ('none', 'pending', 'ready', 'blocked', 'failed')
+           OR (image_status = 'ready' AND image_key IS NULL)
+           OR (image_status = 'pending' AND (image_lease_until IS NULL OR image_lease_until < now() - INTERVAL '10 minutes'))
+           OR image_attempts < 0 OR created_at > now() + INTERVAL '5 minutes') AS bad_images,
+        max(steps) AS max_steps,
+        max(image_attempts) AS max_image_attempts
+      FROM ${s}.elements) AS el) AS d`;
 
-/** One line: each check that must be 0, marked "!" when it is not, and the INT4 headroom. */
-export function dataChecksLine(d: DataChecks): string {
+/**
+ * One line: each check that must be 0, marked "!" when it is not, and the INT4 headroom. When
+ * the checks could not be read the line says so, marked "!", with the error.
+ */
+export function dataChecksLine(d: DataChecks | DataChecksUnread): string {
+  if ("error" in d) return `Data checks: could not be read ! (${d.error}).`;
   const n = (v: number, what: string) => `${what} ${int(v)}${v > 0 ? " !" : ""}`;
   return (
     `Data checks: ${n(d.corrupt_cost, "corrupt element costs")}, ${n(d.broken_recipes, "active recipes with a missing part")}, ` +
@@ -1006,6 +1078,10 @@ export function dataChecksLine(d: DataChecks): string {
   );
 }
 
+/**
+ * `through`: the last complete local day (lastLocalDay), the end of the never empty-handed reads.
+ * `neverEmptyFrom`: their first day; null skips those two queries.
+ */
 export async function collect(
   db: pg.PoolClient,
   s: string,
@@ -1108,16 +1184,30 @@ export async function collect(
     `SELECT switched_away_at::DATE::STRING AS day, count(*)::INT4 AS n FROM ${s}.players
       WHERE switched_away_at >= now() - INTERVAL '8 days' GROUP BY 1 ORDER BY 1`,
   );
-  const [checks] = await query<Record<keyof DataChecks, string | null>>(dataChecksSql(s));
-  const dataChecks: DataChecks | null = checks
-    ? {
-        corrupt_cost: Number(checks.corrupt_cost ?? 0),
-        broken_recipes: Number(checks.broken_recipes ?? 0),
-        bad_state: Number(checks.bad_state ?? 0),
-        challenge_gaps: Number(checks.challenge_gaps ?? 0),
-        int4_max: Number(checks.int4_max ?? 0),
-      }
-    : null;
+  // Labs opened by lab key, by the UTC day of their latest opening: redeemLabKey
+  // (server/game/labKey.ts) stamps the lab's row each time, so a lab is in one day only, the
+  // last. Eight days hold the lab key line's seven.
+  const keyLabs = await query<Raw["keyLabs"][number]>(
+    `SELECT lab_key_used_at::DATE::STRING AS day, count(*)::INT4 AS n FROM ${s}.players
+      WHERE lab_key_used_at >= now() - INTERVAL '8 days' GROUP BY 1 ORDER BY 1`,
+  );
+  // A failed data check must not take the page with it: its line then says so. Each statement
+  // is its own transaction, so the queries after it still run.
+  let dataChecks: Raw["dataChecks"];
+  try {
+    const [checks] = await query<Record<keyof DataChecks, string | null>>(dataChecksSql(s));
+    dataChecks = checks
+      ? {
+          corrupt_cost: Number(checks.corrupt_cost ?? 0),
+          broken_recipes: Number(checks.broken_recipes ?? 0),
+          bad_state: Number(checks.bad_state ?? 0),
+          challenge_gaps: Number(checks.challenge_gaps ?? 0),
+          int4_max: Number(checks.int4_max ?? 0),
+        }
+      : null;
+  } catch (e) {
+    dataChecks = { error: (e as Error).message.replace(/\s+/g, " ").trim() };
+  }
 
   let neverEmpty: Raw["neverEmpty"] = null;
   if (neverEmptyFrom !== null) {
@@ -1165,7 +1255,7 @@ export async function collect(
     );
     neverEmpty = { from: neverEmptyFrom, yield: yields, day0 };
   }
-  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, switches, neverEmpty, dataChecks };
+  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, switches, keyLabs, neverEmpty, dataChecks };
 }
 
 /** GA4, one request of three reports per day: combining users, users with a real error, users by limit. */

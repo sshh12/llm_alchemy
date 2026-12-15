@@ -217,6 +217,17 @@ export interface CombineResponse {
   recipeNew: boolean;
   /** Challenge tiers newly completed by this combination (empty if none). */
   completed: Tier[];
+  /**
+   * Every tier of the day that this result is the target of and that the player has now completed,
+   * by this request or an earlier one. A screen that still shows such a tier open (the reply that
+   * completed it never arrived) marks it done from this. Optional: older servers do not send it.
+   */
+  done?: Tier[];
+  /**
+   * The player is the first discoverer of the result, by this request or an earlier one (firstEver
+   * is true only on the request that created it). Optional: older servers do not send it.
+   */
+  first?: boolean;
   /** Updated library entry when newForPlayer. */
   entry?: LibraryEntry;
   /**

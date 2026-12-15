@@ -14,6 +14,7 @@ const m = vi.hoisted(() => ({
   bumpStat: vi.fn(),
   schoolFor: vi.fn(),
   sweepOldNets: vi.fn(),
+  dailyChallenge: vi.fn(),
   calls: [] as string[],
 }));
 
@@ -26,7 +27,7 @@ vi.mock("../pow.ts", async (orig) => ({
 }));
 vi.mock("./challenges.ts", () => ({
   resolveDay: () => "2026-11-07",
-  dailyChallenge: async () => null,
+  dailyChallenge: m.dailyChallenge,
   challengeStats: async () => ({ completed: 0, streak: { current: 0, best: 0 }, history: [] }),
 }));
 vi.mock("./players.ts", async (orig) => ({
@@ -96,6 +97,7 @@ beforeEach(() => {
   m.bumpStat.mockResolvedValue(undefined);
   m.schoolFor.mockResolvedValue(null);
   m.sweepOldNets.mockResolvedValue(undefined);
+  m.dailyChallenge.mockResolvedValue(null);
   m.importLegacy.mockResolvedValue({ imported: 2, skipped: 0 });
   m.legacyPlayerExists.mockResolvedValue(false);
 });
@@ -286,6 +288,49 @@ describe("resumed-tab refresh", () => {
     const res = await call({ refresh: "yes" });
     expect(res.status).toBe(200);
     expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { net: NET, standalone: undefined, entry: undefined });
+  });
+});
+
+describe("today's challenge", () => {
+  const CHALLENGE = { day: "2026-11-07", targets: [] };
+  const challengeOf = async (res: Response) => ((await res.json()) as { challenge: unknown }).challenge;
+
+  beforeEach(() => m.sessionPlayer.mockResolvedValue(freshRow));
+
+  it("is sent with a load and with a refresh, read for the player's day", async () => {
+    m.dailyChallenge.mockResolvedValue(CHALLENGE);
+    expect(await challengeOf(await call({}))).toEqual(CHALLENGE);
+    expect(await challengeOf(await call({ pow: undefined, refresh: true }))).toEqual(CHALLENGE);
+    expect(m.dailyChallenge.mock.calls).toEqual([["20", "2026-11-07"], ["20", "2026-11-07"]]);
+  });
+
+  it("a first load whose challenge read fails still loads, with no challenge", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    m.dailyChallenge.mockRejectedValue(new Error("connection terminated"));
+    const res = await call({});
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { challenge: unknown; player: { id: string } };
+    expect(body).toMatchObject({ challenge: null, player: { id: "pub-20" } });
+    expect(warn).toHaveBeenCalledWith("[bootstrap] challenge not loaded: connection terminated");
+    warn.mockRestore();
+  });
+
+  it("a refresh whose challenge read fails is failed, never answered as no challenge", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const failure = new Error("connection terminated");
+    m.dailyChallenge.mockRejectedValue(failure);
+    // The read's own error, not an ApiError: the client keeps the challenge it shows and asks again.
+    await expect(call({ pow: undefined, refresh: true })).rejects.toBe(failure);
+    expect(warn).not.toHaveBeenCalled();
+    // The next refresh, with the read working again, answers with the challenge.
+    m.dailyChallenge.mockResolvedValue(CHALLENGE);
+    expect(await challengeOf(await call({ pow: undefined, refresh: true }))).toEqual(CHALLENGE);
+    warn.mockRestore();
+  });
+
+  it("a day that has no challenge is not a failure, for a load or a refresh", async () => {
+    expect(await challengeOf(await call({}))).toBeNull();
+    expect(await challengeOf(await call({ pow: undefined, refresh: true }))).toBeNull();
   });
 });
 

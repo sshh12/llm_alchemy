@@ -367,15 +367,44 @@ export function isFresh(id: ElementId): boolean {
   return (freshUntil.get(id) ?? 0) > Date.now();
 }
 
-/** Fold a combine response into local state (library, stats, challenge, history). */
-export function applyCombine(res: CombineResponse): void {
+/**
+ * Whether the player is the first discoverer of a combine's result (the gold seal). The library
+ * entry says so when the answer carries one. An answer without one (the reply that added the
+ * element was lost, so the server calls this one "not new") says so in `first`. A server from
+ * before `first` sends only firstEver.
+ */
+export function isFirstDiscoverer(res: CombineResponse): boolean {
+  return res.entry?.first ?? res.first ?? res.firstEver;
+}
+
+/**
+ * The challenge tiers a combine answer completes on this screen: the tiers the server calls done
+ * (`done`; a server from before it sends only `completed`, the ones this request completed) whose
+ * target the loaded challenge still shows open. So a tier already ticked here is never ticked,
+ * celebrated or counted again, and a tier completed by a request whose reply was lost (the server
+ * calls it newly completed only that once) is still ticked, celebrated and counted, once.
+ */
+export function tiersDoneHere(res: CombineResponse, challenge: DailyChallengeDTO | null): Tier[] {
+  const done = res.done ?? res.completed;
+  // The target must be this result, so a screen still showing another day's challenge ticks nothing.
+  return challenge?.targets.filter((t) => !t.completed && t.element.id === res.result.id && done.includes(t.tier)).map((t) => t.tier) ?? [];
+}
+
+/**
+ * Fold a combine response into local state (library, stats, challenge, history). Returns the
+ * challenge tiers it ticked (tiersDoneHere), for the caller to celebrate and count.
+ */
+export function applyCombine(res: CombineResponse): Tier[] {
   if (res.newForPlayer) freshUntil.set(res.result.id, Date.now() + FRESH_MS);
+  let ticked: Tier[] = [];
   useGame.setState((s) => {
     const id = res.result.id;
     const elements = withElements(s.elements, [res.entry ?? res.result]);
     let { owned, stats, challenge, history } = s;
     if (res.newForPlayer && !owned[id]) {
-      owned = { ...owned, [id]: { discoveredAt: res.entry?.discoveredAt ?? new Date().toISOString(), first: res.entry?.first ?? res.firstEver } };
+      owned = { ...owned, [id]: { discoveredAt: res.entry?.discoveredAt ?? new Date().toISOString(), first: isFirstDiscoverer(res) } };
+      // firsts and known move only when this request created the element (firstEver). The seal is
+      // wider: an element found first before a library reset comes back with it, already counted.
       stats = {
         ...stats,
         mine: stats.mine + 1,
@@ -383,16 +412,17 @@ export function applyCombine(res: CombineResponse): void {
         known: stats.known + (res.firstEver ? 1 : 0),
       };
     }
-    if (res.completed.length > 0 && challenge) {
+    ticked = tiersDoneHere(res, challenge);
+    if (ticked.length > 0 && challenge) {
       const hadAny = challenge.targets.some((t) => t.completed);
       challenge = {
         ...challenge,
-        targets: challenge.targets.map((t) => (res.completed.includes(t.tier) ? { ...t, completed: true } : t)),
+        targets: challenge.targets.map((t) => (ticked.includes(t.tier) ? { ...t, completed: true } : t)),
       };
       const current = hadAny ? stats.streak.current : stats.streak.current + 1;
       stats = {
         ...stats,
-        challengesCompleted: stats.challengesCompleted + res.completed.length,
+        challengesCompleted: stats.challengesCompleted + ticked.length,
         streak: { current, best: Math.max(stats.streak.best, current) },
       };
       const completed = challenge.targets.filter((t) => t.completed).map((t) => t.tier);
@@ -402,6 +432,7 @@ export function applyCombine(res: CombineResponse): void {
     }
     return { elements, owned, stats, challenge, history };
   });
+  return ticked;
 }
 
 /** After a successful server reset: the library goes back to the starters. */
