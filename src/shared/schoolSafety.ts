@@ -1,7 +1,8 @@
 // School-safety check for an element's NAME and its EMOJI, for the places that show an element
 // to players who did not make it: daily-challenge targets (scripts/lib/schoolSafety.ts re-exports
 // this and adds the challenge-only rules), the "fresh from the lab" feed (server/game/players.ts
-// recentElements) and the "Your school today" wall (server/game/school.ts). A large share of
+// recentElements), the "Your school today" wall (server/game/school.ts) and what the Night Jar
+// gives (server/game/jar.ts giveable, which adds one emoji rule of its own). A large share of
 // players are under-13 classrooms on school iPads and Chromebooks, where one teacher-visible name
 // ("make Murder", or Murder in the feed) can get the site blocked for a whole district. So the
 // bar is "fine to project in a primary-school classroom", and when in doubt an element is
@@ -96,6 +97,9 @@ export const DENYLIST: Record<SafetyCategory, readonly string[]> = {
     // Nov 2026 plan review: burial ("coffin" and "grave" are denied), poison and cancer synonyms,
     // and "apocalyptic", which the whole-word "apocalypse" does not catch ("Post-Apocalyptic").
     "tomb", "toxin", "tumor", "tumour", "apocalyptic",
+    // Dec 2026: the end of the world again. "doomsday" and "apocalypse" are denied, and as whole
+    // words they do not catch these two, which passed on production on 2026-12-15.
+    "armageddon", "doom",
   ],
   drugs: [
     "drug", "cocaine", "heroin", "meth", "methamphetamine", "marijuana", "cannabis", "weed", "opium", "opioid",
@@ -137,6 +141,9 @@ export const DENYLIST: Record<SafetyCategory, readonly string[]> = {
     "hell", "hellfire", "hellhound", "satan", "satanic", "lucifer", "demon", "devil", "antichrist", "occult", "ouija", "exorcism", "warlock",
     // Demon and underworld synonyms (Nov 2026 plan review).
     "fiend", "netherworld", "hellgate",
+    // Dec 2026: more of hell. "hell" and "hellfire" are denied, and "damn" is under profanity;
+    // as whole words they do not catch these three, which passed on production on 2026-12-15.
+    "damnation", "hellscape", "hellbeast",
   ],
   // Kept narrow (Dec 2026): the activity and its venue. Bet, dice, cards and lottery stay allowed.
   gambling: ["betting", "gambling", "casino"],

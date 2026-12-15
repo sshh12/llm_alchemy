@@ -1,8 +1,10 @@
 // The dev fake's custom sort: POST /api/sort (whole library, ids, validation, the ?fake=errors
 // rotation) and the combine piggyback, all scored by the shared mock scorer. And ?fake=forgets,
-// the one mode whose bootstrap carries `saveLab` ("Not saved").
+// the one mode whose bootstrap carries `saveLab` ("Not saved"), and the ?fake=jar modes, whose
+// bootstrap carries `jar` and whose player endpoint answers the two Night Jar actions.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SORT_RUBRIC, type BootstrapResponse, type CombineResponse, type SortRequest, type SortResponse, type SortSpec } from "../../shared/api.ts";
+import { SORT_RUBRIC, type BootstrapResponse, type CombineResponse, type PlayerResponse, type SortRequest, type SortResponse, type SortSpec } from "../../shared/api.ts";
+import { addDays, localDay } from "../../shared/dates.ts";
 import { mockSortScores } from "../../shared/mockSort.ts";
 import type { Transport } from "../lib/api.ts";
 
@@ -126,5 +128,82 @@ describe("fake /api/bootstrap and saveLab", () => {
       await load(mode);
       expect(await boot()).not.toHaveProperty("saveLab");
     }
+  });
+});
+
+describe("the fake's Night Jar", () => {
+  type JarAnswer = Extract<PlayerResponse, { action: "jar-set" | "jar-open" }>;
+  const TODAY = localDay();
+  const TOMORROW = addDays(TODAY, 1);
+  const boot = async () => (await call<BootstrapResponse>("/api/bootstrap", { clientDate: TODAY })).body;
+  const idOf = (res: BootstrapResponse, name: string) => res.library.find((e) => e.name === name)!.id;
+
+  it("?fake=jar is a player with more than 25 elements and an empty jar; no other mode has a jar", async () => {
+    await load("jar");
+    const res = await boot();
+    expect(res.jar).toEqual({ planted: null, setDay: null });
+    expect(res.library.length).toBeGreaterThanOrEqual(25);
+    expect(res).not.toHaveProperty("school");
+    for (const mode of ["", "rich", "forgets"]) {
+      await load(mode);
+      expect(await boot()).not.toHaveProperty("jar");
+      const { status, body } = await call<{ error: string }>("/api/player", { action: "jar-open", clientDate: TODAY });
+      expect([status, body.error]).toEqual([404, "not_found"]);
+    }
+  });
+
+  it("planting gives one new element at once and the growing jar, which opens on a later day with three more", async () => {
+    await load("jar");
+    const before = await boot();
+    const steam = idOf(before, "Steam");
+    const set = await call<JarAnswer>("/api/player", { action: "jar-set", id: steam, clientDate: TODAY });
+    expect(set.status).toBe(200);
+    expect(set.body.jar).toMatchObject({ planted: { id: steam, name: "Steam" }, setDay: TODAY });
+    expect(set.body.granted).toHaveLength(1);
+    expect(before.library.some((e) => e.id === set.body.granted[0]!.id)).toBe(false);
+    // A second planting is refused, and so is opening on the day it was planted.
+    expect((await call("/api/player", { action: "jar-set", id: steam, clientDate: TODAY })).status).toBe(400);
+    expect((await call("/api/player", { action: "jar-open", clientDate: TODAY })).status).toBe(400);
+    expect((await boot()).jar).toMatchObject({ planted: { id: steam }, setDay: TODAY });
+    const open = await call<JarAnswer>("/api/player", { action: "jar-open", clientDate: TOMORROW });
+    expect(open.status).toBe(200);
+    expect(open.body.jar).toEqual({ planted: null, setDay: null });
+    expect(open.body.granted).toHaveLength(3);
+    const after = await boot();
+    expect(after.library).toHaveLength(before.library.length + 4);
+    expect(after.jar).toEqual({ planted: null, setDay: null });
+    // Nothing is growing now.
+    expect((await call("/api/player", { action: "jar-open", clientDate: TOMORROW })).status).toBe(400);
+  });
+
+  it("nothing grows from Air: the jar stays empty and gives nothing", async () => {
+    await load("jar");
+    const res = await boot();
+    const set = await call<JarAnswer>("/api/player", { action: "jar-set", id: idOf(res, "Air"), clientDate: TODAY });
+    expect(set.status).toBe(200);
+    expect(set.body).toMatchObject({ jar: { planted: null, setDay: null }, granted: [] });
+    expect((await boot()).library).toHaveLength(res.library.length);
+  });
+
+  it("refuses an element the player does not have", async () => {
+    await load("jar");
+    await boot();
+    expect((await call("/api/player", { action: "jar-set", id: "1999999999999999999", clientDate: TODAY })).status).toBe(400);
+  });
+
+  it("?fake=jar-ready starts with Steam planted yesterday, ready to open", async () => {
+    await load("jar-ready");
+    const res = await boot();
+    expect(res.jar).toMatchObject({ planted: { name: "Steam" }, setDay: addDays(TODAY, -1) });
+    const open = await call<JarAnswer>("/api/player", { action: "jar-open", clientDate: TODAY });
+    expect(open.body.granted).toHaveLength(3);
+  });
+
+  it("?fake=jar-24 is one element short of the jar, and too small to plant", async () => {
+    await load("jar-24");
+    const res = await boot();
+    expect(res.library).toHaveLength(24);
+    expect(res.jar).toEqual({ planted: null, setDay: null });
+    expect((await call("/api/player", { action: "jar-set", id: idOf(res, "Steam"), clientDate: TODAY })).status).toBe(400);
   });
 });

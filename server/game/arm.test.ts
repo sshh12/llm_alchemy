@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NEVER_EMPTY, SAVE_LAB, armOf } from "./arm.ts";
+import { NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf } from "./arm.ts";
 
 /** A public id whose hex digit at 0-based index 30 is `d`, every other digit `rest`. */
 const idWith = (d: string, rest = "0") => {
@@ -25,6 +25,25 @@ describe("armOf", () => {
     expect(armOf(idWith("1"), SAVE_LAB.digit)).toBe("control"); // odd at index 30 only
     const arms = [..."0123456789abcdef"].map((d) => armOf(fifth.slice(0, 28) + d + fifth.slice(29), SAVE_LAB.digit));
     expect(arms).toEqual(Array.from({ length: 16 }, (_, i) => (i % 2 ? "treatment" : "control")));
+  });
+
+  it("the Night Jar ships switched on, on the digit at index 33, a different one from the other two", () => {
+    expect(NIGHT_JAR).toEqual({ enabled: true, digit: 33 });
+    expect(new Set([NIGHT_JAR.digit, SAVE_LAB.digit, NEVER_EMPTY.digit]).size).toBe(3);
+  });
+
+  it("the digit at index 33 is the tenth of the last group, read on its own", () => {
+    const tenth = "00000000-0000-4000-8000-000000000100";
+    expect(tenth.charAt(NIGHT_JAR.digit)).toBe("1");
+    expect(armOf(tenth, NIGHT_JAR.digit)).toBe("treatment");
+    expect(armOf(tenth, SAVE_LAB.digit)).toBe("control");
+    expect(armOf(tenth, NEVER_EMPTY.digit)).toBe("control");
+    // Odd at the other experiments' digits only: control for the jar.
+    expect(armOf("00000000-0000-4000-8000-000010100000", NIGHT_JAR.digit)).toBe("control");
+    const arms = [..."0123456789abcdef"].map((d) => armOf(tenth.slice(0, 33) + d + tenth.slice(34), NIGHT_JAR.digit));
+    expect(arms).toEqual(Array.from({ length: 16 }, (_, i) => (i % 2 ? "treatment" : "control")));
+    // In SQL the same digit is substr(public_id::STRING, 34, 1): SQL counts from 1.
+    expect(tenth.substring(33, 34)).toBe(tenth.charAt(NIGHT_JAR.digit));
   });
 
   it("is treatment exactly when the hex digit at the index is odd", () => {
@@ -64,5 +83,17 @@ describe("armOf", () => {
     const both = saved.filter((id) => armOf(id, NEVER_EMPTY.digit) === "treatment").length;
     expect(both).toBeGreaterThan(850); // 1,000 expected, SD 27
     expect(both).toBeLessThan(1_150);
+  });
+
+  it("splits the Night Jar about evenly too, and apart from the other two", () => {
+    const ids = Array.from({ length: 4_000 }, () => crypto.randomUUID());
+    const jar = ids.filter((id) => armOf(id, NIGHT_JAR.digit) === "treatment");
+    expect(jar.length).toBeGreaterThan(1_800); // 2,000 expected, SD 32
+    expect(jar.length).toBeLessThan(2_200);
+    for (const other of [SAVE_LAB, NEVER_EMPTY]) {
+      const both = jar.filter((id) => armOf(id, other.digit) === "treatment").length;
+      expect(both).toBeGreaterThan(850); // 1,000 expected, SD 27
+      expect(both).toBeLessThan(1_150);
+    }
   });
 });

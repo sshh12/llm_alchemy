@@ -1,9 +1,9 @@
 // What a combine answer does on this screen once mergeTiles has it: the challenge ticks and
 // their card, the gold seal, the world-first celebration, the goal toasts with their one tip
-// line, and the events. Each test loads fresh modules over memory Web Storage, a fake transport
+// line (the Night Jar's line at 25 among them), and the events. Each test loads fresh modules over memory Web Storage, a fake transport
 // that answers POST /api/combine, and fake timers.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CombineResponse, DailyChallengeDTO, ElementDTO, Tier } from "../../../shared/api.ts";
+import type { CombineResponse, DailyChallengeDTO, ElementDTO, JarState, Tier } from "../../../shared/api.ts";
 import { localDay } from "../../../shared/dates.ts";
 import type { SaveLabState } from "../../lib/saveLab.ts";
 
@@ -208,10 +208,10 @@ describe("a goal toast and its one tip line", () => {
     ["a flagged computer whose server sends no arm", { ...UNSAVED, arm: null }],
   ];
 
-  /** Reach the `rung` goal: a library one short of it, and a combine that finds a new element. */
-  async function reach(rung: number, saveLab: SaveLabState): Promise<void> {
+  /** Reach the `rung` goal: a library one short of it, and a combine that finds a new element. `jar`: the game's Night Jar (null: none). */
+  async function reach(rung: number, saveLab: SaveLabState, jar: JarState | null = null): Promise<void> {
     boot(challenge());
-    m.game.useGame.setState((s) => ({ stats: { ...s.stats, mine: rung - 1 }, saveLab }));
+    m.game.useGame.setState((s) => ({ stats: { ...s.stats, mine: rung - 1 }, saveLab, jar }));
     answer = combineRes(GEYSER, { newForPlayer: true, entry: { ...GEYSER, discoveredAt: "2026-12-14T10:00:00.000Z", first: false } });
     await merge(FIRE, WATER);
     expect(m.game.useGame.getState().stats.mine).toBe(rung);
@@ -297,5 +297,74 @@ describe("a goal toast and its one tip line", () => {
     window.localStorage.setItem(LAB_KEY_TIP_SEEN, "1");
     await reach(50, NOT_FLAGGED);
     expectPlain(50, 100);
+  });
+
+  describe("the Night Jar's line", () => {
+    const JAR_LINE = "New in your lab: the Night Jar.";
+    const EMPTY_JAR: JarState = { planted: null, setDay: null };
+
+    it("a game with a jar at 25: the goal toast says the jar is new, with no button", async () => {
+      await reach(25, NOT_FLAGGED, EMPTY_JAR);
+      const toast = goalToast()!;
+      expect(toast.text).toBe("Goal reached: 25 elements! Next goal: 50.");
+      expect(toast.milestone).toEqual({ rung: 25, next: 50, tip: JAR_LINE });
+      expect(toast.action).toBeUndefined();
+      expect(toast.duration).toBe(9_000); // a line to read
+      // Spoken without the lab key sentence, which belongs to the key tips.
+      expect(spoken()).toBe(`New: Geyser. Goal reached: 25 elements. ${JAR_LINE}`);
+      // The jar is on the workbench from this element on.
+      expect(m.game.jarActive(m.game.useGame.getState())).toBe(true);
+    });
+
+    it("a game without a jar at 25: today's toast", async () => {
+      await reach(25, NOT_FLAGGED, null);
+      expectPlain(25, 50);
+      expect(m.game.jarActive(m.game.useGame.getState())).toBe(false);
+    });
+
+    // A computer that forgets a lab that is not saved has no jar (lib/nightJar.ts jarKept): its
+    // promise of tomorrow would be broken at sign-out. So no line about it, in either arm.
+    it("a computer that forgets, not saved, treatment arm at 25: the save tip, and no jar", async () => {
+      await reach(25, UNSAVED, EMPTY_JAR);
+      const toast = goalToast()!;
+      expect(toast.milestone).toEqual({ rung: 25, next: 50, tip: SAVE_TIP });
+      expect(toast.action?.label).toBe("Save my lab");
+      expect(spoken()).toBe(`New: Geyser. Goal reached: 25 elements. ${SAVE_TIP} Your lab key is in Stats.`);
+      expect(m.game.jarActive(m.game.useGame.getState())).toBe(false);
+    });
+
+    it("a computer that forgets, not saved, control arm at 25: today's toast, and no jar", async () => {
+      await reach(25, { ...UNSAVED, arm: "control" }, EMPTY_JAR);
+      expectPlain(25, 50);
+      expect(JSON.stringify(m.ui.useUi.getState().toasts)).not.toContain("Night Jar");
+      expect(m.game.jarActive(m.game.useGame.getState())).toBe(false);
+    });
+
+    it("a computer that forgets, saved, treatment arm at 25: the jar's line, and the jar", async () => {
+      await reach(25, SAVED, EMPTY_JAR);
+      expect(goalToast()!.milestone).toEqual({ rung: 25, next: 50, tip: JAR_LINE });
+      expect(m.game.jarActive(m.game.useGame.getState())).toBe(true);
+    });
+
+    it("a computer that forgets, saved, control arm at 25: the jar's line, and the jar", async () => {
+      await reach(25, { ...SAVED, arm: "control" }, EMPTY_JAR);
+      expect(goalToast()!.milestone).toEqual({ rung: 25, next: 50, tip: JAR_LINE });
+      expect(m.game.jarActive(m.game.useGame.getState())).toBe(true);
+    });
+
+    it("a computer that was never flagged at 25: the jar's line, whatever the arm", async () => {
+      await reach(25, { ...UNSAVED, forgets: false, arm: "control" }, EMPTY_JAR);
+      expect(goalToast()!.milestone).toEqual({ rung: 25, next: 50, tip: JAR_LINE });
+    });
+
+    it("a game with a jar at 50: today's See my key tip", async () => {
+      await reach(50, NOT_FLAGGED, EMPTY_JAR);
+      expectSeeMyKey();
+    });
+
+    it("a game with a jar at 100: no line", async () => {
+      await reach(100, NOT_FLAGGED, EMPTY_JAR);
+      expectPlain(100, 150);
+    });
   });
 });

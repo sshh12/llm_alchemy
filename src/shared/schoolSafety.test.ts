@@ -110,6 +110,30 @@ describe("schoolSafety", () => {
     }
   });
 
+  it("denies the end-of-the-world and hell words that passed on production on 2026-12-15", () => {
+    const cases: [string, string][] = [
+      ["Armageddon", "death"], ["Doom", "death"], ["Damnation", "occult"], ["Hellscape", "occult"], ["Hellbeast", "occult"],
+      // In any case, in the plural, inside a longer name and across a hyphen.
+      ["ARMAGEDDON", "death"], ["Armageddons", "death"], ["Armageddon Asteroid", "death"], ["doom", "death"], ["Dooms", "death"],
+      ["Mount Doom", "death"], ["Doom-Bringer", "death"], ["Eternal Damnation", "occult"], ["damnation", "occult"], ["Hellscapes", "occult"],
+      ["Frozen Hellscape", "occult"], ["Hellbeasts", "occult"], ["Cyber-Hellbeast", "occult"],
+    ];
+    for (const [name, category] of cases) expect(schoolSafety(name).category, name).toBe(category);
+    expect(schoolSafety("Mount Doom")).toEqual({ ok: false, category: "death", match: "Doom" });
+    expect(schoolSafety("Eternal Damnation")).toEqual({ ok: false, category: "occult", match: "Damnation" });
+    // Their neighbours were denied before, each by its own word.
+    expect(schoolSafety("Doomsday Clock")).toEqual({ ok: false, category: "death", match: "Doomsday" });
+    for (const name of ["Apocalypse", "Doomsday", "Hell", "Hellfire", "Hellhound", "Hellgate", "Damn"]) expect(isSchoolSafe(name), name).toBe(false);
+    // Neighbours stay allowed: the matching is whole-word, so no "dom", "nation", "scape", "beast" or "hell" inside a word.
+    for (const name of [
+      "Kingdom", "Freedom", "Random", "Shell", "Hello", "Wisdom", "Dome", "Domino", "Bloom", "Boom", "Mood", "Room",
+      "Nation", "Carnation", "Foundation", "Dam", "Landscape", "Seascape", "Escape", "Beast", "Sea Beast", "Hellebore", "Seashell",
+      "Armadillo", "Armada",
+    ]) {
+      expect(isSchoolSafe(name), name).toBe(true);
+    }
+  });
+
   it("keeps the lists normalized", () => {
     for (const terms of Object.values(DENYLIST)) {
       for (const t of terms) expect(t).toBe(t.toLowerCase().trim());

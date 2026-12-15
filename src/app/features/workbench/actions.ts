@@ -1,14 +1,18 @@
 // Workbench actions: spawning, selection, merging (with the optimistic pending tile and
-// all feedback tiers), removal, clear, tidy and undo/redo. The drag engine, keyboard
-// handlers and buttons all funnel through here.
-import type { CombineResponse, ElementDTO, ElementId } from "../../../shared/api.ts";
+// all feedback tiers), removal, clear, tidy and undo/redo, and the Night Jar (planting,
+// opening, and its new elements arriving). The drag engine, keyboard handlers and buttons all
+// funnel through here.
+import { create } from "zustand";
+import type { CombineResponse, ElementDTO, ElementId, LibraryEntry } from "../../../shared/api.ts";
 import { localDay } from "../../../shared/dates.ts";
+import { JAR_GROWS, JAR_MIN_LIBRARY } from "../../../shared/jar.ts";
 import { track, trackOncePerSession } from "../../lib/analytics.ts";
-import { ApiFailure, combine } from "../../lib/api.ts";
+import { ApiFailure, combine, jarOpen, jarSet } from "../../lib/api.ts";
 import { formatCount, milestoneReached, nextMilestone } from "../../lib/format.ts";
 import { findSpawn, type Pt } from "../../lib/geometry.ts";
 import { haptic } from "../../lib/haptics.ts";
 import { noteFresh } from "../../lib/images.ts";
+import { JAR_COPY, jarDrop, jarFailure, jarPopover, jarTap, jarView } from "../../lib/nightJar.ts";
 import { recipeCache } from "../../lib/recipes.ts";
 import { SAVE_COPY } from "../../lib/saveLab.ts";
 import { playSound } from "../../lib/sound.ts";
@@ -16,6 +20,7 @@ import { SPRING } from "../../lib/spring.ts";
 import { KEYS, readString, writeString } from "../../lib/storage.ts";
 import {
   addTile,
+  clearOfJar,
   isSettled,
   markLeaving,
   MAX_CANVAS_TILES,
@@ -33,12 +38,12 @@ import {
   type SavedTile,
 } from "../../state/canvas.ts";
 import { customSortForCombine, ingestSortScore } from "../../state/customSort.ts";
-import { applyCombine, openTargetIds, saveActive, useGame } from "../../state/game.ts";
+import { applyCombine, applyJar, hideJar, jarActive, openTargetIds, refreshForJar, saveActive, useGame } from "../../state/game.ts";
 import { announce, celebrate, dismissToast, openSheet, showToast, useUi, type ToastAction } from "../../state/ui.ts";
 import { chooseCelebration, takeDayFirst } from "./celebrate.ts";
 import { combineFailedParams, rateLimitCopy } from "./limitCopy.ts";
-import { canvasRect, layoutEls, libraryEdge } from "./layout.ts";
-import { nextMove } from "./poses.ts";
+import { canvasRect, jarPoint, layoutEls, libraryEdge } from "./layout.ts";
+import { held, nextMove } from "./poses.ts";
 
 const nameOf = (id: ElementId | null | undefined) => (id ? (useGame.getState().elements[id]?.name ?? "?") : "?");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -120,12 +125,16 @@ function spawnPoint(near?: Pt): Pt | null {
   }
   // The selection pill and the Undo snackbar float along the bottom: don't spawn under them.
   avoid.push({ x: 0, y: visibleBottom - FLOAT_BAND, w: bounds.w, h: FLOAT_BAND });
-  return findSpawn(
-    tiles.filter((t) => !t.leaving),
-    bounds,
-    T,
-    near,
-    avoid,
+  // A free cell is clear of every obstacle. On a workbench with no free cell left the tile goes
+  // near the middle or the selected tile, wherever that is: still never under the Night Jar.
+  return clearOfJar(
+    findSpawn(
+      tiles.filter((t) => !t.leaving),
+      bounds,
+      T,
+      near,
+      avoid,
+    ),
   );
 }
 
@@ -160,11 +169,15 @@ export function spawnElement(elementId: ElementId, opts: { focus?: boolean } = {
   return uid;
 }
 
-/** A library ghost dropped on empty canvas. Returns the new tile uid. */
+/**
+ * A library ghost dropped on empty canvas. Returns the new tile uid. Let go on the Night Jar's
+ * caption or beside its orb, the tile comes to rest clear of the jar, as a moved tile does.
+ */
 export function dropNewTile(elementId: ElementId, at: Pt, from: Pt, snapshot = true): string | null {
   if (canvasFull()) return null;
   if (snapshot) commit();
-  const uid = addTile({ elementId, x: at.x, y: at.y, enterFrom: from, fx: "drop", fxKey: nextFxKey() });
+  const rest = clearOfJar(at);
+  const uid = addTile({ elementId, x: rest.x, y: rest.y, enterFrom: from, fx: "drop", fxKey: nextFxKey() });
   trackOncePerSession("first_tile", { via: "drag" });
   return uid;
 }
@@ -393,10 +406,10 @@ function celebrateFirst(result: ElementDTO, ids: ElementId[]): void {
   }
 }
 
-/** The one extra line a goal toast can carry, and the button beside it. */
+/** The one extra line a goal toast can carry, and the button beside it (the Night Jar's line has none). */
 interface GoalTip {
   text: string;
-  action: ToastAction;
+  action?: ToastAction;
 }
 
 /** The one extra line of the 50-element goal toast, and its button to the key in Stats (features/sheets/LabKey.tsx). */
@@ -426,12 +439,22 @@ function saveTip(rung: number): GoalTip | undefined {
 }
 
 /**
+ * The Night Jar (lib/nightJar.ts) appears with the library's 25th element, which is the first
+ * goal: on a page that has a jar, that goal's toast says so. No button: the jar is on the
+ * workbench. Where "Not saved" has the line (a computer that forgets a lab that is not saved),
+ * there is no jar to announce: jarActive is false there, in either "Not saved" arm.
+ */
+function jarTip(rung: number): GoalTip | undefined {
+  return rung === JAR_MIN_LIBRARY && jarActive(useGame.getState()) ? { text: JAR_COPY.goalLine } : undefined;
+}
+
+/**
  * A library goal was reached: an inline toast (never a modal). Returns a sentence for the
  * screen-reader announcement.
  */
 function reachedMilestone(rung: number): string {
   const next = nextMilestone(rung);
-  const tip = saveTip(rung) ?? labKeyTip(rung);
+  const tip = saveTip(rung) ?? labKeyTip(rung) ?? jarTip(rung);
   showToast({
     kind: "milestone",
     text: `Goal reached: ${formatCount(rung)} elements! Next goal: ${formatCount(next)}.`,
@@ -440,8 +463,258 @@ function reachedMilestone(rung: number): string {
     duration: tip ? 9_000 : 3_500,
     action: tip?.action,
   });
-  // The button sits after <main> and is hard to reach in time, so the sentence says where the key is.
-  return ` Goal reached: ${formatCount(rung)} elements.${tip ? ` ${tip.text} Your lab key is in Stats.` : ""}`;
+  // A tip's button sits after <main> and is hard to reach in time, so the sentence says where the key is.
+  return ` Goal reached: ${formatCount(rung)} elements.${tip ? ` ${tip.text}${tip.action ? " Your lab key is in Stats." : ""}` : ""}`;
+}
+
+// ------------------------------------------------------------------ the Night Jar (lib/nightJar.ts)
+
+/**
+ * What the jar's button shows beyond the game's `jar`: a request on its way, the element a
+ * planting request carries (its picture sits in the jar until the answer), and whether the
+ * popover is open.
+ */
+export const useJarUi = create<{ busy: boolean; offered: ElementId | null; pop: boolean }>(() => ({ busy: false, offered: null, pop: false }));
+
+/** The jar's new elements come out one by one, this far apart. */
+const JAR_GAP_MS = 600;
+/** A tile from the jar has landed on the workbench by now, and gets the sparkle of a new discovery. */
+const JAR_LAND_MS = 380;
+
+/**
+ * The ready toast, while it is up, and the planting (the jar's setDay) this page load has shown
+ * it for on its own. Kept by planting, not once for the page: a tab that stays open for days
+ * says so again when the next jar is ready.
+ */
+let readyToast: number | null = null;
+let readyToldFor: string | null = null;
+
+/** The jar on screen and its state on this local day, or null when no jar is on the workbench. */
+function jarNow() {
+  const game = useGame.getState();
+  if (!jarActive(game) || !game.jar) return null;
+  return { jar: game.jar, view: jarView(game.jar, localDay()), busy: useJarUi.getState().busy };
+}
+
+/** Open or close the jar's popover. Opening it also speaks its text. */
+function tellJar(open: boolean): void {
+  const now = jarNow();
+  const text = now ? jarPopover(now.view, now.jar.planted?.name ?? null) : null;
+  useJarUi.setState({ pop: open && text !== null });
+  if (open && text) announce(text);
+}
+
+/** Close the jar's popover (a press anywhere else, Escape, or the jar leaving the workbench). */
+export function closeJarPopover(): void {
+  if (useJarUi.getState().pop) useJarUi.setState({ pop: false });
+}
+
+function sayOne(): void {
+  useJarUi.setState({ pop: false });
+  showToast({ kind: "info", text: JAR_COPY.one, duration: 4_500 });
+  announce(JAR_COPY.one);
+}
+
+/** "Your Night Jar is ready." with its Open button. */
+function offerOpen(): void {
+  if (readyToast !== null) dismissToast(readyToast);
+  readyToast = showToast({
+    kind: "info",
+    testId: "jar-ready",
+    text: JAR_COPY.readyToast,
+    duration: 10_000,
+    action: { label: JAR_COPY.open, run: () => void openJar() },
+  });
+  announce(JAR_COPY.readyToast);
+}
+
+/** The jar on the workbench is ready (NightJar.tsx): the ready toast, once for each planting on a page load. */
+export function jarIsReady(): void {
+  const now = jarNow();
+  if (now?.view !== "ready" || now.jar.setDay === readyToldFor) return;
+  readyToldFor = now.jar.setDay;
+  offerOpen();
+}
+
+/** A tap on the jar, or Enter or Space on it (lib/nightJar.ts jarTap). */
+export function tapJar(): void {
+  const now = jarNow();
+  if (!now) return;
+  const { selection, tiles } = useCanvas.getState();
+  const picked = selection.map((u) => tiles.find((t) => t.uid === u)).filter((t) => !!t && isSettled(t));
+  const what = jarTap(now.view, now.busy, picked.length);
+  if (what === "open") void openJar();
+  else if (what === "plant") {
+    // The tile stays on the workbench: nothing is used up.
+    setSelection([]);
+    void plantJar(picked[0]!.elementId!);
+  } else if (what === "one") sayOne();
+  else if (what === "tell") tellJar(!useJarUi.getState().pop);
+}
+
+/** A single tile was released over the jar (drag.ts). It has sprung back; its element is offered to the jar. */
+export function dropOnJar(elementId: ElementId): void {
+  const now = jarNow();
+  if (!now) return;
+  const what = jarDrop(now.view, now.busy);
+  if (what === "plant") void plantJar(elementId);
+  else if (what === "tell") tellJar(true);
+  else if (what === "ready") offerOpen();
+}
+
+/** A gathered stack was released over the jar (drag.ts). It has sprung back: the jar takes one element. */
+export function stackOnJar(): void {
+  if (jarNow()) sayOne();
+}
+
+/**
+ * Leave the player's own element in the empty jar. One new element comes out at once and the
+ * jar grows until a later local day; when nothing can grow from that element the jar stays
+ * empty and says so. A request that fails leaves the jar as it was (jarFailed).
+ */
+export async function plantJar(elementId: ElementId): Promise<void> {
+  const now = jarNow();
+  const game = useGame.getState();
+  const element = game.elements[elementId];
+  if (!now || now.busy || now.view !== "empty" || !element || !game.owned[elementId]) return;
+  useJarUi.setState({ busy: true, offered: elementId, pop: false });
+  try {
+    const res = await jarSet(elementId, localDay());
+    const mineBefore = useGame.getState().stats.mine;
+    applyJar(res.jar, res.granted);
+    if (!res.jar.planted) {
+      const text = JAR_COPY.refused(element.name);
+      track("jar", { action: "refused" });
+      showToast({ kind: "info", text, duration: 5_000 });
+      announce(text);
+      return;
+    }
+    track("jar", { action: "set" });
+    const goal = jarGave(res.granted, mineBefore);
+    const text = JAR_COPY.planted(res.jar.planted.name);
+    showToast({ kind: "info", text, duration: 7_000 });
+    announce(`${newNames(res.granted)}${goal} ${text}`.trim());
+  } catch (e) {
+    jarFailed(e);
+  } finally {
+    useJarUi.setState({ busy: false, offered: null });
+  }
+}
+
+/**
+ * Open a jar planted on an earlier local day: up to three new elements arrive one by one and
+ * the jar is empty again. A jar that gave nothing says so.
+ */
+export async function openJar(): Promise<void> {
+  const now = jarNow();
+  if (!now || now.busy) return;
+  if (readyToast !== null) dismissToast(readyToast);
+  readyToast = null;
+  // The clock went back since the toast offered it: the jar says when it is ready.
+  if (now.view !== "ready") return tellJar(true);
+  useJarUi.setState({ busy: true, pop: false });
+  try {
+    const res = await jarOpen(localDay());
+    const mineBefore = useGame.getState().stats.mine;
+    applyJar(res.jar, res.granted);
+    track("jar", { action: "open" });
+    if (res.granted.length === 0) {
+      showToast({ kind: "info", text: JAR_COPY.nothing, duration: 5_000 });
+      announce(JAR_COPY.nothing);
+      return;
+    }
+    announce(`${newNames(res.granted)}${jarGave(res.granted, mineBefore)}`);
+  } catch (e) {
+    jarFailed(e);
+  } finally {
+    useJarUi.setState({ busy: false });
+  }
+}
+
+/** "New: Geyser." or "New: Geyser, Cloud and Rain." for the screen reader ("" for none). */
+function newNames(entries: readonly LibraryEntry[]): string {
+  if (entries.length === 0) return "";
+  const names = entries.map((e) => e.name);
+  return `New: ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]}.`;
+}
+
+/**
+ * The jar's new elements, already in the library (applyJar), arrive on screen one by one with a
+ * new discovery's treatment. A goal they reach gets its toast after the last of them, so the
+ * three toasts on screen never push it out. Returns the goal's sentence for the screen reader
+ * when it was shown at once (a single element), else "".
+ */
+function jarGave(entries: readonly LibraryEntry[], mineBefore: number): string {
+  entries.forEach((e, i) => (i === 0 ? jarArrival(e) : setTimeout(() => jarArrival(e), i * JAR_GAP_MS)));
+  const rung = milestoneReached(mineBefore, useGame.getState().stats.mine);
+  if (!rung) return "";
+  if (entries.length <= 1) return reachedMilestone(rung);
+  setTimeout(() => announce(reachedMilestone(rung).trim()), (entries.length - 1) * JAR_GAP_MS + 100);
+  return "";
+}
+
+/**
+ * One new element from the jar: the sound, the buzz and the toast of a new discovery, and a tile
+ * that flies out of the jar onto the workbench. It is no combine and no world-first: no combine
+ * or discovery event, no card, no recipe.
+ */
+function jarArrival(e: LibraryEntry): void {
+  haptic("new");
+  playSound("new");
+  showToast({ kind: "new", text: e.name, elementId: e.id, notable: e.notable, duration: 2_500 });
+  jarTile(e.id);
+}
+
+/** Put a new element from the jar on the workbench, when there is room and it can be seen. An undo step, like a tapped library element. */
+function jarTile(elementId: ElementId): void {
+  if (liveCount() >= MAX_CANVAS_TILES) return;
+  const at = spawnPoint();
+  if (!at) return;
+  commit();
+  const uid = addTile({ elementId, x: at.x, y: at.y, enterFrom: jarPoint() ?? libraryEdge(), fx: "spawn", fxKey: nextFxKey() });
+  // A tile's sparkle plays on a tile that is already there, so it follows the landing. Not on a
+  // tile that was picked up or put away in the meantime.
+  setTimeout(() => {
+    const tile = useCanvas.getState().tiles.find((t) => t.uid === uid);
+    if (tile && isSettled(tile) && !held.has(uid)) patchTile(uid, { fx: "new", fxKey: nextFxKey() });
+  }, JAR_LAND_MS);
+}
+
+/**
+ * A jar request failed: one plain toast, and the jar stays as it was. Except: 404 means the jar
+ * was switched off, so it leaves the workbench; and 400 means the server's jar is not the one on
+ * screen (a lost reply, another tab), so the game asks for its state again (resyncJar).
+ */
+function jarFailed(e: unknown): void {
+  const f = jarFailure(e, typeof navigator === "undefined" ? undefined : navigator.onLine);
+  if (f.hide) hideJar();
+  if (f.resync) void resyncJar();
+  showToast({
+    kind: f.hide ? "info" : "error",
+    text: f.text,
+    duration: 5_000,
+    action: f.reload ? { label: "Reload", run: () => location.reload() } : undefined,
+  });
+  if (!f.hide) {
+    haptic("error");
+    playSound("error");
+  }
+  announce(f.text, !f.hide);
+}
+
+/**
+ * The server's jar is not the one on screen: ask for the game's state again, silently. When the
+ * answer brings elements this screen did not have, the reply that gave them was lost (a
+ * planting's one, or an opening's three): they arrive the way they would have, as tiles and new
+ * discovery toasts, with the goal they reach. Once: from here on the screen has them, so no
+ * later answer brings them again. More than a jar gives at a time is not a lost reply: those
+ * were found in another tab or on another device, and join the library quietly, as they do on a
+ * new day's refresh.
+ */
+async function resyncJar(): Promise<void> {
+  const { added, mineBefore } = await refreshForJar();
+  if (added.length === 0 || added.length > JAR_GROWS) return;
+  announce(`${newNames(added)}${jarGave(added, mineBefore)}`);
 }
 
 // ------------------------------------------------------------------ remove / clear / tidy

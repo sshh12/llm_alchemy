@@ -169,6 +169,12 @@ export interface BootstrapResponse {
    * save prompts only in the treatment arm. Absent on older servers and when the experiment is off.
    */
   saveLab?: { arm: "control" | "treatment"; forgets?: true };
+  /**
+   * The Night Jar: present only for a player in its treatment arm while the experiment is on and
+   * not switched off (whatever the library size: the client shows the jar from JAR_MIN_LIBRARY
+   * elements, src/shared/jar.ts). Absent for everyone else and on older servers.
+   */
+  jar?: JarState;
 }
 
 /**
@@ -284,8 +290,24 @@ export type PlayerAction =
   // Switch this browser to the player the four words open (any case; one string per word, or all
   // in one). A wrong key is always the same 400 bad_request.
   | { action: "redeem-key"; words: string[] }
-  | { action: "school"; clientDate: string }; // the "Your school today" wall for this network and local day
+  | { action: "school"; clientDate: string } // the "Your school today" wall for this network and local day
+  // The Night Jar (JarState below). jar-set: leave the owned element `id` in the empty jar.
+  // jar-open: open a jar planted on an earlier local day. Both answer 404 not_found when the
+  // player has no jar (the control arm, or the jar is switched off).
+  | { action: "jar-set"; id: ElementId; clientDate: string }
+  | { action: "jar-open"; clientDate: string };
 // "reset" answers 403 forbidden for 24 hours after a lab key opened the player.
+
+/**
+ * The Night Jar (server/game/jar.ts; NIGHT_JAR in server/game/arm.ts; src/shared/jar.ts). Empty
+ * while `planted` is null. Otherwise `planted` is the player's element growing in it and `setDay`
+ * the player's local day it was put in ("YYYY-MM-DD"): the jar can be opened on any later local
+ * day (jarReady), and it waits without limit.
+ */
+export interface JarState {
+  planted: ElementDTO | null;
+  setDay: string | null;
+}
 
 export type PlayerResponse =
   | { ok: true; action: "reset" }
@@ -293,7 +315,13 @@ export type PlayerResponse =
   | { ok: true; action: "redeem" }
   | { ok: true; action: "lab-key"; words: string[] } // src/shared/labKeyWords.ts
   | { ok: true; action: "redeem-key" }
-  | ({ ok: true; action: "school" } & SchoolWall);
+  | ({ ok: true; action: "school" } & SchoolWall)
+  // `granted`: the one new element that comes out at once, now in the library. Empty, with the
+  // jar still empty, when nothing can grow from that element (the player is asked to try another).
+  | { ok: true; action: "jar-set"; jar: JarState; granted: LibraryEntry[] }
+  // `granted`: up to JAR_GROWS new elements, now in the library (fewer when the world has no more
+  // to give from that element). The jar is empty again.
+  | { ok: true; action: "jar-open"; jar: JarState; granted: LibraryEntry[] };
 
 /** An element on the school wall, and whether the requesting player already has it. */
 export interface SchoolElement extends ElementDTO {

@@ -39,7 +39,11 @@ type EventName =
   // The child typed the four words back correctly: the lab counts as saved on this browser.
   | "save_checked"
   // The typed words were not the four shown.
-  | "save_wrong";
+  | "save_wrong"
+  // The Night Jar (lib/nightJar.ts), treatment arm only: action = shown (the jar was on the
+  // workbench, once per browser session) | set (an element was planted) | refused (nothing can
+  // grow from the element offered) | open (a ready jar was opened). Never an element name.
+  | "jar";
 
 export type EventParams = Record<string, string | number | boolean>;
 

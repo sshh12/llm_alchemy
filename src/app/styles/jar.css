@@ -1,0 +1,308 @@
+/* ==========================================================================
+   The Night Jar (lib/nightJar.ts, features/workbench/NightJar.tsx): the round jar at the top
+   right of the workbench, its caption and its popover. They are rendered only on a page whose
+   game has a jar, and every selector here ends at one of them, or starts at the workbench that
+   holds one (.canvas[data-jar]), so no other page changes.
+   Plain rules outside the cascade layers of app.css, like school.css and save.css. Colours come
+   from the tokens in app.css (light and dark). What moves here (the ready glow, the pulse while
+   a request is out, the popover's entrance) stops under reduced motion, at the end of this file:
+   a ready jar still glows, it just holds still.
+   ========================================================================== */
+
+/* Where the jar sits and how big it is; the popover hangs under it.
+   Phones: the jar alone, 56px, on the right edge and below the top toasts, which cover the
+   first 76px of a phone's workbench when one is up (the goal toast that announces the jar among
+   them). On a workbench too short for that it moves up, never past the 12px margin. */
+.night-jar,
+.nj-pop {
+  --nj-size: 56px;
+  --nj-top: clamp(12px, calc(100% - 68px), 80px);
+  --nj-right: max(12px, env(safe-area-inset-right));
+  --nj-wide: var(--nj-size);
+  --nj-tall: var(--nj-size);
+}
+/* From 640px (the rail layout) the toasts are clear of the corner: the jar sits in it, a little
+   bigger, with its two caption lines under it. The box keeps one size whatever the caption
+   says, because the workbench measures it once to keep tiles out from under it. */
+@media (min-width: 640px) {
+  .night-jar,
+  .nj-pop {
+    --nj-size: 64px;
+    --nj-top: 16px;
+    --nj-right: max(16px, env(safe-area-inset-right));
+    --nj-wide: 124px;
+    --nj-tall: calc(var(--nj-size) + 4px + 36px);
+  }
+}
+@media (min-width: 1024px) {
+  .night-jar,
+  .nj-pop {
+    --nj-size: 72px;
+  }
+}
+
+/* A phone on its side in the shelf layout: the workbench is about as tall as the toolbar, and
+   there is no room for the jar. It waits for the phone to turn back. */
+@media (max-width: 639px) and (max-height: 419px) {
+  .night-jar,
+  .nj-pop {
+    display: none !important;
+  }
+}
+
+/* The phone's library sheet is open over the workbench (half or full): the toolbar rises to
+   stay above it, into the jar's place on a short phone, so the jar steps aside until the sheet
+   closes, as the empty-workbench hint does. A drag out of the open sheet closes it first, so the
+   jar is back before the tile reaches it. (The rail layout has no sheet and no data-shelf.) */
+.main[data-shelf="half"] .night-jar,
+.main[data-shelf="full"] .night-jar,
+.main[data-shelf="half"] .nj-pop,
+.main[data-shelf="full"] .nj-pop {
+  visibility: hidden;
+  opacity: 0;
+}
+
+/* The empty-workbench hint is centred. On a short rail layout that is also narrow (a phone on
+   its side) its box would reach the jar's, so there it keeps to the left of the jar: 148px is
+   the jar's box, its margin and 8px of air, and 632px is the width from which the centred hint
+   (320px) clears it on its own. */
+@media (min-width: 640px) and (max-height: 640px) {
+  .canvas[data-jar] .empty-hint {
+    right: clamp(16px, calc(632px - 100%), 148px);
+  }
+}
+
+/* The button. z-index 0 puts it under the tile layer (z-index 1 in app.css): a tile is never
+   covered by the jar, whatever the two do. */
+.night-jar {
+  position: absolute;
+  z-index: 0;
+  top: var(--nj-top);
+  right: var(--nj-right);
+  width: var(--nj-wide);
+  height: var(--nj-tall);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink);
+  outline: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    opacity 0.15s,
+    visibility 0.15s;
+}
+
+/* The jar: a round glass with a lid. */
+.nj-orb {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--nj-size);
+  height: var(--nj-size);
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background:
+    radial-gradient(circle at 34% 26%, var(--tile-hi) 0, transparent 46%),
+    var(--surface);
+  box-shadow:
+    0 2px 0 var(--border),
+    0 8px 18px -12px var(--tile-shadow);
+  color: var(--ink-muted);
+  transition:
+    transform 0.15s var(--ease-out),
+    border-color 0.15s,
+    box-shadow 0.2s;
+}
+.nj-orb::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -6px;
+  width: 44%;
+  height: 10px;
+  transform: translateX(-50%);
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-2);
+}
+/* An empty jar asks for something: a dashed rim. */
+.night-jar[data-state="empty"] .nj-orb {
+  border-style: dashed;
+}
+.night-jar:focus-visible .nj-orb {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.night-jar:active .nj-orb {
+  transform: scale(0.95);
+}
+@media (hover: hover) {
+  .night-jar:hover .nj-orb {
+    border-color: var(--accent);
+  }
+}
+
+/* A tile is being dragged over the jar: it will go in when released here. */
+.night-jar[data-over] .nj-orb {
+  transform: scale(1.12);
+  border-style: solid;
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 5px var(--glow-strong),
+    0 2px 0 var(--border);
+}
+
+/* The picture of the element in the jar, and the small mark on its rim: a moon while it grows,
+   a spark once it is ready. */
+.nj-art {
+  display: grid;
+  place-items: center;
+}
+.nj-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-muted);
+}
+
+/* A request is on its way: the picture waits, and the rim breathes. */
+.night-jar[data-busy] {
+  cursor: default;
+}
+.night-jar[data-busy] .nj-art {
+  opacity: 0.55;
+}
+.night-jar[data-busy] .nj-orb {
+  border-style: solid;
+  animation: nj-busy 0.9s ease-in-out infinite alternate;
+}
+@keyframes nj-busy {
+  to {
+    box-shadow:
+      0 0 0 5px var(--glow),
+      0 2px 0 var(--border);
+  }
+}
+
+/* Ready: the jar glows gold, and the glow breathes. */
+.night-jar[data-state="ready"] .nj-orb {
+  border-color: var(--gold-2);
+  box-shadow:
+    0 0 0 4px color-mix(in oklab, var(--gold-1) 60%, transparent),
+    0 0 22px 6px color-mix(in oklab, var(--gold-2) 55%, transparent),
+    0 2px 0 var(--border);
+}
+.night-jar[data-state="ready"] .nj-orb::after {
+  content: "";
+  position: absolute;
+  inset: -9px;
+  border-radius: 50%;
+  border: 2px solid var(--gold-2);
+  opacity: 0;
+  animation: nj-ready 1.8s ease-out infinite;
+}
+@keyframes nj-ready {
+  from {
+    transform: scale(0.86);
+    opacity: 0.8;
+  }
+  to {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+}
+.night-jar[data-state="ready"] .nj-badge {
+  border-color: var(--gold-2);
+  color: var(--gold);
+}
+
+/* The caption: "Night Jar" and one line of state. Not on phones, where the popover says it. */
+.nj-caption {
+  display: none;
+}
+@media (min-width: 640px) {
+  .nj-caption {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 36px;
+    border-radius: 10px;
+    background: color-mix(in oklab, var(--bg) 80%, transparent);
+    line-height: 1.25;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .nj-title {
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+  .nj-status {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+  }
+  .night-jar[data-state="ready"] .nj-status {
+    color: var(--gold);
+  }
+}
+
+/* The popover: a few words under the jar, above the tiles. */
+.nj-pop {
+  position: absolute;
+  z-index: 15;
+  top: calc(var(--nj-top) + var(--nj-tall) + 10px);
+  right: var(--nj-right);
+  width: min(264px, calc(100% - 24px));
+  padding: 10px 13px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow:
+    0 2px 0 var(--border),
+    0 18px 36px -20px var(--tile-shadow);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  transform-origin: top right;
+  animation: pop-in 0.2s var(--ease-out);
+}
+
+/* Reduced motion (the OS setting or the in-app switch): nothing here moves. The ready jar keeps
+   its still gold glow, and the breathing ring is not drawn. */
+@media (prefers-reduced-motion: reduce) {
+  .night-jar[data-busy] .nj-orb,
+  .nj-pop {
+    animation: none !important;
+  }
+  .night-jar[data-state="ready"] .nj-orb::after {
+    display: none;
+  }
+  .night-jar,
+  .night-jar .nj-orb {
+    transition: none;
+  }
+}
+:root[data-motion="reduce"] .night-jar[data-busy] .nj-orb,
+:root[data-motion="reduce"] .nj-pop {
+  animation: none !important;
+}
+:root[data-motion="reduce"] .night-jar[data-state="ready"] .nj-orb::after {
+  display: none;
+}
+:root[data-motion="reduce"] .night-jar,
+:root[data-motion="reduce"] .night-jar .nj-orb {
+  transition: none;
+}

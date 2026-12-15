@@ -1,13 +1,14 @@
 // The free-form workbench canvas: measures itself (bounds + safe areas), renders tiles,
 // the toolbar (Undo / Tidy / Clear), the selection pill, empty-state hint and keyboard
-// support (spatial arrow navigation, Space/Enter combine, Delete, move mode).
+// support (spatial arrow navigation, Space/Enter combine, Delete, move mode). On a page that
+// has one, the Night Jar sits at its top right (NightJar.tsx).
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { clampPt, needsTidy, nearestInDirection, type Dir } from "../../lib/geometry.ts";
+import { clampPt, needsTidy, nearestInDirection, type Dir, type Rect } from "../../lib/geometry.ts";
 import { safeAreaInsets } from "../../lib/safeArea.ts";
 import { KEYS, readString } from "../../lib/storage.ts";
-import { canUndo, isSettled, placeTile, pruneTiles, pushUndo, setBounds, setFocus, useCanvas } from "../../state/canvas.ts";
-import { useGame } from "../../state/game.ts";
+import { canUndo, clearUnder, isSettled, placeTile, pruneTiles, pushUndo, setBounds, setFocus, useCanvas } from "../../state/canvas.ts";
+import { jarActive, useGame } from "../../state/game.ts";
 import { useUi } from "../../state/ui.ts";
 import { BroomIcon, CloseIcon, MoreIcon, TidyIcon, UndoIcon } from "../../components/Icons.tsx";
 import { GhostDemo } from "../../components/GhostDemo.tsx";
@@ -15,17 +16,23 @@ import { clearCanvas, clearSelection, combineSelection, doUndo, mergeTiles, remo
 import { Snackbar } from "../shell/Toasts.tsx";
 import { CanvasTile } from "./CanvasTile.tsx";
 import { layoutEls } from "./layout.ts";
+import { NightJar } from "./NightJar.tsx";
 
 const ARROWS: Record<string, Dir> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
-function useCanvasMeasure(ref: React.RefObject<HTMLDivElement | null>) {
+/**
+ * `jar`: the Night Jar is on the workbench. Its box is then an obstacle like the toolbar, one
+ * that Tidy lays its rows around, and the tiles resting where it appears move out from under it.
+ */
+function useCanvasMeasure(ref: React.RefObject<HTMLDivElement | null>, jar: boolean) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     layoutEls.canvas = el;
-    const measure = () => {
+    /** Measures the workbench. Returns the jar's box in canvas coordinates, with the toolbar's 6 px of clearance (null: no jar, or nothing to measure). */
+    const measure = (): Rect | null => {
       const r = el.getBoundingClientRect();
-      if (r.width < 10 || r.height < 10) return;
+      if (r.width < 10 || r.height < 10) return null;
       const safe = safeAreaInsets();
       const vw = document.documentElement.clientWidth;
       const vh = document.documentElement.clientHeight;
@@ -45,12 +52,21 @@ function useCanvasMeasure(ref: React.RefObject<HTMLDivElement | null>) {
       const obstacles = tools
         ? [{ x: tools.left - r.left - 6, y: tools.top - r.top + lift - 6, w: tools.width + 12, h: tools.height + 12 }]
         : [];
+      // The Night Jar (NightJar.tsx), where it shows: tiles keep out from under it too.
+      // (No box where the style sheet does not draw it: a phone on its side, too short for it.)
+      const j = jar ? el.querySelector<HTMLElement>(".night-jar")?.getBoundingClientRect() : undefined;
+      const jarBox = j && j.width > 0 ? { x: j.left - r.left - 6, y: j.top - r.top - 6, w: j.width + 12, h: j.height + 12 } : null;
+      if (jarBox) obstacles.push(jarBox);
       // The on-screen keyboard shrinks the viewport while searching: don't reflow tiles.
       const typing = document.activeElement instanceof HTMLInputElement;
-      setBounds(bounds, T, obstacles, typing);
+      setBounds(bounds, T, obstacles, typing, jarBox ? [jarBox] : []);
+      return jarBox;
     };
-    measure();
-    const ro = new ResizeObserver(measure);
+    // The jar has just appeared (the 25th element, or the load of a bigger lab): a tile that
+    // was resting there first moves out from under it.
+    const jarBox = measure();
+    if (jarBox) clearUnder(jarBox);
+    const ro = new ResizeObserver(() => void measure());
     ro.observe(el);
     const onBlur = () => setTimeout(measure, 350);
     document.addEventListener("focusout", onBlur);
@@ -59,7 +75,7 @@ function useCanvasMeasure(ref: React.RefObject<HTMLDivElement | null>) {
       document.removeEventListener("focusout", onBlur);
       if (layoutEls.canvas === el) layoutEls.canvas = null;
     };
-  }, [ref]);
+  }, [ref, jar]);
 }
 
 function EmptyHint() {
@@ -156,8 +172,9 @@ export function Workbench() {
   const hasBounds = useCanvas((s) => !!s.bounds);
   const ready = useGame((s) => s.status === "ready");
   const owned = useGame((s) => s.owned);
+  const jar = useGame(jarActive);
   const [moveMode, setMoveMode] = useState(false);
-  useCanvasMeasure(canvasRef);
+  useCanvasMeasure(canvasRef, jar);
 
   // Persisted tiles may reference elements this player doesn't own (reset / other player).
   const pruned = useRef(false);
@@ -253,6 +270,7 @@ export function Workbench() {
         ref={canvasRef}
         className="canvas"
         data-testid="canvas"
+        data-jar={jar ? "" : undefined}
         aria-label="Workbench"
         onPointerDown={(e) => {
           if (e.target === e.currentTarget && useCanvas.getState().selection.length) clearSelection();
@@ -270,6 +288,7 @@ export function Workbench() {
             Move mode: arrows to nudge, Enter to finish
           </div>
         )}
+        {jar && <NightJar />}
         <div className="canvas-bottom">
           <Snackbar />
           <SelectionPill />

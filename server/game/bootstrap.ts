@@ -13,6 +13,7 @@ import { SAVE_LAB, armOf } from "./arm.ts";
 import { challengeStats, dailyChallenge, resolveDay } from "./challenges.ts";
 import { toElementDTO, toLibraryEntry } from "./dto.ts";
 import { forgetsFor, noteForgetful } from "./forgetful.ts";
+import { jarFor } from "./jar.ts";
 import {
   claimLegacyPlayer,
   countFirsts,
@@ -180,7 +181,10 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
   // `school` is set when that network counts as a school today (cached a minute; never throws).
   // "Not saved" (server/game/forgetful.ts): `forgets` is asked only for a player this request
   // created (cached ten minutes per network; never throws, and false while the experiment is off).
-  const [lib, firsts, known, challenge, chStats, recent, school, forgets] = await Promise.all([
+  // The Night Jar (server/game/jar.ts): `jar` is the state of the player's jar in its treatment
+  // arm, read with the jar's off switch in one statement. The control arm runs no query. Never
+  // throws: a failed read sends no jar for this load.
+  const [lib, firsts, known, challenge, chStats, recent, school, forgets, jar] = await Promise.all([
     libraryWithStarters(),
     countFirsts(playerId),
     knownCount(),
@@ -197,6 +201,7 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     recentElements(),
     schoolFor(today, ip),
     created ? forgetsFor(ip) : false,
+    jarFor(player),
     touchPlayer(playerId, today, { standalone: body.hint?.standalone, entry: body.hint?.entry, net: ip, ...(body.refresh ? { refresh: true } : {}) }),
   ]);
 
@@ -217,6 +222,8 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     ...(school ? { school } : {}),
     // The arm is a pure function of the id, sent on every response while the experiment runs.
     ...(SAVE_LAB.enabled ? { saveLab: { arm: armOf(player.public_id, SAVE_LAB.digit), ...(forgets ? { forgets: true as const } : {}) } } : {}),
+    // Treatment arm only, and not while the jar is switched off: without the field there is no jar.
+    ...(jar ? { jar } : {}),
   };
   if (!body.refresh) {
     // After the response: the daily stat for a load that showed the chip, and the lazy sweep of

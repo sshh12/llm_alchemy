@@ -8,16 +8,21 @@
 // Taps spawn (library) or select (canvas). Hold + release opens quick actions.
 // While a drag is active, a non-passive touchmove listener cancels scrolling, and all
 // visual motion is written through TilePose (no React renders per frame).
+//
+// Where a drag ends decides what it does (dropKind.ts): over the library, on a merge target,
+// over the Night Jar's round orb (only on a page that has one: the tile springs back and its
+// element is offered to the jar), or on the workbench.
 import { create } from "zustand";
 import type { ElementId } from "../../../shared/api.ts";
 import { clampPt, dist, magnetOffset, MERGE_RADIUS, trackTarget, type Candidate, type Pt } from "../../lib/geometry.ts";
 import { haptic } from "../../lib/haptics.ts";
 import { playSound } from "../../lib/sound.ts";
 import { SPRING } from "../../lib/spring.ts";
-import { bringToFront, isSettled, placeTile, pushUndo, setSelection, useCanvas } from "../../state/canvas.ts";
+import { bringToFront, clearOfJar, isSettled, placeTile, pushUndo, setSelection, useCanvas } from "../../state/canvas.ts";
 import { openDetails, useUi } from "../../state/ui.ts";
-import { collapseShelf, dropNewTile, mergeTiles, removeTile, spawnElement, tapTile } from "./actions.ts";
-import { canvasRect, overLibrary, toCanvas } from "./layout.ts";
+import { collapseShelf, dropNewTile, dropOnJar, mergeTiles, removeTile, spawnElement, stackOnJar, tapTile } from "./actions.ts";
+import { dropKind, targetOverJar } from "./dropKind.ts";
+import { canvasRect, layoutEls, overJar, overLibrary, toCanvas } from "./layout.ts";
 import { held, poses, TilePose } from "./poses.ts";
 
 export type PressMode = "shelf-x" | "shelf-y" | "rail" | "canvas";
@@ -65,6 +70,10 @@ interface Session {
   targetSince: number;
   gathered: string[];
   overLibrary: boolean;
+  /** The pointer is over the Night Jar's round orb (never on a page without one). */
+  overJar: boolean;
+  /** The jar is lit (data-over): a release now would go to it. */
+  jarLit: boolean;
   raf: number;
   shift: boolean;
 }
@@ -126,6 +135,8 @@ function begin(e: React.PointerEvent<HTMLElement>, source: Source, mode: PressMo
     targetSince: 0,
     gathered: [],
     overLibrary: false,
+    overJar: false,
+    jarLit: false,
     raf: 0,
     shift: e.shiftKey,
   };
@@ -280,6 +291,12 @@ function frame(final = false): void {
     useUi.setState({ shelfDropActive: over && s.source.kind === "canvas" });
   }
 
+  // The pointer is over the Night Jar's round orb (layout.ts). A release there goes to the jar,
+  // unless the tile's centre is on another tile: that is a merge, here as anywhere (dropKind.ts).
+  // So merge tracking stays on over the jar, but only for a tile the release would merge with
+  // (targetOverJar), and either that tile is lit or the jar, never both.
+  s.overJar = !over && overJar(s.x, s.y);
+
   const insideCanvas = !!rect && s.x >= rect.left && s.x <= rect.right && s.y >= rect.top && s.y <= rect.bottom;
   const stackSize = 1 + s.gathered.length;
   let target: { uid: string; d: number } | null = null;
@@ -287,6 +304,13 @@ function frame(final = false): void {
     const exclude = new Set([...(s.source.kind === "canvas" ? [s.source.uid] : []), ...s.gathered]);
     const candidates: Candidate[] = tiles.filter((t) => isSettled(t) && !exclude.has(t.uid)).map((t) => ({ uid: t.uid, x: t.x, y: t.y }));
     target = trackTarget(local, candidates, T, s.target);
+    if (s.overJar) target = targetOverJar(target, T);
+  }
+  const lit = s.overJar && !target;
+  if (lit !== s.jarLit) {
+    s.jarLit = lit;
+    layoutEls.jar?.toggleAttribute("data-over", lit);
+    if (lit) haptic("lock");
   }
   if ((target?.uid ?? null) !== s.target) {
     if (s.target) poses.get(s.target)?.el?.removeAttribute("data-target");
@@ -298,8 +322,10 @@ function frame(final = false): void {
     }
   }
 
-  // Gather: hover a target steadily to pick it up into the stack (3–4 input merges).
-  if (!final && s.target && now - s.targetSince >= GATHER_MS && s.speed < GATHER_SPEED && stackSize + 1 <= MAX_INPUTS) {
+  // Gather: hover a target steadily to pick it up into the stack (3–4 input merges). Not over
+  // the jar: a hand that holds still there is aiming at the jar, and the tile under the dragged
+  // one must stay the target, so that letting go merges the two.
+  if (!final && !s.overJar && s.target && now - s.targetSince >= GATHER_MS && s.speed < GATHER_SPEED && stackSize + 1 <= MAX_INPUTS) {
     gather(s.target);
   }
 
@@ -425,6 +451,7 @@ function endVisuals(sess: Session): void {
   sess.pose?.s.to(1, SPRING.settle);
   sess.pose?.lift.to(0, SPRING.settle);
   useUi.setState({ shelfDropActive: false });
+  if (sess.jarLit) layoutEls.jar?.removeAttribute("data-over");
   useDrag.setState({ ghost: null, source: null, stack: 1 });
 }
 
@@ -454,18 +481,22 @@ function drop(sess: Session): void {
   if (sourceUid) held.delete(sourceUid);
   for (const g of sess.gathered) held.delete(g);
 
+  const mergeHit = !!target && dist(raw, target) < MERGE_RADIUS * T;
+  const kind = dropKind({ overLibrary: overLib, overJar: sess.overJar, gathered: sess.gathered.length, mergeHit, insideCanvas });
+
   // 1) Released over the library: put a canvas tile away / cancel a library drag.
-  if (overLib) {
+  if (kind === "library") {
     releaseGathered(sess.gathered);
     if (sourceUid) removeTile(sourceUid, true);
     return;
   }
 
   const stack = [...(sourceUid ? [sourceUid] : []), ...sess.gathered];
-  const mergeHit = !!target && dist(raw, target) < MERGE_RADIUS * T;
 
-  // 2) Merge into the locked target, or merge a gathered stack where it was released.
-  if (mergeHit || (sess.gathered.length > 0 && insideCanvas)) {
+  // 2) Merge into the locked target (also when the pointer is over the Night Jar: the merge
+  // wins), or merge a gathered stack where it was released. The result of a stack comes to rest
+  // there, so that point keeps clear of the jar; a target already rests clear of it.
+  if (kind === "merge") {
     pushUndo();
     if (sess.source.kind === "library") {
       const at = bounds ? clampPt(raw, bounds, T) : raw;
@@ -473,12 +504,25 @@ function drop(sess: Session): void {
       if (!uid) return;
       stack.unshift(uid);
     }
-    const at = mergeHit && target ? { x: target.x, y: target.y } : bounds ? clampPt(raw, bounds, T) : raw;
+    const at = mergeHit && target ? { x: target.x, y: target.y } : bounds ? clearOfJar(clampPt(raw, bounds, T)) : raw;
     void mergeTiles(mergeHit && target ? [...stack, target.uid] : stack, at, { snapshot: false });
     return;
   }
 
-  // 3) Place on the canvas (clamped; neighbours make room).
+  // 3) Released over the Night Jar's orb, on no other tile: nothing is used up. A workbench tile
+  // springs back to where it was and a library drag ends. A single tile's element is offered to
+  // the jar; a gathered stack is told that the jar takes one element.
+  if (kind === "jar" || kind === "back") {
+    releaseGathered(sess.gathered);
+    if (sourceUid && sess.origin) sess.pose?.moveTo(sess.origin, SPRING.settle);
+    const elementId = sess.source.kind === "library" ? sess.source.elementId : tiles.find((t) => t.uid === sourceUid)?.elementId;
+    if (kind === "back") stackOnJar();
+    else if (elementId) dropOnJar(elementId);
+    return;
+  }
+
+  // 4) Place on the canvas (clamped; neighbours make room, and a tile out of the library keeps
+  // clear of the jar as a moved one does: dropNewTile, placeTile).
   if (!bounds) return;
   const at = clampPt(raw, bounds, T);
   if (sess.source.kind === "library") {

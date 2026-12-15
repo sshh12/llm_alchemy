@@ -275,6 +275,30 @@ describe("lab key limits", () => {
   });
 });
 
+describe("the Night Jar's limit", () => {
+  const now = Date.parse("2026-12-16T18:00:00Z");
+
+  it("allows 20 jar actions an hour per player, and stops the 21st", async () => {
+    expect(LIMITS.jarPlayer).toEqual({ name: "jar.player", limit: 20, windowMs: HOUR });
+    const action = { limit: LIMITS.jarPlayer, subject: "p1" };
+    for (let i = 0; i < 20; i++) expect(await hit([action], now)).toEqual({ ok: true });
+    expect(await hit([action], now)).toMatchObject({ ok: false, limit: LIMITS.jarPlayer });
+    await expect(enforce([action], now)).rejects.toMatchObject({ status: 429, code: "rate_limited", extra: { limit: "jar.player" } });
+    // Another player is not affected, and the next hour starts fresh.
+    expect(await hit([{ ...action, subject: "p2" }], now)).toEqual({ ok: true });
+    expect(await hit([action], now + HOUR)).toEqual({ ok: true });
+    expect(stat("denied:jar.player", now)).toBe(2);
+  });
+
+  it("is a limit of its own: it shares no counter with combining or the model", () => {
+    const key = counterKey(LIMITS.jarPlayer, "p1", now);
+    expect(key).toBe(`rl:jar.player:p1:${Math.floor(now / HOUR)}`);
+    for (const [name, limit] of Object.entries(LIMITS)) {
+      if (name !== "jarPlayer") expect(counterKey(limit, "p1", now), name).not.toBe(key);
+    }
+  });
+});
+
 describe("bumpStat", () => {
   it("adds to a per-UTC-day key kept 90 days", async () => {
     const now = Date.parse("2026-11-22T20:00:00Z");
@@ -286,6 +310,13 @@ describe("bumpStat", () => {
     // statKey names the same row, for readers of a stat (imageCapToday).
     expect(statKey("fizzle:validation", now)).toBe(key);
     expect(statKey("neh:reask", now - DAY)).toBe(`stat:neh:reask:${Math.floor(now / DAY) - 1}`);
+  });
+
+  it("keeps the Night Jar's four stats under their own keys", async () => {
+    const now = Date.parse("2026-12-16T18:00:00Z");
+    for (const name of ["jar:set", "jar:opened", "jar:refused", "jar:short", "jar:set"]) await bumpStat(name, 1, now);
+    expect([stat("jar:set", now), stat("jar:opened", now), stat("jar:refused", now), stat("jar:short", now)]).toEqual([2, 1, 1, 1]);
+    expect(statKey("jar:set", now)).toBe(`stat:jar:set:${Math.floor(now / DAY)}`);
   });
 });
 

@@ -1,13 +1,21 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { latencyBand, type BootstrapResponse, type CombineResponse, type DailyChallengeDTO, type ElementDTO, type Tier } from "../../shared/api.ts";
+import { latencyBand, type BootstrapResponse, type CombineResponse, type DailyChallengeDTO, type ElementDTO, type JarState, type LibraryEntry, type Tier } from "../../shared/api.ts";
 import { localDay } from "../../shared/dates.ts";
 import { ApiFailure, setTransport } from "../lib/api.ts";
+import { NO_SAVE_LAB, type SaveLabState } from "../lib/saveLab.ts";
 import {
   applyCombine,
+  applyJar,
   applySchoolWall,
   bootGame,
   classifyEntry,
+  hideJar,
   isFirstDiscoverer,
+  isFresh,
+  jarActive,
+  labSavedHere,
+  refreshForJar,
+  refreshGame,
   refreshIfNewDay,
   retryDelayMs,
   shouldRetryBoot,
@@ -509,5 +517,348 @@ describe("combine answers", () => {
     // The same answer from a server from before `first`: no seal, as before.
     applyCombine(answer(MUD, { newForPlayer: true }));
     expect(useGame.getState().owned[MUD.id]).toMatchObject({ first: false });
+  });
+});
+
+describe("the night jar", () => {
+  const el = (id: string, name: string): ElementDTO => ({
+    id,
+    name,
+    emoji: null,
+    img: `/img/${id}.webp`,
+    art: "ready",
+    description: null,
+    notable: false,
+    depth: 2,
+    rarity: "common",
+    starter: false,
+  });
+  const entry = (e: ElementDTO, first = false): LibraryEntry => ({ ...e, discoveredAt: "2026-12-16T09:00:00.000Z", first });
+  const STEAM = el("10", "Steam");
+  const MUD = el("11", "Mud");
+  const LAVA = el("12", "Lava");
+  const GEYSER = el("20", "Geyser");
+  const CLOUD = el("21", "Cloud");
+  const RAIN = el("22", "Rain");
+  const EMPTY: JarState = { planted: null, setDay: null };
+  const GROWING: JarState = { planted: STEAM, setDay: "2026-12-16" };
+  const STATS = { known: 100, mine: 30, firsts: 2, challengesCompleted: 4, streak: { current: 2, best: 5 } };
+
+  /** A page load: fresh modules, answered with `res`. */
+  async function load(res: BootstrapResponse) {
+    vi.resetModules();
+    const api = await import("../lib/api.ts");
+    const game = await import("./game.ts");
+    api.setTransport(async () => jsonResponse(res));
+    await game.bootGame();
+    expect(game.useGame.getState().status).toBe("ready");
+    return { game, api };
+  }
+
+  /** A ready game on this module instance, owning Steam, with `jar` and today's challenge (Mud easy, Lava hard). */
+  function ready(jar: JarState | null, mine = 30): void {
+    const target = (tier: Tier, element: ElementDTO) => ({ tier, element, steps: 1, completed: false });
+    useGame.setState({
+      status: "ready",
+      player: PLAYER,
+      day: localDay(),
+      elements: { [STEAM.id]: STEAM },
+      owned: { [STEAM.id]: { discoveredAt: "2026-12-01T00:00:00.000Z", first: false } },
+      stats: { ...STATS, mine },
+      challenge: { day: localDay(), targets: [target("easy", MUD), target("hard", LAVA)] },
+      history: [],
+      saveLab: NO_SAVE_LAB,
+      jar,
+    });
+  }
+
+  it("has no jar until the server sends one: the control arm, an older server, the jar switched off", async () => {
+    const { game } = await load(bootResponse({ stats: STATS }));
+    expect(game.useGame.getState().jar).toBeNull();
+    expect(game.jarActive(game.useGame.getState())).toBe(false);
+  });
+
+  it("takes the empty jar and the growing jar from bootstrap", async () => {
+    const empty = await load(bootResponse({ stats: STATS, jar: EMPTY }));
+    expect(empty.game.useGame.getState().jar).toEqual(EMPTY);
+    expect(empty.game.jarActive(empty.game.useGame.getState())).toBe(true);
+    const growing = await load(bootResponse({ stats: STATS, jar: GROWING }));
+    expect(growing.game.useGame.getState().jar).toEqual(GROWING);
+    // The planted element is in the catalog, so its picture can be drawn and its art kept current.
+    expect(growing.game.useGame.getState().elements[STEAM.id]).toEqual(STEAM);
+  });
+
+  it("reads a jar that is not one as the empty jar, and nothing as no jar", async () => {
+    const odd = await load(bootResponse({ stats: STATS, jar: {} as JarState }));
+    expect(odd.game.useGame.getState().jar).toEqual(EMPTY);
+    const none = await load(bootResponse({ stats: STATS, jar: null as unknown as JarState }));
+    expect(none.game.useGame.getState().jar).toBeNull();
+  });
+
+  it("is on the workbench from 25 elements, once the game is ready", () => {
+    ready(EMPTY, 24);
+    expect(jarActive(useGame.getState())).toBe(false);
+    ready(EMPTY, 25);
+    expect(jarActive(useGame.getState())).toBe(true);
+    useGame.setState({ status: "booting" });
+    expect(jarActive(useGame.getState())).toBe(false);
+    ready(null, 400);
+    expect(jarActive(useGame.getState())).toBe(false);
+  });
+
+  describe("on a computer that forgets its lab", () => {
+    const lab = (forgets: boolean, saved: boolean, arm: SaveLabState["arm"]): SaveLabState => ({ arm, forgets, saved, entered: false });
+    const ARMS: SaveLabState["arm"][] = ["treatment", "control", null];
+
+    it("is not on the workbench while the lab is not saved, in either Not saved arm", () => {
+      for (const jar of [EMPTY, GROWING]) {
+        for (const arm of ARMS) {
+          ready(jar);
+          // The four combinations of "this computer forgets" and "this lab is saved here".
+          useGame.setState({ saveLab: lab(false, false, arm) });
+          expect(jarActive(useGame.getState()), `${arm}: never flagged`).toBe(true);
+          useGame.setState({ saveLab: lab(false, true, arm) });
+          expect(jarActive(useGame.getState()), `${arm}: never flagged, saved`).toBe(true);
+          useGame.setState({ saveLab: lab(true, false, arm) });
+          expect(jarActive(useGame.getState()), `${arm}: forgets, not saved`).toBe(false);
+          useGame.setState({ saveLab: lab(true, true, arm) });
+          expect(jarActive(useGame.getState()), `${arm}: forgets, saved`).toBe(true);
+        }
+      }
+    });
+
+    it("keeps the server's jar unseen from the load that is told so, and shows it once the lab is saved", async () => {
+      for (const arm of ["treatment", "control"] as const) {
+        const { game } = await load(bootResponse({ stats: STATS, jar: GROWING, saveLab: { arm, forgets: true } }));
+        expect(game.useGame.getState().jar).toEqual(GROWING);
+        expect(game.jarActive(game.useGame.getState()), arm).toBe(false);
+        // The type-back check passed (the Save card): the jar is there at once, with no reload.
+        game.labSavedHere();
+        expect(game.jarActive(game.useGame.getState()), arm).toBe(true);
+      }
+    });
+
+    it("has the jar on a computer that was never flagged, whatever the arm", async () => {
+      for (const saveLab of [{ arm: "treatment" }, { arm: "control" }, undefined] as const) {
+        const { game } = await load(bootResponse({ stats: STATS, jar: EMPTY, ...(saveLab ? { saveLab } : {}) }));
+        expect(game.jarActive(game.useGame.getState())).toBe(true);
+      }
+    });
+
+    it("loses the jar when a refresh says the computer forgets, and still needs the 25 elements once saved", async () => {
+      ready(EMPTY);
+      useGame.setState({ day: "2000-01-01" });
+      setTransport(async () => jsonResponse(bootResponse({ stats: STATS, jar: EMPTY, saveLab: { arm: "control", forgets: true } })));
+      await refreshIfNewDay();
+      expect(useGame.getState().jar).toEqual(EMPTY);
+      expect(jarActive(useGame.getState())).toBe(false);
+      labSavedHere();
+      expect(jarActive(useGame.getState())).toBe(true);
+      useGame.setState((s) => ({ stats: { ...s.stats, mine: 24 } }));
+      expect(jarActive(useGame.getState())).toBe(false);
+    });
+  });
+
+  it("a planting answer sets the growing jar and adds its one element to the library", () => {
+    ready(EMPTY);
+    const added = applyJar(GROWING, [entry(GEYSER)]);
+    const s = useGame.getState();
+    expect(added.map((e) => e.id)).toEqual([GEYSER.id]);
+    expect(s.jar).toEqual(GROWING);
+    expect(s.owned[GEYSER.id]).toEqual({ discoveredAt: "2026-12-16T09:00:00.000Z", first: false });
+    expect(s.elements[GEYSER.id]).toMatchObject({ name: "Geyser", art: "ready" });
+    expect(s.stats.mine).toBe(31);
+    expect(isFresh(GEYSER.id)).toBe(true); // its library tile arrives with a pop, like any discovery
+  });
+
+  it("an opening answer empties the jar and adds up to three elements", () => {
+    ready(GROWING);
+    const added = applyJar(EMPTY, [entry(GEYSER), entry(CLOUD), entry(RAIN)]);
+    const s = useGame.getState();
+    expect(added).toHaveLength(3);
+    expect(s.jar).toEqual(EMPTY);
+    expect(Object.keys(s.owned).sort()).toEqual([STEAM.id, GEYSER.id, CLOUD.id, RAIN.id].sort());
+    expect(s.stats.mine).toBe(33);
+  });
+
+  it("is no combine and no world-first: firsts, known, the challenge, the streak and the history stay", () => {
+    ready(GROWING);
+    const before = useGame.getState();
+    // Mud is today's easy target, still open: it is simply owned.
+    applyJar(EMPTY, [entry(MUD), entry(GEYSER)]);
+    const s = useGame.getState();
+    expect(s.owned[MUD.id]).toBeDefined();
+    expect(s.challenge).toBe(before.challenge);
+    expect(s.challenge?.targets.every((t) => !t.completed)).toBe(true);
+    expect(s.history).toBe(before.history);
+    expect(s.stats).toEqual({ ...STATS, mine: 32 });
+  });
+
+  it("keeps the server's word on the gold seal without counting a first", () => {
+    ready(GROWING);
+    // Found first by this player before a reset: it comes back with its seal.
+    applyJar(EMPTY, [entry(GEYSER, true)]);
+    expect(useGame.getState().owned[GEYSER.id]?.first).toBe(true);
+    expect(useGame.getState().stats.firsts).toBe(STATS.firsts);
+  });
+
+  it("counts an element once: one this screen already has, or one the answer lists twice", () => {
+    ready(GROWING);
+    const added = applyJar(EMPTY, [entry(STEAM), entry(GEYSER), entry(GEYSER)]);
+    expect(added.map((e) => e.id)).toEqual([GEYSER.id]);
+    expect(useGame.getState().stats.mine).toBe(31);
+    // The first discovery date of the element already here is kept.
+    expect(useGame.getState().owned[STEAM.id]?.discoveredAt).toBe("2026-12-01T00:00:00.000Z");
+  });
+
+  it("an answer that gives nothing only sets the jar", () => {
+    ready(EMPTY);
+    const before = useGame.getState();
+    expect(applyJar(EMPTY, [])).toEqual([]);
+    expect(useGame.getState().owned).toBe(before.owned);
+    expect(useGame.getState().stats).toBe(before.stats);
+    expect(useGame.getState().jar).toEqual(EMPTY);
+  });
+
+  it("leaves the workbench when a request says the jar is switched off", () => {
+    ready(GROWING);
+    hideJar();
+    expect(useGame.getState().jar).toBeNull();
+    expect(jarActive(useGame.getState())).toBe(false);
+  });
+
+  it("a new day's refresh follows the server: the jar comes, changes and goes", async () => {
+    const refresh = async (res: BootstrapResponse) => {
+      useGame.setState({ day: "2000-01-01" });
+      setTransport(async () => jsonResponse(res));
+      await refreshIfNewDay();
+      expect(useGame.getState().day).toBe(localDay());
+    };
+    ready(null);
+    await refresh(bootResponse({ stats: STATS, jar: GROWING }));
+    expect(useGame.getState().jar).toEqual(GROWING);
+    await refresh(bootResponse({ stats: STATS, jar: EMPTY }));
+    expect(useGame.getState().jar).toEqual(EMPTY);
+    // Switched off while the tab was open.
+    await refresh(bootResponse({ stats: STATS }));
+    expect(useGame.getState().jar).toBeNull();
+  });
+
+  it("asks again on the same day when told to, and folds in the jar and what it gave", async () => {
+    ready(EMPTY);
+    let calls = 0;
+    setTransport(async (_path, init) => {
+      calls++;
+      expect(JSON.parse(String(init.body))).toEqual({ clientDate: localDay(), refresh: true });
+      return jsonResponse(bootResponse({ stats: { ...STATS, mine: 31 }, jar: GROWING, library: [entry(STEAM), entry(GEYSER)] }));
+    });
+    // The same day: the new-day check does nothing, a direct refresh asks.
+    await refreshIfNewDay();
+    expect(calls).toBe(0);
+    expect(await refreshGame()).toBe(true);
+    expect(calls).toBe(1);
+    const s = useGame.getState();
+    expect(s.jar).toEqual(GROWING);
+    expect(s.owned[GEYSER.id]).toBeDefined();
+    expect(s.stats.mine).toBe(31);
+  });
+
+  it("a refresh that fails, or answers for another player, keeps the jar on screen", async () => {
+    ready(GROWING);
+    setTransport(async () => jsonResponse({ error: "unauthorized", message: "no" }, 401));
+    expect(await refreshGame()).toBe(false);
+    expect(useGame.getState().jar).toEqual(GROWING);
+    setTransport(async () => jsonResponse(bootResponse({ player: { ...PLAYER, id: "someone-else" }, jar: EMPTY })));
+    expect(await refreshGame()).toBe(false);
+    expect(useGame.getState().jar).toEqual(GROWING);
+  });
+
+  it("a refresh asked before a jar answer never puts the older jar back", async () => {
+    ready(GROWING);
+    let answer!: (r: Response) => void;
+    setTransport(() => new Promise<Response>((resolve) => (answer = resolve)));
+    const refreshed = refreshGame();
+    // The jar is opened while the refresh is out: its answer is the newer word.
+    applyJar(EMPTY, [entry(GEYSER)]);
+    answer(jsonResponse(bootResponse({ stats: STATS, jar: GROWING, library: [entry(STEAM)] })));
+    expect(await refreshed).toBe(true);
+    expect(useGame.getState().jar).toEqual(EMPTY);
+    expect(useGame.getState().owned[GEYSER.id]).toBeDefined();
+    // The answer counted the library before the jar gave Geyser: the count on screen is kept.
+    expect(useGame.getState().stats.mine).toBe(31);
+    // The same for a jar that was hidden meanwhile.
+    ready(GROWING);
+    const again = refreshGame();
+    hideJar();
+    answer(jsonResponse(bootResponse({ stats: STATS, jar: GROWING })));
+    await again;
+    expect(useGame.getState().jar).toBeNull();
+  });
+
+  describe("the re-sync after the server refused a jar request", () => {
+    it("brings what a lost reply gave: the entries that are new on this screen, once", async () => {
+      ready(EMPTY);
+      let calls = 0;
+      setTransport(async (_path, init) => {
+        calls++;
+        expect(JSON.parse(String(init.body))).toEqual({ clientDate: localDay(), refresh: true });
+        return jsonResponse(bootResponse({ stats: { ...STATS, mine: 31 }, jar: GROWING, library: [entry(STEAM), entry(GEYSER)] }));
+      });
+      const first = await refreshForJar();
+      expect(first.added.map((e) => e.id)).toEqual([GEYSER.id]);
+      expect(first.mineBefore).toBe(30);
+      const s = useGame.getState();
+      expect(s.jar).toEqual(GROWING);
+      expect(s.owned[GEYSER.id]).toEqual({ discoveredAt: "2026-12-16T09:00:00.000Z", first: false });
+      expect(s.stats.mine).toBe(31);
+      expect(isFresh(GEYSER.id)).toBe(true); // its library tile arrives with a pop, like any discovery
+      // The screen has it now: the same answer brings nothing a second time.
+      const second = await refreshForJar();
+      expect(calls).toBe(2);
+      expect(second).toEqual({ added: [], mineBefore: 31 });
+    });
+
+    it("brings the three of a lost opening, and nothing when the library is the one on screen", async () => {
+      ready(GROWING);
+      setTransport(async () => jsonResponse(bootResponse({ stats: { ...STATS, mine: 33 }, jar: EMPTY, library: [entry(STEAM), entry(GEYSER), entry(CLOUD), entry(RAIN)] })));
+      expect((await refreshForJar()).added.map((e) => e.name)).toEqual(["Geyser", "Cloud", "Rain"]);
+      expect(useGame.getState().jar).toEqual(EMPTY);
+      ready(GROWING);
+      setTransport(async () => jsonResponse(bootResponse({ stats: STATS, jar: GROWING, library: [entry(STEAM)] })));
+      expect(await refreshForJar()).toEqual({ added: [], mineBefore: 30 });
+    });
+
+    it("brings nothing when the refresh fails, answers for another player, or one is already out", async () => {
+      ready(GROWING);
+      setTransport(async () => jsonResponse({ error: "unauthorized", message: "no" }, 401));
+      expect(await refreshForJar()).toEqual({ added: [], mineBefore: 30 });
+      setTransport(async () => jsonResponse(bootResponse({ player: { ...PLAYER, id: "someone-else" }, jar: EMPTY, library: [entry(GEYSER)] })));
+      expect(await refreshForJar()).toEqual({ added: [], mineBefore: 30 });
+      expect(useGame.getState().owned[GEYSER.id]).toBeUndefined();
+      // A refresh is out (a new day's): the second one is not sent, and has nothing of its own to show.
+      let answer!: (r: Response) => void;
+      let calls = 0;
+      setTransport(() => {
+        calls++;
+        return new Promise<Response>((resolve) => (answer = resolve));
+      });
+      const out = refreshGame();
+      expect(await refreshForJar()).toEqual({ added: [], mineBefore: 30 });
+      answer(jsonResponse(bootResponse({ stats: { ...STATS, mine: 31 }, jar: GROWING, library: [entry(STEAM), entry(GEYSER)] })));
+      expect(await out).toBe(true);
+      expect(calls).toBe(1);
+      expect(useGame.getState().owned[GEYSER.id]).toBeDefined();
+    });
+
+    it("refreshGame still answers true or false, and folds the same things in", async () => {
+      ready(EMPTY);
+      // (Lava: no other test here has made it fresh.)
+      setTransport(async () => jsonResponse(bootResponse({ stats: { ...STATS, mine: 31 }, jar: GROWING, library: [entry(STEAM), entry(LAVA)] })));
+      expect(await refreshGame()).toBe(true);
+      expect(useGame.getState().owned[LAVA.id]).toBeDefined();
+      expect(useGame.getState().jar).toEqual(GROWING);
+      // A new day's refresh is quiet: no pop for what another device found.
+      expect(isFresh(LAVA.id)).toBe(false);
+    });
   });
 });

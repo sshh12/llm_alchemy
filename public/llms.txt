@@ -36,4 +36,4 @@ Play at https://alchemy.sshh.io/ (free, no account, works on phones, tablets and
 
 - Created by Shrivu Shankar: https://sshh.io (GitHub: https://github.com/sshh12)
 - Inspired by Little Alchemy by Jakub Koziol: https://littlealchemy.com
-- Recipes by OpenAI gpt-6-luna; element art by OpenAI gpt-image-2.5-flare.
+- New elements are named by OpenAI gpt-6-luna, or by gpt-5.6-luna when that one is slow; element art by OpenAI gpt-image-2.5-flare.

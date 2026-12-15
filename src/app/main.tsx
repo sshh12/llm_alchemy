@@ -6,6 +6,7 @@ import "@fontsource-variable/fraunces/soft.css";
 import "./styles/app.css";
 import "./styles/school.css";
 import "./styles/save.css";
+import "./styles/jar.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";

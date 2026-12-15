@@ -1,8 +1,9 @@
 // POST /api/player: reset progress, issue a transfer code or a lab key, or redeem one on another
-// device.
+// device; the "Your school today" wall; and the two Night Jar actions.
 import type { Context } from "@netlify/functions";
 import { z } from "zod";
 import type { PlayerResponse } from "../../src/shared/api.ts";
+import { JAR_GROWS } from "../../src/shared/jar.ts";
 import { q, t, withTx } from "../db.ts";
 import { ApiError, BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
 import { LIMITS, bumpStat, enforce } from "../ratelimit.ts";
@@ -14,8 +15,11 @@ import {
   requirePlayer,
   sessionClaims,
   sessionCookie,
+  type PlayerRow,
 } from "../session.ts";
 import { resolveDay } from "./challenges.ts";
+import { isElementId } from "./dto.ts";
+import { jarOffered, noJar, openJar, setJar } from "./jar.ts";
 import { ownedAmong, schoolWall, sweepOldNets } from "./school.ts";
 import { RESET_PAUSED_MESSAGE, labKeyFor, redeemLabKey, resetPausedByLabKey } from "./labKey.ts";
 
@@ -28,9 +32,15 @@ export const PlayerActionSchema = z.discriminatedUnion("action", [
   // cap bounds it).
   z.object({ action: z.literal("redeem-key"), words: z.array(z.string()) }),
   z.object({ action: z.literal("school"), clientDate: z.string().max(32) }),
+  z.object({ action: z.literal("jar-set"), id: z.string().refine(isElementId, "invalid element id"), clientDate: z.string().max(32) }),
+  z.object({ action: z.literal("jar-open"), clientDate: z.string().max(32) }),
 ]);
 
-/** Library back to the starters. Firsts (elements.discovered_by) and challenge history are untouched. */
+/**
+ * Library back to the starters. Firsts (elements.discovered_by) and challenge history are
+ * untouched, and so is a growing Night Jar (jars): it waits, and can be opened once the library
+ * is back at the size from which the jar shows.
+ */
 async function resetLibrary(playerId: string): Promise<void> {
   await withTx(async (c) => {
     await q(
@@ -72,6 +82,18 @@ async function markSwitchedAway(req: Request, toPlayerId: string): Promise<void>
   } catch (e) {
     console.error("[player] switched_away_at not recorded", e instanceof Error ? e.message : e);
   }
+}
+
+/**
+ * The player of a Night Jar action (server/game/jar.ts). A player outside the jar's treatment
+ * arm, and everyone while the experiment is off, gets 404 with no query and no limit charged.
+ * The jar's one limit, jar.player, counts both actions together.
+ */
+async function requireJarPlayer(req: Request): Promise<PlayerRow> {
+  const player = await requirePlayer(req);
+  if (!jarOffered(player.public_id)) throw noJar();
+  await enforce([{ limit: LIMITS.jarPlayer, subject: player.id }]);
+  return player;
 }
 
 export async function playerAction(req: Request, context: Context): Promise<Response> {
@@ -155,6 +177,24 @@ export async function playerAction(req: Request, context: Context): Promise<Resp
         firsts: wall.firsts,
         elements: wall.elements.map((e) => ({ ...e, owned: owned.has(e.id) })),
       } satisfies PlayerResponse);
+    }
+    case "jar-set": {
+      // The Night Jar: leave one of the player's elements in the empty jar, on their local day
+      // (resolved and bounded as for a combine). One new element comes out at once. A jar action
+      // is not activity: it writes no player_days row and touches no combine or model limit,
+      // budget or stat. Its daily stats are counted once the transaction has committed.
+      const player = await requireJarPlayer(req);
+      const out = await setJar(player.id, body.id, resolveDay(body.clientDate));
+      // No entry means nothing could grow from that element: nothing was stored, the jar is empty.
+      await bumpStat(out.granted.length > 0 ? "jar:set" : "jar:refused");
+      return json({ ok: true, action: "jar-set", jar: out.jar, granted: out.granted } satisfies PlayerResponse);
+    }
+    case "jar-open": {
+      // Open a jar planted on an earlier local day: up to JAR_GROWS new elements, picked now.
+      const player = await requireJarPlayer(req);
+      const out = await openJar(player.id, resolveDay(body.clientDate));
+      await Promise.all([bumpStat("jar:opened"), ...(out.granted.length < JAR_GROWS ? [bumpStat("jar:short")] : [])]);
+      return json({ ok: true, action: "jar-open", jar: out.jar, granted: out.granted } satisfies PlayerResponse);
     }
   }
 }

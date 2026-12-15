@@ -8,16 +8,19 @@
 // spam elements (one behind a quarantined recipe that the server must "heal"), challenges for
 // local today-3 .. today+3 plus legacy history days, and 6 pre-created legacy players (one per
 // Playwright project, plus one for the adopt-once journey in e2e/legacy-claim.spec.ts) with legacy
-// ids in legacy_element_map. Unknown combinations are answered
+// ids in legacy_element_map. Eight more elements are painted from the start, for the Night Jar
+// (JAR_PAIRS). Unknown combinations are answered
 // by the deterministic mock AI (server/ai/mock.ts); the seed picks combos whose mock answers
 // are new names, so "first discovery" tests stay honest.
 import "./lib/env.ts";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Tier } from "../src/shared/api.ts";
 import { addDays, localDay } from "../src/shared/dates.ts";
 import { checkName, foldKey, nameKey, titleCase } from "../src/shared/names.ts";
-import { mockCombine } from "../server/ai/mock.ts";
+import { emojiSafety, isSchoolSafe } from "../src/shared/schoolSafety.ts";
+import { mockCombine, mockPng } from "../server/ai/mock.ts";
 import { isMain, runMain } from "./lib/cli.ts";
 import { createPool } from "./lib/db.ts";
 import { REPO_ROOT } from "./lib/env.ts";
@@ -30,8 +33,9 @@ const FIXTURES = path.join(REPO_ROOT, "e2e", "fixtures.json");
 // player_days too: left behind, rows of wiped players filled the school wall's 200 slots on the
 // shared test network after several runs in one day, so the wall read no discoveries (2026-12-08).
 // forgetful_nets too ("Not saved", migration 0014), so the flagged network-days of earlier runs
-// do not pile up.
-const TABLES = ["forgetful_nets", "player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
+// do not pile up. jars too (the Night Jar, migration 0015): a jar of a wiped player is nobody's.
+// Wiping meta also removes a 'jar:off' row a test left behind, so every run starts with the jar on.
+const TABLES = ["jars", "forgetful_nets", "player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
 
 // ---------------------------------------------------------------- the world
 
@@ -40,6 +44,8 @@ interface SeedElement {
   emoji: string;
   description: string;
   notable?: boolean;
+  /** Its art is ready from the start (image_status 'ready' and a stored mock image): see JAR_PAIRS. */
+  painted?: boolean;
 }
 
 const STARTERS: SeedElement[] = [
@@ -87,6 +93,31 @@ const PAIRS: [string, string, string][] = [
   ["Mars", "Time", "Galaxy"],
 ];
 
+/**
+ * The Night Jar (server/game/jar.ts) gives only elements that already have their art, found
+ * through recipes that pair the planted element with one of the player's elements. In this
+ * world nothing is painted until a test asks for art, so these eight results are painted from
+ * the start (`painted` in ELEMENTS), each made by Time and a second element: a jar with Time in
+ * it gives Eternity whatever the library holds, and the other seven to a player who has the
+ * second element (all of them are among the first twelve results of PAIRS).
+ *
+ * They are kept out of PAIRS, so fixtures.recipes (the recipes the specs walk) is what it was,
+ * and none of the pairs is one a spec makes: Time + Time was an unknown combo no spec took (the
+ * first-discovery specs use the first ten of fixtures.unknownCombos and school-today the last
+ * five, and it sat between them), and the others pair Time with a two-step or three-step
+ * element, which no spec combines with anything unknown. fixtures.jar lists them.
+ */
+const JAR_PAIRS: [string, string, string][] = [
+  ["Time", "Time", "Eternity"],
+  ["Time", "Brick", "Ruins"],
+  ["Time", "Stone", "Sand"],
+  ["Time", "Cloud", "Season"],
+  ["Time", "Geyser", "Hot Spring"],
+  ["Time", "Storm", "Rainbow"],
+  ["Time", "Plasma", "Star"],
+  ["Time", "Metal", "Rust"],
+];
+
 /** Multi-ingredient recipes (exercise arity 3/4; not in fixtures.recipes, whose helpers combine pairs). */
 const MULTI: [string[], string][] = [
   [["Earth", "Water", "Fire"], "Planet"],
@@ -125,6 +156,15 @@ const ELEMENTS: SeedElement[] = [
   { name: "Galaxy", emoji: "🌌", description: "Billions of suns in a spiral." },
   { name: "Planet", emoji: "🌎", description: "Earth, water and fire in balance." },
   { name: "Life", emoji: "🧬", description: "Everything at once, alive." },
+  // The results of JAR_PAIRS, painted from the start. Last, so every other element keeps its id.
+  { name: "Eternity", emoji: "♾️", description: "Time without beginning or end.", painted: true },
+  { name: "Ruins", emoji: "🏚️", description: "Old walls, worn down by the years.", painted: true },
+  { name: "Sand", emoji: "🏖️", description: "Stone, ground fine by the ages.", painted: true },
+  { name: "Season", emoji: "🍂", description: "The sky's slow turn through the year.", painted: true },
+  { name: "Hot Spring", emoji: "🏞️", description: "A geyser that has calmed down.", painted: true },
+  { name: "Rainbow", emoji: "🌈", description: "What a storm leaves behind.", painted: true },
+  { name: "Star", emoji: "⭐", description: "Glowing plasma, given a billion years.", painted: true },
+  { name: "Rust", emoji: "🟧", description: "What time does to metal.", painted: true },
 ];
 
 /** Legacy spam kept only so legacy ids map somewhere; never shown or combinable. */
@@ -195,6 +235,11 @@ const starterId = (i: number) => `98000000000000000${i + 1}`;
 const elementId = (i: number) => String(1000000000000000101n + BigInt(i));
 const quarantinedId = (i: number) => String(1000000000000000901n + BigInt(i));
 const recipeId = (i: number) => String(1100000000000000001n + BigInt(i));
+/**
+ * The file name of a painted element's art (elements.image_key): 16 hex digits and ".png", as
+ * /img/<id>/<key> expects, and the same on every seed so the stored image is overwritten.
+ */
+const imageKeyFor = (name: string) => `${crypto.createHash("sha256").update(`seed-e2e:${name}`).digest("hex").slice(0, 16)}.png`;
 
 // ---------------------------------------------------------------- seeding
 
@@ -208,12 +253,14 @@ interface Row {
   status: "active" | "quarantined";
   starter: boolean;
   quarantineReason?: "review";
+  /** Set for a painted element: its art is ready under this file name. */
+  imageKey?: string;
 }
 
 function buildWorld() {
   const rows: Row[] = [
     ...STARTERS.map((e, i) => ({ id: starterId(i), name: e.name, key: nameKey(e.name), emoji: e.emoji, description: e.description, notable: false, status: "active" as const, starter: true })),
-    ...ELEMENTS.map((e, i) => ({ id: elementId(i), name: e.name, key: nameKey(e.name), emoji: e.emoji, description: e.description, notable: e.notable ?? false, status: "active" as const, starter: false })),
+    ...ELEMENTS.map((e, i) => ({ id: elementId(i), name: e.name, key: nameKey(e.name), emoji: e.emoji, description: e.description, notable: e.notable ?? false, status: "active" as const, starter: false, ...(e.painted ? { imageKey: imageKeyFor(e.name) } : {}) })),
     ...QUARANTINED.map((raw, i) => ({ id: quarantinedId(i), name: titleCase(nameKey(raw)), key: nameKey(raw), emoji: null, description: null, notable: false, status: "quarantined" as const, starter: false })),
     { id: quarantinedId(QUARANTINED.length), name: titleCase(nameKey(REVIEW)), key: nameKey(REVIEW), emoji: null, description: null, notable: false, status: "quarantined" as const, starter: false, quarantineReason: "review" as const },
   ];
@@ -230,7 +277,16 @@ function buildWorld() {
     ...PAIRS.map(([a, b, res]) => ({ ings: [a, b], result: res, status: "active" as const })),
     ...MULTI.map(([ings, res]) => ({ ings, result: res, status: "active" as const })),
     { ings: [HEAL[0], HEAL[1]], result: HEAL[2], status: "quarantined" as const },
+    // Last, so every other recipe keeps its id.
+    ...JAR_PAIRS.map(([a, b, res]) => ({ ings: [a, b], result: res, status: "active" as const })),
   ].map((r, i) => ({ ...r, id: recipeId(i), ids: sortIds(r.ings.map((n) => get(n).id)), resultId: get(r.result).id }));
+  // What the jar can give is exactly the painted elements, and each must pass the jar's filter.
+  const jarResults = new Set(JAR_PAIRS.map(([, , res]) => res));
+  for (const r of rows) {
+    if ((r.imageKey !== undefined) !== jarResults.has(r.name)) throw new Error(`${r.name}: the painted elements and the results of JAR_PAIRS must be the same`);
+    if (r.imageKey !== undefined && !(isSchoolSafe(r.name) && emojiSafety(r.emoji).ok)) throw new Error(`${r.name} would never be given by a jar: it fails the school filter`);
+  }
+  for (const [a, b] of JAR_PAIRS) if (a !== "Time" || get(b).imageKey !== undefined) throw new Error(`jar pair ${a} + ${b} must pair Time with an element a player can make`);
   const keys = new Set<string>();
   for (const r of recipes) {
     const k = r.ids.join(",");
@@ -265,6 +321,42 @@ function unknownCombos(world: ReturnType<typeof buildWorld>): string[][] {
   });
 }
 
+/** The art store's name (server/blobs.ts) as the local blob server names its directory. */
+const ART_STORE_DIR = process.platform === "win32" ? "site%3Aelement-art" : "site:element-art";
+
+/**
+ * Put the mock art of the painted elements where a local `netlify dev` serves blobs from, so
+ * /img/<id>/<key> answers for them exactly as it does for art the mock painted through
+ * /api/image: .netlify/blobs-serve/entries/<site id>/<store>/el/<id>/<key>, with the content
+ * type beside it under metadata/ (the layout of the local server in @netlify/blobs). A script has
+ * no other way in: the store's token belongs to the running server. Best effort, and it returns
+ * how many images it stored: where no local store exists yet nothing is written, and those tiles
+ * show their emoji placeholder, as any tile does whose image does not load.
+ */
+function storeLocalArt(painted: Row[]): number {
+  try {
+    const root = path.join(REPO_ROOT, ".netlify", "blobs-serve");
+    const sites = fs.existsSync(path.join(root, "entries")) ? fs.readdirSync(path.join(root, "entries")) : [];
+    const statePath = path.join(REPO_ROOT, ".netlify", "state.json");
+    const linked = fs.existsSync(statePath) ? (JSON.parse(fs.readFileSync(statePath, "utf8")) as { siteId?: string }).siteId : undefined;
+    const site = linked && sites.includes(linked) ? linked : sites.length === 1 ? sites[0] : undefined;
+    if (!site) return 0;
+    for (const r of painted) {
+      const file = ["el", r.id, r.imageKey!];
+      const data = path.join(root, "entries", site, ART_STORE_DIR, ...file);
+      const meta = path.join(root, "metadata", site, ART_STORE_DIR, ...file);
+      fs.mkdirSync(path.dirname(data), { recursive: true });
+      fs.mkdirSync(path.dirname(meta), { recursive: true });
+      fs.writeFileSync(data, mockPng(r.name));
+      fs.writeFileSync(meta, JSON.stringify({ contentType: "image/png" }));
+    }
+    return painted.length;
+  } catch (e) {
+    console.warn(`[${SCHEMA}] painted art not stored locally: ${(e as Error).message}`);
+    return 0;
+  }
+}
+
 async function seed() {
   if (process.env.DB_SCHEMA && process.env.DB_SCHEMA !== SCHEMA) {
     throw new Error(`seed-e2e only ever writes ${SCHEMA}; refusing to run with DB_SCHEMA=${process.env.DB_SCHEMA}`);
@@ -294,13 +386,15 @@ async function seed() {
       const base = Date.now() - world.rows.length * 60_000;
       await c.query(
         `INSERT INTO ${SCHEMA}.elements
-           (id, name, name_key, fold_key, emoji, description, notable, status, is_starter, depth, steps, discovered_by, source, legacy_id, enriched_at, created_at, quarantine_reason)
+           (id, name, name_key, fold_key, emoji, description, notable, status, is_starter, depth, steps, discovered_by, source, legacy_id, enriched_at, created_at, quarantine_reason,
+            image_status, image_key)
          SELECT u.id, u.name, u.key, u.fold, u.emoji, u.descr, u.notable, u.status, u.starter, u.depth, u.steps, u.by,
                 'seed', NULL,
-                CASE WHEN u.status = 'active' THEN now() END, u.created_at, u.reason
+                CASE WHEN u.status = 'active' THEN now() END, u.created_at, u.reason,
+                CASE WHEN u.image_key IS NULL THEN 'none' ELSE 'ready' END, u.image_key
          FROM unnest($1::INT8[], $2::STRING[], $3::STRING[], $4::STRING[], $5::STRING[], $6::STRING[], $7::BOOL[], $8::STRING[],
-                     $9::BOOL[], $10::INT4[], $11::INT4[], $12::INT8[], $13::TIMESTAMPTZ[], $14::STRING[])
-           AS u(id, name, key, fold, emoji, descr, notable, status, starter, depth, steps, by, created_at, reason)`,
+                     $9::BOOL[], $10::INT4[], $11::INT4[], $12::INT8[], $13::TIMESTAMPTZ[], $14::STRING[], $15::STRING[])
+           AS u(id, name, key, fold, emoji, descr, notable, status, starter, depth, steps, by, created_at, reason, image_key)`,
         [
           world.rows.map((r) => r.id),
           world.rows.map((r) => r.name),
@@ -316,6 +410,7 @@ async function seed() {
           world.rows.map((r) => firstBy.get(r.name) ?? null),
           world.rows.map((_, i) => new Date(base + i * 60_000).toISOString()),
           world.rows.map((r) => r.quarantineReason ?? null),
+          world.rows.map((r) => r.imageKey ?? null),
         ],
       );
 
@@ -385,6 +480,10 @@ async function seed() {
       c.release();
     }
 
+    // The painted elements' images, once their rows are committed.
+    const painted = world.rows.filter((r) => r.imageKey !== undefined);
+    const stored = storeLocalArt(painted);
+
     // ---------------------------------------------------------------- fixtures.json
     const pairRecipes = PAIRS.map(([a, b, result]) => ({ ingredients: [a, b], result }));
     const starterNames = new Set(STARTERS.map((s) => s.name));
@@ -414,6 +513,12 @@ async function seed() {
       })),
       recipes: pairRecipes,
       multiRecipes: MULTI.map(([ingredients, result]) => ({ ingredients, result })),
+      /**
+       * The Night Jar: the painted results a jar with `planted` in it can give in a freshly seeded
+       * world, each with the pair that makes it. The second ingredient must be in the player's
+       * library for the result to come out. Art that tests paint later adds to what a jar can give.
+       */
+      jar: { planted: "Time", recipes: JAR_PAIRS.map(([a, b, result]) => ({ ingredients: [a, b], result })) },
       /** Known recipe whose stored result is quarantined: combining it must re-roll (mock AI). */
       healCombo: { ingredients: [HEAL[0], HEAL[1]], quarantinedResult: titleCase(nameKey(HEAL[2])) },
       unknownCombos: unknownCombos(world),
@@ -452,7 +557,7 @@ async function seed() {
     fs.writeFileSync(FIXTURES, `${JSON.stringify(fixtures, null, 2)}\n`);
     const active = world.rows.filter((r) => r.status === "active").length;
     console.log(
-      `[${SCHEMA}] seeded ${active} active + ${world.rows.length - active} quarantined elements, ${world.recipes.length} recipes, ` +
+      `[${SCHEMA}] seeded ${active} active (${painted.length} painted, ${stored} images stored locally) + ${world.rows.length - active} quarantined elements, ${world.recipes.length} recipes, ` +
         `${LEGACY_DAYS.length + 7} challenge days, ${LEGACY_USERS.length} legacy players, ${fixtures.unknownCombos.length} unknown combos; wrote ${path.relative(REPO_ROOT, FIXTURES)}`,
     );
   } finally {

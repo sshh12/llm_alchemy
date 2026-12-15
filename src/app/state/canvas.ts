@@ -46,8 +46,10 @@ export interface CanvasState {
   /** Canvas size the stored positions refer to (for proportional rescale). */
   size: { w: number; h: number } | null;
   bounds: Bounds | null;
-  /** Canvas-local rects tiles must not sit under (the floating toolbar). */
+  /** Canvas-local rects tiles must not sit under (the floating toolbar, and the Night Jar where it shows). */
   obstacles: Rect[];
+  /** The obstacles Tidy lays its rows around instead of nudging tiles off them (the Night Jar). Empty without a jar. */
+  around: Rect[];
   /** Tile size in px (76 phone, 88 desktop). */
   T: number;
   selection: string[];
@@ -93,6 +95,7 @@ export const useCanvas = create<CanvasState>(() => ({
   size: initial.size,
   bounds: null,
   obstacles: [],
+  around: [],
   T: 76,
   selection: [],
   multi: false,
@@ -146,8 +149,12 @@ export const canUndo = (s: CanvasState = get()) => s.undo.length > 0 && !s.tiles
 export const canRedo = (s: CanvasState = get()) => s.redo.length > 0 && !s.tiles.some((t) => t.pending);
 
 function restoreSnapshot(snap: SavedTile[]): void {
+  // A snapshot can be older than the Night Jar (taken before the library's 25th element, or
+  // before a resize moved the jar): its tiles come back clear of it, like every tile that comes
+  // to rest. Nothing moves on a workbench without a jar.
+  const cleared = snap.map((t) => ({ ...t, ...clearOfJar({ x: t.x, y: t.y }) }));
   set((s) => {
-    const want = new Map(snap.map((t) => [t.uid, t]));
+    const want = new Map(cleared.map((t) => [t.uid, t]));
     const tiles: Tile[] = [];
     for (const t of s.tiles) {
       const w = want.get(t.uid);
@@ -232,7 +239,7 @@ export function tidy(): void {
   const { tiles, bounds, T } = get();
   if (!bounds) return;
   const live = tiles.filter((t) => !t.leaving);
-  const pts = keepClear(tidyLayout(live.length, bounds, T), get().obstacles, bounds, T);
+  const pts = keepClear(tidyLayout(live.length, bounds, T, get().around), get().obstacles, bounds, T);
   const byUid = new Map(live.map((t, i) => [t.uid, pts[i]!]));
   set((s) => ({ tiles: s.tiles.map((t) => (byUid.has(t.uid) ? { ...t, ...byUid.get(t.uid)! } : t)) }));
 }
@@ -240,18 +247,19 @@ export function tidy(): void {
 /**
  * New canvas measurements. When the size changed (resize/orientation), positions scale
  * proportionally, clamp, and relax. `keepLayout` skips the rescale (e.g. while the
- * on-screen keyboard temporarily shrinks the viewport).
+ * on-screen keyboard temporarily shrinks the viewport). `around`: the obstacles Tidy lays its
+ * rows around (the Night Jar's box, which is also one of `obstacles`).
  */
-export function setBounds(bounds: Bounds, T: number, obstacles: Rect[], keepLayout = false): void {
+export function setBounds(bounds: Bounds, T: number, obstacles: Rect[], keepLayout = false, around: Rect[] = []): void {
   const s = get();
   const size = { w: bounds.w, h: bounds.h };
   if (keepLayout && s.size) {
-    set({ bounds, T, obstacles });
+    set({ bounds, T, obstacles, around });
     return;
   }
   const changed = !s.size || Math.abs(s.size.w - size.w) > 0.5 || Math.abs(s.size.h - size.h) > 0.5 || s.T !== T;
   if (!changed) {
-    set({ bounds, obstacles });
+    set({ bounds, obstacles, around });
     return;
   }
   const live = s.tiles.filter((t) => !t.leaving);
@@ -270,10 +278,45 @@ export function setBounds(bounds: Bounds, T: number, obstacles: Rect[], keepLayo
   set({
     bounds,
     obstacles,
+    around,
     T,
     size,
     tiles: s.tiles.map((t) => (byUid.has(t.uid) ? { ...t, ...byUid.get(t.uid)! } : t)),
   });
+}
+
+/**
+ * Where a tile that is let go, or put back, at `p` comes to rest: `p` itself, or, when `p` is
+ * under the Night Jar, the spot a step up or left that is clear of it (keepClear around
+ * `around`, the jar's box: the smaller of the two steps that stays on the workbench).
+ * For the ways onto the workbench that pass no placeTile: a tile dropped out of the library, the
+ * point a gathered stack is merged at, and the tiles Undo puts back. Always `p` on a workbench
+ * without a jar, and before the workbench is measured.
+ */
+export function clearOfJar(p: Pt): Pt {
+  const { bounds, T, around } = get();
+  if (!bounds || around.length === 0) return p;
+  return keepClear([p], around, bounds, T)[0]!;
+}
+
+/**
+ * Move resting tiles out from under `rect` now (keepClear: the smallest step up or left that
+ * stays on the workbench). The Night Jar asks for it when it appears over tiles that were there
+ * first; from then on its box is one of `obstacles`, which every placement keeps clear of.
+ * Not an undo step, like the re-layout after a resize.
+ */
+export function clearUnder(rect: Rect): void {
+  const { tiles, bounds, T } = get();
+  if (!bounds) return;
+  const live = tiles.filter((t) => !t.leaving);
+  const cleared = keepClear(live, [rect], bounds, T);
+  const moved = new Map<string, Pt>();
+  live.forEach((t, i) => {
+    const p = cleared[i]!;
+    if (p.x !== t.x || p.y !== t.y) moved.set(t.uid, { x: p.x, y: p.y });
+  });
+  if (moved.size === 0) return;
+  set((s) => ({ tiles: s.tiles.map((t) => (moved.has(t.uid) ? { ...t, ...moved.get(t.uid)! } : t)) }));
 }
 
 /** Drop tiles whose element this player no longer owns (other player, reset). */

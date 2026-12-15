@@ -10,6 +10,12 @@
 //   ?fake=forgets  brand-new player on a computer that forgets it, treatment arm ("Not saved":
 //                  the door on the welcome sheet, the pill from 1024 px, the Save card; the lab
 //                  key is COMET OTTER LAVA MOON)
+//   ?fake=jar      the mid-game player of ?fake=rich (39 elements, no school) with the Night
+//                  Jar, empty. Planting gives one element at once; nothing grows from Air
+//                  ("will not grow"); a jar planted today opens tomorrow, as on the server
+//   ?fake=jar-ready  the same player with Steam planted yesterday: the jar is ready to open
+//   ?fake=jar-24   a 24-element player with a jar: the next discovery is the 25th, where the
+//                  jar appears with its line on the goal toast
 //   ?fake=slow     combines and custom sorts take ~2.5 s (pending crucible, "Weighing…")
 //   ?fake=errors   some combines fail (rate_limited / fizzled / budget_exhausted), and custom
 //                  sorts rotate: 1st rate_limited (8 s), 2nd ai_unavailable, 3rd
@@ -30,6 +36,7 @@ import type {
   CombineResponse,
   ElementDTO,
   ImageResponse,
+  JarState,
   LibraryEntry,
   PlayerAction,
   PlayerResponse,
@@ -39,6 +46,7 @@ import type {
 } from "../../shared/api.ts";
 import { SORT_RUBRIC } from "../../shared/api.ts";
 import { addDays, localDay } from "../../shared/dates.ts";
+import { JAR_GROWS, JAR_MIN_LIBRARY, jarReady } from "../../shared/jar.ts";
 import { mockSortScores } from "../../shared/mockSort.ts";
 import { rarityForDepth } from "../../shared/rarity.ts";
 import { normalizeSpec } from "../../shared/sortSpec.ts";
@@ -46,6 +54,9 @@ import { setTransport } from "../lib/api.ts";
 import { recipeKey } from "../lib/ids.ts";
 
 const mode = new URLSearchParams(location.search).get("fake") ?? "";
+
+/** The Night Jar modes: bootstrap carries `jar` and the two jar actions answer. */
+const JAR_ON = mode === "jar" || mode === "jar-ready" || mode === "jar-24";
 
 interface FakeEl {
   id: string;
@@ -181,8 +192,10 @@ const ago = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
 
 function seedOwned(): void {
   for (const [n] of STARTERS) owned.set(byName.get(n)!.id, { at: ago(24 * 30), first: false });
-  if (mode === "rich" || mode === "huge") {
-    const names = ["Steam", "Mud", "Energy", "Lava", "Mist", "Dust", "Fossil", "Ocean", "Mountain", "Stone", "Brick", "Lightning", "Metal", "Plant", "Tree", "Apple", "Isaac Newton", "Dragon", "Steam Locomotive", "Geyser"];
+  const names = ["Steam", "Mud", "Energy", "Lava", "Mist", "Dust", "Fossil", "Ocean", "Mountain", "Stone", "Brick", "Lightning", "Metal", "Plant", "Tree", "Apple", "Isaac Newton", "Dragon", "Steam Locomotive", "Geyser"];
+  // One short of the first goal: the five starters and nineteen more.
+  if (mode === "jar-24") names.slice(0, JAR_MIN_LIBRARY - 1 - STARTERS.length).forEach((n, i) => owned.set(byName.get(n)!.id, { at: ago(30 + i * 10), first: false }));
+  if (mode === "rich" || mode === "huge" || mode === "jar" || mode === "jar-ready") {
     names.forEach((n, i) => {
       const el = byName.get(n)!;
       owned.set(el.id, { at: ago(i < 4 ? i * 2 + 1 : 30 + i * 10), first: n === "Dragon" || n === "Steam Locomotive" });
@@ -278,6 +291,7 @@ function bootstrap(_req: BootstrapRequest): Response {
     recent,
     ...(SCHOOL ? { school: SCHOOL } : {}),
     ...(SAVE_LAB ? { saveLab: SAVE_LAB } : {}),
+    ...(JAR_ON ? { jar: jarState() } : {}),
   };
   return json(res);
 }
@@ -407,7 +421,44 @@ function player(action: PlayerAction): Response {
       .map((e) => ({ ...dto(e), owned: owned.has(e.id) }));
     return json({ ok: true, action: "school", players: SCHOOL.players, discoveries: 212, firsts: 9, elements } satisfies PlayerResponse);
   }
+  if (action.action === "jar-set" || action.action === "jar-open") return jar(action);
   return /^\d+\.\d+\.[A-Za-z0-9_-]{22}$/.test(action.code) ? json({ ok: true, action: "redeem" } satisfies PlayerResponse) : fail("bad_request", 400);
+}
+
+// ------------------------------------------------------------------ the Night Jar (?fake=jar…)
+
+/** The element growing in the jar and the local day it was put in. ?fake=jar-ready starts with Steam, planted yesterday. */
+let planted: { id: string; day: string } | null = mode === "jar-ready" ? { id: byName.get("Steam")!.id, day: addDays(today, -1) } : null;
+
+/** The fake's one element that nothing grows from. */
+const BARREN = "Air";
+
+function jarState(): JarState {
+  return planted ? { planted: dto(els.get(planted.id)!), setDay: planted.day } : { planted: null, setDay: null };
+}
+
+/** Like the server's pick, in small: up to `n` elements the world knows and the player lacks, shallowest first, now in the library. */
+function jarGive(n: number): LibraryEntry[] {
+  const picks = [...els.values()]
+    .filter((e) => !e.starter && !owned.has(e.id))
+    .sort((a, b) => a.depth - b.depth || a.name.localeCompare(b.name))
+    .slice(0, n);
+  for (const e of picks) owned.set(e.id, { at: new Date().toISOString(), first: false });
+  return picks.map(entry);
+}
+
+function jar(action: Extract<PlayerAction, { action: "jar-set" | "jar-open" }>): Response {
+  if (!JAR_ON) return fail("not_found", 404);
+  if (action.action === "jar-open") {
+    // A jar planted today is not ready: it opens on a later local day.
+    if (!planted || !jarReady(planted.day, action.clientDate)) return fail("bad_request", 400);
+    planted = null;
+    return json({ ok: true, action: "jar-open", jar: jarState(), granted: jarGive(JAR_GROWS) } satisfies PlayerResponse);
+  }
+  if (planted || !owned.has(action.id) || owned.size < JAR_MIN_LIBRARY) return fail("bad_request", 400);
+  const granted = els.get(action.id)!.name === BARREN ? [] : jarGive(1);
+  if (granted.length > 0) planted = { id: action.id, day: action.clientDate };
+  return json({ ok: true, action: "jar-set", jar: jarState(), granted } satisfies PlayerResponse);
 }
 
 /** ?fake=rich plays on a "school network": bootstrap carries `school`, so the chip and its sheet show. */

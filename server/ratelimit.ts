@@ -59,13 +59,21 @@
 // | report.player           | player  | 20        | 1 d    | "Report this element"; duplicates are already ignored      |
 // | school.player           | player  | 60        | 1 h    | "Your school today" wall opens (POST /api/player action    |
 // |                         |         |           |        | "school"); the answer is cached a minute per network       |
+// | jar.player              | player  | 20        | 1 h    | Night Jar actions (POST /api/player "jar-set" and          |
+// |                         |         |           |        | "jar-open" together; server/game/jar.ts): a child needs    |
+// |                         |         |           |        | two a day, and each one reads the player's whole library   |
 //
 // Global budgets (all players): new recipes LLM_DAILY_CAP (200,000/UTC day ≈ $20 at one model
-// call each, more when calls are hedged, in theory five times that; see server/env.ts), images
-// IMAGE_DAILY_CAP at most (2,000/UTC day ≈ $10.60; see server/env.ts), new players
-// PLAYER_DAILY_CAP (20,000/UTC day), and custom-sort scoring JEV_DAILY_CAP (2,500,000 Jev
-// questions/UTC day ≈ $10-13), charged by /api/sort and by the sort score /api/combine
-// piggybacks on a discovery; when it runs out only custom sorting stops.
+// call each; more when late or failed calls get their fallback: one combination can make up to
+// four model calls (the first, its fallback, the corrective retry, its fallback) and a fallback
+// call costs four to five times a main one. The fallback calls for a late or failed call are
+// held to FALLBACK_DAILY_MAX a UTC day (6,000, about $3; server/game/combine.ts), so the worst
+// case is two main calls per combination (the first and the corrective retry) plus at most
+// that many fallback calls a day; see server/env.ts), images IMAGE_DAILY_CAP at most
+// (2,000/UTC day ≈ $10.60; see server/env.ts), new players PLAYER_DAILY_CAP (20,000/UTC day),
+// and custom-sort scoring JEV_DAILY_CAP (2,500,000 Jev questions/UTC day ≈ $10-13), charged by
+// /api/sort and by the sort score /api/combine piggybacks on a discovery; when it runs out only
+// custom sorting stops.
 //
 // Model calls and images share one OpenAI budget, OPENAI_DAILY_USD ($16.50 a UTC day). Model
 // calls come first and are never held back for it; a day's image cap is what they leave
@@ -142,6 +150,8 @@ export const LIMITS = {
   sortItemsIpDay: rule("sort.items.ip.day", 1_000_000, DAY),
   reportPlayer: rule("report.player", 20, DAY),
   schoolPlayer: rule("school.player", 60, HOUR),
+  /** Both Night Jar actions together (server/game/jar.ts). */
+  jarPlayer: rule("jar.player", 20, HOUR),
 } satisfies Record<string, Limit>;
 
 /** Global budgets, read lazily so env overrides apply. Subject is always "all". */
@@ -478,9 +488,13 @@ export function statKey(name: string, nowMs: number): string {
  * "labkey:redeemed" (a key opened a lab) and "labkey:failed" (a try that opened nothing; both
  * server/game/player.ts), "neh:reask|converted|kept|new" (server/game/combine.ts neverEmpty, only
  * while that experiment is on), "school:shown" (a page load that showed the "Your school today"
- * chip), "school:opened" (a wall request that passed the rule) and "save:flagged" (a player was
+ * chip), "school:opened" (a wall request that passed the rule), "save:flagged" (a player was
  * created on a network the "not saved" rule flags, in either arm: server/game/forgetful.ts
- * noteForgetful). Best-effort and never throws, so callers can await it on any path without
+ * noteForgetful) and the Night Jar's four (server/game/player.ts, only while that experiment is
+ * on): "jar:set" (an element was left in the jar and one new element came out), "jar:refused"
+ * (nothing could grow from the element, so nothing was stored), "jar:opened" (a jar was opened on
+ * a later day) and "jar:short" (an opened jar held fewer than JAR_GROWS elements, also counted
+ * under "jar:opened"). Best-effort and never throws, so callers can await it on any path without
  * risking the request.
  */
 export async function bumpStat(name: string, n = 1, nowMs = Date.now()): Promise<void> {

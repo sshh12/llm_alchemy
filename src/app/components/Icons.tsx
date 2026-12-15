@@ -191,3 +191,11 @@ export const KeyIcon = (p: P) => (
     <path d="m18.8 5.2 1.8 1.8" />
   </Svg>
 );
+
+/** A crescent moon with a star: the Night Jar while it is empty or growing (lib/nightJar.ts). */
+export const MoonIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M19.5 14.2A7.8 7.8 0 0 1 9.8 4.5a7.8 7.8 0 1 0 9.7 9.7Z" />
+    <path d="M17 3.2c.2 1.5.8 2.1 2.3 2.3-1.5.2-2.1.8-2.3 2.3-.2-1.5-.8-2.1-2.3-2.3 1.5-.2 2.1-.8 2.3-2.3Z" fill="currentColor" stroke="none" />
+  </Svg>
+);

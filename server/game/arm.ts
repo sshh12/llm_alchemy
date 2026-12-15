@@ -36,6 +36,23 @@ export const NEVER_EMPTY = { enabled: true, digit: 30 };
  */
 export const SAVE_LAB = { enabled: true, digit: 28 };
 
+/**
+ * The Night Jar (server/game/jar.ts; the client's jar on the workbench): from 25 elements a
+ * treatment player can leave one of their own elements in a jar, gets one new element at once
+ * and three more on a later day, all taken from recipes other players already made (no model or
+ * image call). The server sends the jar's state to the treatment arm only (BootstrapResponse.jar)
+ * and answers the two jar actions of POST /api/player for it.
+ *
+ * Switching it on or off in code is this flag, NIGHT_JAR_FROM in scripts/analytics/checkin.ts
+ * (the first local day that begins with it on) and the test that pins the shipped state in
+ * ./arm.test.ts. It can also be switched off at once without a deploy: a row with key 'jar:off'
+ * in the meta table (any value) makes the server send no jar and refuse the jar actions, and
+ * deleting the row brings it back (jars that were growing are kept). Removing it means this
+ * flag, server/game/jar.ts, the two actions, the client's jar, the table jars and the check-in
+ * block, in one change.
+ */
+export const NIGHT_JAR = { enabled: true, digit: 33 };
+
 export type Arm = "control" | "treatment";
 
 /**

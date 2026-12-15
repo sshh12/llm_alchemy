@@ -163,19 +163,25 @@ export function findSpawn(existing: readonly Pt[], b: Bounds, T: number, start?:
   return clampPt({ x: origin.x + ((n % 5) - 2) * 10, y: origin.y + ((n % 3) - 1) * 10 }, b, T);
 }
 
-/** Pack `n` tiles into centered rows from the top-left, compressing rows to fit the height. */
-export function tidyLayout(n: number, b: Bounds, T: number): Pt[] {
+/**
+ * Pack `n` tiles into centered rows from the top-left, compressing rows to fit the height.
+ * `around`: boxes the rows are laid around (the Night Jar at the top right): a cell that would
+ * touch one is left empty and its tile takes the next cell. With none, the layout is exactly
+ * the one from before the jar.
+ */
+export function tidyLayout(n: number, b: Bounds, T: number, around: readonly Rect[] = []): Pt[] {
   if (n === 0) return [];
   const availW = Math.max(T, b.w - b.left - b.right);
   const availH = Math.max(T, b.h - b.top - b.bottom);
   const cell = T + LATTICE_GAP;
   const cols = Math.max(1, Math.min(n, Math.floor((availW + LATTICE_GAP) / cell)));
-  const rows = Math.ceil(n / cols);
   const totalW = cols * cell - LATTICE_GAP;
   const x0 = b.left + (availW - totalW) / 2 + T / 2;
+  const y0 = b.top + T / 2 + 4;
+  if (around.length > 0) return tidyAround(n, b, T, around, { cols, cell, x0, y0, availH });
+  const rows = Math.ceil(n / cols);
   let cy = cell;
   if (rows > 1 && (rows - 1) * cell + T > availH) cy = Math.max(T * 0.55, (availH - T) / (rows - 1));
-  const y0 = b.top + T / 2 + 4;
   const out: Pt[] = [];
   for (let i = 0; i < n; i++) {
     const r = Math.floor(i / cols);
@@ -183,6 +189,44 @@ export function tidyLayout(n: number, b: Bounds, T: number): Pt[] {
     out.push(clampPt({ x: x0 + c * cell, y: y0 + r * cy }, b, T));
   }
   return out;
+}
+
+/**
+ * tidyLayout's rows with the cells that touch an `around` box left empty. Leaving cells empty
+ * can take more rows, and closer rows put more of them beside the box, so the row height is
+ * settled in a few passes. A box that leaves no room at all is ignored: Tidy must always place
+ * every tile.
+ */
+function tidyAround(
+  n: number,
+  b: Bounds,
+  T: number,
+  around: readonly Rect[],
+  grid: { cols: number; cell: number; x0: number; y0: number; availH: number },
+): Pt[] {
+  const { cols, cell, x0, y0, availH } = grid;
+  /** The first `n` free cells at row height `cy`, and how many rows they span (0: there is no room). */
+  const fill = (cy: number): { cells: Pt[]; rows: number } => {
+    const cells: Pt[] = [];
+    let last = -1;
+    for (let i = 0; cells.length < n && i < n + cols * 40; i++) {
+      const p = { x: x0 + (i % cols) * cell, y: y0 + Math.floor(i / cols) * cy };
+      if (around.some((r) => inRect(p, r, T))) continue;
+      cells.push(p);
+      last = i;
+    }
+    return { cells, rows: cells.length < n ? 0 : Math.floor(last / cols) + 1 };
+  };
+  let cy = cell;
+  let laid = fill(cy);
+  for (let pass = 0; pass < 4 && laid.rows > 1 && (laid.rows - 1) * cy + T > availH; pass++) {
+    const tighter = Math.max(T * 0.55, (availH - T) / (laid.rows - 1));
+    if (tighter >= cy) break;
+    cy = tighter;
+    laid = fill(cy);
+  }
+  if (laid.rows === 0) return tidyLayout(n, b, T);
+  return laid.cells.map((p) => clampPt(p, b, T));
 }
 
 /** Would the layout benefit from Tidy? (many overlapping tiles, or most lattice cells used) */

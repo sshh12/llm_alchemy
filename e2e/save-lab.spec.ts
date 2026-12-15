@@ -5,8 +5,10 @@
 // on the same computer is today's game.
 //
 // The e2e server never flags the test network, so each test turns the feature on by rewriting
-// every /api/bootstrap answer on its way into the page. Google Analytics is not loaded on
-// localhost: a recording gtag stands in for it where a test reads the events.
+// every /api/bootstrap answer on its way into the page. The same rewrite takes the Night Jar out
+// of the answer: half of the players made here are in the jar's treatment arm, and this spec
+// tests "Not saved" alone (the two together are night-jar.spec.ts's). Google Analytics is not
+// loaded on localhost: a recording gtag stands in for it where a test reads the events.
 import type { Browser, BrowserContextOptions, Page } from "@playwright/test";
 import type { BootstrapResponse } from "../src/shared/api.ts";
 import { LAB_KEY_WORDS } from "../src/shared/labKeyWords.ts";
@@ -39,7 +41,10 @@ interface Forgetful {
   patch?: (body: BootstrapResponse) => void;
 }
 
-/** This page is on a computer that forgets its player: its bootstrap answers say so, in `arm`. */
+/**
+ * This page is on a computer that forgets its player: its bootstrap answers say so, in `arm`.
+ * Every answer it rewrites also loses its `jar`, whatever Night Jar arm the player is in.
+ */
 async function forgetful(page: Page, arm: Arm, { forgets = "always", patch }: Forgetful = {}): Promise<void> {
   let answered = 0;
   await page.route("**/api/bootstrap", async (route) => {
@@ -47,6 +52,7 @@ async function forgetful(page: Page, arm: Arm, { forgets = "always", patch }: Fo
     if (response.status() !== 200) return route.fulfill({ response }); // the proof-of-work round trip
     const body = (await response.json()) as BootstrapResponse;
     body.saveLab = forgets === "always" || answered++ === 0 ? { arm, forgets: true } : { arm };
+    delete body.jar;
     patch?.(body);
     await route.fulfill({ response, json: body });
   });

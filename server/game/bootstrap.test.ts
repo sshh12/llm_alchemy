@@ -20,8 +20,9 @@ const m = vi.hoisted(() => ({
   calls: [] as string[],
 }));
 
-// The database itself: only "Not saved" (server/game/forgetful.ts, not mocked) reaches it here,
-// so a statement in a test is the rule's read or the note of a flagged network-day.
+// The database itself: only "Not saved" (server/game/forgetful.ts, not mocked) and the Night Jar
+// (server/game/jar.ts, not mocked) reach it here, so a statement in a test is the rule's read,
+// the note of a flagged network-day, or the jar's read for a player in its treatment arm.
 vi.mock("../db.ts", async (orig) => ({
   ...(await orig<typeof import("../db.ts")>()),
   t: (name: string) => `test.${name}`,
@@ -62,8 +63,9 @@ vi.mock("./school.ts", async (orig) => ({
 
 const { bootstrap } = await import("./bootstrap.ts");
 const { ipHash } = await import("../http.ts");
-const { NEVER_EMPTY, SAVE_LAB } = await import("./arm.ts");
+const { NEVER_EMPTY, NIGHT_JAR, SAVE_LAB } = await import("./arm.ts");
 const { clearForgetfulCache } = await import("./forgetful.ts");
+const { jarSql } = await import("./jar.ts");
 
 const LEGACY_ID = "alchemy:00000000-0000-4000-8000-0000000000aa";
 const row = (id: string, legacyUserId: string | null = null): PlayerRow => ({
@@ -117,6 +119,7 @@ beforeEach(() => {
   m.db.mockResolvedValue([]);
   clearForgetfulCache();
   SAVE_LAB.enabled = true;
+  NIGHT_JAR.enabled = true;
 });
 
 describe("legacy import gate", () => {
@@ -596,5 +599,135 @@ describe("not saved (saveLab)", () => {
     expect(Object.keys((await res.json()) as object)).not.toContain("saveLab");
     expect(m.db).not.toHaveBeenCalled();
     expect(stats()).toEqual(["pow:redeemed:browser"]);
+  });
+});
+
+describe("the Night Jar (jar)", () => {
+  type Jar = { planted: { id: string; name: string } | null; setDay: string | null };
+  const jarOf = async (res: Response) => ((await res.json()) as { jar?: Jar }).jar;
+  /** A player whose public id has `d33` at 0-based index 33, the jar's digit, and `rest` at the other experiments' digits. */
+  const withDigit = (d33: string, rest = "0"): PlayerRow => ({ ...freshRow, public_id: `00000000-0000-4000-8000-0000${rest}0${rest}00${d33}00` });
+  const TREATED = withDigit("1");
+  const CONTROL = withDigit("2");
+
+  const sqls = () => m.db.mock.calls.map((c) => String(c[0]));
+  const isJar = (sql: string) => sql === jarSql();
+  const NOTHING = { off: false, seq: null, set_day: null, id: null, name: null, emoji: null, description: null, notable: null, depth: null, steps: null, is_starter: null, status: null, image_status: null, image_key: null };
+  const GROWING = { ...NOTHING, seq: 3, set_day: "2026-11-06", id: "30", name: "Lamp", emoji: "💡", description: null, notable: false, depth: 3, steps: 4, is_starter: false, status: "active", image_status: "ready", image_key: "0123456789abcdef.webp" };
+  /** The jar's read answers `row`; every other statement finds nothing. */
+  const serveJar = (row: Record<string, unknown>) => m.db.mockImplementation(async (sql: string) => (isJar(sql) ? [row] : []));
+
+  it("sends an empty jar to a treatment player with nothing growing, from one statement", async () => {
+    expect(TREATED.public_id).toBe("00000000-0000-4000-8000-000000000100");
+    expect(TREATED.public_id.charAt(NIGHT_JAR.digit)).toBe("1");
+    serveJar(NOTHING);
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    const res = await call({});
+    expect(await jarOf(res)).toEqual({ planted: null, setDay: null });
+    expect(sqls()).toEqual([jarSql()]); // a returning player's load: the jar's read and nothing else
+    expect(m.db.mock.calls[0]![1]).toEqual([TREATED.id]);
+  });
+
+  it("sends the growing jar: the planted element and the day it was put in", async () => {
+    serveJar(GROWING);
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    expect(await jarOf(await call({}))).toEqual({
+      planted: { id: "30", name: "Lamp", emoji: "💡", img: "/img/30/0123456789abcdef.webp", art: "ready", description: null, notable: false, depth: 3, rarity: "common", starter: false },
+      setDay: "2026-11-06",
+    });
+    // Whatever the library size: the client shows the jar from 25 elements.
+    expect(m.db).toHaveBeenCalledTimes(1);
+  });
+
+  it("is treatment exactly when the hex digit at index 33 is odd, whatever the other experiments' digits", async () => {
+    serveJar(NOTHING);
+    for (const [i, d] of [..."0123456789abcdef"].entries()) {
+      m.sessionPlayer.mockResolvedValue(withDigit(d));
+      const jar = await jarOf(await call({}));
+      if (i % 2) expect(jar, d).toEqual({ planted: null, setDay: null });
+      else expect(jar, d).toBeUndefined();
+    }
+    expect([NIGHT_JAR.digit, SAVE_LAB.digit, NEVER_EMPTY.digit]).toEqual([33, 28, 30]);
+    m.sessionPlayer.mockResolvedValue(withDigit("0", "1")); // odd at 28 and 30 only
+    expect(await jarOf(await call({}))).toBeUndefined();
+    m.sessionPlayer.mockResolvedValue(withDigit("1", "1"));
+    expect(await jarOf(await call({}))).toEqual({ planted: null, setDay: null });
+  });
+
+  it("the control arm gets no field and runs no query", async () => {
+    serveJar(GROWING);
+    m.sessionPlayer.mockResolvedValue(CONTROL);
+    const res = await call({});
+    expect(Object.keys((await res.json()) as object)).not.toContain("jar");
+    m.sessionPlayer.mockResolvedValue(freshRow); // "pub-20": no hex digit there
+    expect(Object.keys((await (await call({})).json()) as object)).not.toContain("jar");
+    expect(m.db).not.toHaveBeenCalled();
+  });
+
+  it("a player the request creates gets the jar too, and a resumed tab's refresh carries it", async () => {
+    serveJar(NOTHING);
+    m.createPlayer.mockResolvedValue(TREATED);
+    expect(await jarOf(await call({}))).toEqual({ planted: null, setDay: null });
+    expect(sqls().filter(isJar)).toHaveLength(1);
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    serveJar(GROWING);
+    expect(await jarOf(await call({ pow: undefined, refresh: true }))).toMatchObject({ planted: { id: "30" }, setDay: "2026-11-06" });
+  });
+
+  it("sends no jar while the row 'jar:off' exists", async () => {
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    serveJar({ ...NOTHING, off: true });
+    let res = await call({});
+    expect(res.status).toBe(200);
+    expect(Object.keys((await res.json()) as object)).not.toContain("jar");
+    serveJar({ ...GROWING, off: true }); // a jar that was growing is kept, and not sent
+    res = await call({});
+    expect(Object.keys((await res.json()) as object)).not.toContain("jar");
+  });
+
+  it("a failed read does not fail the load: the player gets everything else and no jar", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    m.db.mockRejectedValue(new Error("connection terminated"));
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    const res = await call({});
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, unknown> & { player: { id: string } };
+    expect(body.player.id).toBe(TREATED.public_id);
+    expect(body).toMatchObject({ library: [], stats: { known: 100 }, saveLab: { arm: "control" } });
+    expect(Object.keys(body)).not.toContain("jar");
+    expect(warn).toHaveBeenCalledWith("[jar] not read", "connection terminated");
+    warn.mockRestore();
+  });
+
+  it("a missing table (migration 0015 not applied) does not fail the load", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    m.db.mockImplementation(async (sql: string) => {
+      if (isJar(sql)) throw Object.assign(new Error('relation "test.jars" does not exist'), { code: "42P01" });
+      return [];
+    });
+    m.createPlayer.mockResolvedValue(TREATED);
+    const res = await call({});
+    expect(res.status).toBe(200);
+    expect(Object.keys((await res.json()) as object)).not.toContain("jar");
+    expect(warn).toHaveBeenCalledWith("[jar] not read", 'relation "test.jars" does not exist');
+    warn.mockRestore();
+  });
+
+  it("sends nothing and asks nothing while the experiment is off", async () => {
+    NIGHT_JAR.enabled = false;
+    serveJar(GROWING);
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    const res = await call({});
+    expect(Object.keys((await res.json()) as object)).not.toContain("jar");
+    expect(m.db).not.toHaveBeenCalled();
+  });
+
+  it("counts nothing: the jar's read is not a stat, a limit or a load of its own", async () => {
+    serveJar(GROWING);
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    await call({});
+    expect(m.bumpStat).not.toHaveBeenCalled();
+    expect(m.calls).toEqual(["enforce:bootstrap.ip"]);
+    expect(m.touchPlayer).toHaveBeenCalledTimes(1);
   });
 });

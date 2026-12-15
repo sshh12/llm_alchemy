@@ -13,6 +13,7 @@ import {
   tidyLayout,
   trackTarget,
   type Bounds,
+  type Rect,
 } from "./geometry.ts";
 
 const T = 76;
@@ -100,6 +101,54 @@ describe("tidyLayout", () => {
   it("compresses rows when there are too many tiles for the height", () => {
     const pts = tidyLayout(60, { ...B, h: 300 }, T);
     for (const p of pts) expect(p).toEqual(clampPt(p, { ...B, h: 300 }, T));
+  });
+});
+
+describe("tidyLayout around a box (the Night Jar)", () => {
+  /** A 56 px jar 12 px from the top right corner of B, with the 6 px the workbench pads it by. */
+  const JAR: Rect = { x: 400 - 12 - 56 - 6, y: 12 - 6, w: 56 + 12, h: 56 + 12 };
+  const touches = (p: { x: number; y: number }, r: Rect) => p.x + T / 2 > r.x && p.x - T / 2 < r.x + r.w && p.y + T / 2 > r.y && p.y - T / 2 < r.y + r.h;
+
+  it("is the layout from before the jar when there is no box", () => {
+    for (const n of [1, 4, 7, 23, 60]) {
+      for (const b of [B, { ...B, h: 300 }, { ...B, w: 1000 }]) expect(tidyLayout(n, b, T, [])).toEqual(tidyLayout(n, b, T));
+    }
+  });
+
+  it("leaves the cells that touch the box empty and keeps every tile apart", () => {
+    const plain = tidyLayout(9, B, T);
+    expect(plain.some((p) => touches(p, JAR)), "the first row reaches the jar's corner").toBe(true);
+    const pts = tidyLayout(9, B, T, [JAR]);
+    expect(pts).toHaveLength(9);
+    for (const p of pts) {
+      expect(touches(p, JAR)).toBe(false);
+      expect(p).toEqual(clampPt(p, B, T));
+    }
+    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) expect(overlapRatio(pts[i]!, pts[j]!, T)).toBe(0);
+    // The tiles before the box keep their cells: only the ones from the box on move along.
+    expect(pts.slice(0, 3)).toEqual(plain.slice(0, 3));
+    // keepClear then has nothing to move, so no tile is pushed onto its neighbour.
+    expect(keepClear(pts, [JAR], B, T)).toEqual(pts);
+  });
+
+  it("does not move a layout the box is clear of", () => {
+    const low: Rect = { x: 300, y: 500, w: 68, h: 68 };
+    expect(tidyLayout(4, B, T, [low])).toEqual(tidyLayout(4, B, T));
+  });
+
+  it("still fits a crowded workbench inside the bounds, clear of the box", () => {
+    const b = { ...B, h: 300 };
+    const pts = tidyLayout(30, b, T, [JAR]);
+    expect(pts).toHaveLength(30);
+    for (const p of pts) {
+      expect(p).toEqual(clampPt(p, b, T));
+      expect(touches(p, JAR)).toBe(false);
+    }
+  });
+
+  it("ignores a box that leaves no room: every tile is still placed", () => {
+    const all: Rect = { x: 0, y: 0, w: B.w, h: 100_000 };
+    expect(tidyLayout(7, B, T, [all])).toEqual(tidyLayout(7, B, T));
   });
 });
 

@@ -40,9 +40,9 @@ and everyone's progress carried over.
 
 - A new interface designed for touch first: a free-form workbench, a swipeable library shelf,
   tap-to-combine, undo, search and pins, light and dark themes, and small animations throughout.
-- A tuned recipe prompt (on `gpt-6-luna`) that gives the obvious answer for everyday combinations
-  and a famous one when the ingredients clearly point to it. It was picked in a judged tournament
-  of prompt styles over 140+ test combinations.
+- A tuned recipe prompt (on `gpt-6-luna`, or on `gpt-5.6-luna` when that one is slow) that gives
+  the obvious answer for everyday combinations and a famous one when the ingredients clearly
+  point to it. It was picked in a judged tournament of prompt styles over 140+ test combinations.
 - A cohesive handmade-clay art style (`gpt-image-2.5-flare`). Art is generated the first time
   anyone needs it, then served from a CDN.
 - No more credits or payments. It's free.
@@ -56,7 +56,7 @@ and everyone's progress carried over.
 | Frontend | Vite + React 19 SPA, Tailwind CSS v4, `motion`, a hand-rolled pointer drag engine |
 | Backend | Netlify Functions v2 (`netlify/functions`) with shared modules in `server/` |
 | Database | CockroachDB (schema `alchemy`), raw SQL via `pg` |
-| AI | OpenAI `gpt-6-luna` (recipes, strict JSON schema) and `gpt-image-2.5-flare` (tile art); TypeSafe Jev `jev-1.14.0` (custom library sort: scores only, never text) |
+| AI | OpenAI `gpt-6-luna` (recipes, strict JSON schema; `gpt-5.6-luna` answers when it is slow or fails) and `gpt-image-2.5-flare` (tile art); TypeSafe Jev `jev-1.14.0` (custom library sort: scores only, never text) |
 | Art storage | Netlify Blobs, resized by Netlify Image CDN |
 
 Abuse and cost controls: Netlify platform rate limits in front of the combine and image

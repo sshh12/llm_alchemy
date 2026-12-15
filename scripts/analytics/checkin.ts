@@ -16,16 +16,25 @@
 // then rows 7 and 8 for the last school days (with GA's users who saw a real combine error and
 // users refused by the platform rate limit, when the Google key in .env exists; under row 8 the
 // images used of the day's cap, the caps on a line of their own once the OpenAI budget has
-// lowered one, with "!" on a day at the floor), and one line each for model hedging, server
-// denials, element reports, cost (it says so when that budget lowered a shown day's image cap),
-// function calls, data checks, the lab key and "Your school today". To read four of them:
-//   Model hedging  shares of the model calls the budget counts. Third calls, and answers
-//                  whose response had no prompt-cache hit ("uncached"), are on the line once
-//                  their counters exist: they began with the deploy of 2026-12-15 UTC.
+// lowered one, with "!" on a day at the floor), and one line each for the model fallback,
+// server denials, element reports, cost (it says so when that budget lowered a shown day's
+// image cap), function calls, data checks, the lab key and "Your school today". To read four
+// of them:
+//   Model fallback a model call still unanswered after 5 s gets one call to the fallback model
+//                  (server/ai/llm.ts). The line gives, as shares of the model calls the budget
+//                  counts: the calls that got one, how often its answer was the one used, and
+//                  the calls answered after 5 s. Before UTC day 2026-12-16 (FALLBACK_FROM) the
+//                  second call was an identical one at 3 s, a hedge: a window that holds such
+//                  a day reads "Model hedging" and "hedged", with the same arithmetic.
+//                  "The fallback ceiling of 6,000 a day was reached ! on <days>": on a shown
+//                  day from 12-16, llm:hedged plus llm:retried came to FALLBACK_DAILY_MAX, and
+//                  the slow or failed calls of the rest of that day got no fallback call.
 //   Cost           model calls are first asks and second asks, which is also all that the
-//                  OpenAI budget and the image cap count. Hedge, third and corrective calls are
-//                  in neither: "Not counted in that" gives how many there were and what they
-//                  add at the same price per call.
+//                  OpenAI budget and the image cap count. Fallback calls, corrective retries
+//                  and the hedges of earlier days are in neither: "Not counted in that" gives
+//                  how many there were and what they add. A fallback call (llm:hedged and
+//                  llm:retried from FALLBACK_FROM) is priced at FALLBACK_CALL_USD, about five
+//                  times a main call; every other one at the price of a main call.
 //   Data checks    every count must be 0. "could not be read !" means the query failed: it
 //                  says nothing about the data, and the rest of the page is still good.
 //   Lab key        "redeemed" counts uses, not labs or children: "95 redeemed into 25 labs" is
@@ -36,7 +45,19 @@
 // records created on a flagged network-day, by arm: how many hold a lab key, how many a key
 // opened again, and how many played on a later day within 7 days, with the difference and its
 // 95% interval. It reads "not yet readable" while its query fails (the table forgetful_nets
-// comes with migration 0014) and "no records yet" until it has one.
+// comes with migration 0014) and "no records yet" until it has one. "The Night Jar"
+// (NIGHT_JAR_FROM below): the treatment players with 25 or more elements and how many of them
+// planted, the jars set and opened, then by arm the new players with 20 or more discoveries by
+// combining on day 0 and how many combined on a later day within 7 days, with the difference
+// and its 95% interval, and the day-0 medians of both arms. Two rules of its own (the notes on
+// NIGHT_JAR_PLAN say why). A later day counts only when the server's clock agrees with the
+// device's date: the day's last event came 8 hours or more after day 0's first event, or after
+// the jar was set; and "opened within 6 hours" on the jars line is a tripwire for jars opened
+// by moving the device's date. And the players created on a flagged network-day (the networks
+// of "Not saved") are left out of every read but the refused and short counters: on a computer
+// that forgets the lab the jar is not shown until the lab is saved. It reads "not yet
+// readable" while one of its queries fails (the table jars comes with migration 0015; its
+// statements read forgetful_nets too).
 // --json also writes what the page is built from: every week, cohorts by day, referrer class and
 // device, daily activity, budgets, the server's stat counters and world-firsts painted within an
 // hour (row 8 until 2026-12-02; under a fixed image cap it can only fall as players grow).
@@ -46,20 +67,22 @@
 // Aggregates only: no player id, public id, IP hash or lab key is ever output (inside SQL, the
 // IP hash groups players by network and finds those created on a flagged network-day, and one
 // digit of the public id per experiment splits them into its arms; of a lab key only whether a
-// player has one is read). Player metrics exclude crawlers (acq_ua_class = 'bot'), throwaway
-// players left empty through a transfer code or lab key (switched_away_at) and internal players:
-// ANALYTICS_INTERNAL_PLAYERS in .env, a comma-separated list of players.public_id values. New
-// players also exclude the legacy backfill. The image cap printed for a day is what the server's
-// rule gives for it (server/ratelimit.ts imageCapFor), with IMAGE_DAILY_CAP and OPENAI_DAILY_USD
-// from .env (defaults 2,000 and 16.5): keep them equal to the Netlify settings.
+// player has one is read, and of a jar never which element went in). Player metrics exclude
+// crawlers (acq_ua_class = 'bot'), throwaway players left empty through a transfer code or lab
+// key (switched_away_at) and internal players: ANALYTICS_INTERNAL_PLAYERS in .env, a
+// comma-separated list of players.public_id values. New players also exclude the legacy
+// backfill. The image cap printed for a day is what the server's rule gives for it
+// (server/ratelimit.ts imageCapFor), with IMAGE_DAILY_CAP and OPENAI_DAILY_USD from .env
+// (defaults 2,000 and 16.5): keep them equal to the Netlify settings.
 import "../lib/env.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type pg from "pg";
 import { IMAGE_DAILY_FLOOR, IMAGE_USD, LLM_CALL_USD, env } from "../../server/env.ts";
-import { NEVER_EMPTY, SAVE_LAB } from "../../server/game/arm.ts";
+import { NEVER_EMPTY, NIGHT_JAR, SAVE_LAB } from "../../server/game/arm.ts";
 import { imageCapFor } from "../../server/ratelimit.ts";
+import { JAR_MIN_LIBRARY } from "../../src/shared/jar.ts";
 import { isMain, runMain } from "../lib/cli.ts";
 import { createPool, resolveSchema } from "../lib/db.ts";
 import { type GaReport, gaRows, googleClient, hasGoogleKey } from "./google.ts";
@@ -77,11 +100,42 @@ const FUNCTION_CALLS_PER_MONTH = 2_000_000;
 const LAST_DAYS = 5;
 /**
  * Daily stats of the model calls that budget.llm does not count: it is charged once per new
- * combination, and a hedge, a third call and a corrective retry are each one more call to the
- * model. So the cost line's model calls, the OpenAI budget and the image cap (modelCallsOn)
- * leave them out.
+ * combination, and a fallback call (llm:hedged when the first call was still unanswered,
+ * llm:retried when it had failed) and a corrective retry (llm:corrected) are each one more call
+ * to a model. Before FALLBACK_FROM hedged and retried counted an identical second call to the
+ * main model, and llm:third a third one: that stat exists for 2026-12-15 alone. So the cost
+ * line's model calls, the OpenAI budget and the image cap (modelCallsOn) leave them out.
  */
 const UNCOUNTED_CALLS = ["llm:hedged", "llm:retried", "llm:third", "llm:corrected"] as const;
+/**
+ * The first full UTC day with the fallback model (FALLBACK_MODEL in server/ai/llm.ts): from this
+ * day on llm:hedged and llm:retried each count one call to that model. On earlier days they
+ * counted an identical call to the main model.
+ */
+export const FALLBACK_FROM = "2026-12-16";
+/**
+ * How many seconds a first call stays unanswered before it gets the fallback call
+ * (HEDGE_AFTER_MS in server/ai/llm.ts; a test keeps the two equal). The fallback line names it.
+ */
+export const FALLBACK_AFTER_S = 5;
+/** Of UNCOUNTED_CALLS, the stats that count a call to the fallback model from FALLBACK_FROM. */
+const FALLBACK_CALLS: readonly string[] = ["llm:hedged", "llm:retried"];
+/**
+ * The most fallback calls a UTC day starts for a late or failed call, FALLBACK_CALLS together
+ * (FALLBACK_DAILY_MAX in server/game/combine.ts; a test keeps the two equal, because importing
+ * that module would load the whole game server into this script). The fallback line marks a
+ * shown day from FALLBACK_FROM that reached it. The server lets the calls in flight at that
+ * moment go, so such a day reads a few dozen above it.
+ */
+export const FALLBACK_DAILY_MAX = 6_000;
+/**
+ * About what one call to the fallback model costs: four to five times a main call (LLM_CALL_USD
+ * in server/env.ts), measured on 2026-12-15 (FALLBACK_MODEL has the numbers). Only the cost
+ * line's "Not counted in that" clause uses it: no budget counts these calls. A corrective retry
+ * is priced as a main call. One that follows an answer of the fallback model goes to that model
+ * instead, and no counter tells the two apart, so that part of the clause reads a little low.
+ */
+export const FALLBACK_CALL_USD = 0.0005;
 
 /**
  * The "never empty-handed" experiment (server/game/combine.ts neverEmpty; NEVER_EMPTY in
@@ -138,6 +192,100 @@ const SAVE_LAB_PLAN = {
   hardStop: "2027-02-26",
 } as const;
 const SAVE_LAB_ARM = armSql(SAVE_LAB.digit);
+
+/**
+ * The Night Jar experiment (server/game/jar.ts; NIGHT_JAR in server/game/arm.ts): the first
+ * local day that begins with it switched on, set here when NIGHT_JAR.enabled is. Null while it
+ * has never run: its three queries are then skipped. It stays set once the experiment is off
+ * again.
+ */
+export const NIGHT_JAR_FROM: string | null = "2026-12-16";
+/**
+ * Its record. One metric: among the new players whose first day is a school day from
+ * `decidedFrom` to `decidedTo`, who combined on day 0 and made `cohortFound` or more
+ * discoveries by combining that day, the share with a combining day after day 0 within 7 days,
+ * treatment minus control. It stops on `stop` and is read on `read`: keep the jar for everyone
+ * at `keepPoints` points or more; otherwise remove it (the flag, server/game/jar.ts, the two
+ * actions, the client's jar, the table jars and this block, in one change).
+ * Futility, read on `futilityRead`: remove it if under `futilityPlantedPct`% of the treatment
+ * players of that cohort planted on day 0, or if the difference is below `futilityPoints`
+ * points and negative on most cohort days.
+ * The first week reads only the mechanism, on `mechanismRead`: the planted share of treatment
+ * players with JAR_MIN_LIBRARY or more elements (go at `plantedGoPct`%; rework it over the
+ * winter break from `plantedStopPct`% up to that; stop under `plantedStopPct`%), the jars
+ * opened of those whose owner combined on a later day (`openedBarPct`%), the players who
+ * planted again of those who opened one (`againBarPct`%) and the plantings refused (under
+ * `refusedMaxPct`%). The harm screen of that week: the day-0 median of discoveries by
+ * combining, within `harmMedianPct`% between the arms.
+ *
+ * Five notes for whoever reads it:
+ * (a) The decision of `read` (Sat 02-27) is read on the first days `decidedFrom` to
+ *     `decidedTo` only, and of those only on school days. The page's line reads every first
+ *     day since NIGHT_JAR_FROM: that includes the last school days of December, whose 7 days
+ *     run into the winter break. The decision's own numbers are `night_jar.decided` in --json,
+ *     added up from the same rows; they are not on the page.
+ * (b) The cohort's line is a count: 20 discoveries by combining. Never empty-handed
+ *     (NEVER_EMPTY) gives its treatment arm more discoveries per combine, so a player there
+ *     reaches the line a little sooner. The two experiments split players on different digits,
+ *     so both arms of the jar hold the same mix. Even so, the January read should also be made
+ *     within each never-empty arm: `decided.never_empty_control` and
+ *     `decided.never_empty_treatment` in --json.
+ * (c) The harm screen is inside ordinary noise this week. It compares two medians of a count
+ *     with a long tail, and a few days of new players move them by more than its
+ *     `harmMedianPct`%. Before the jar existed, the two arms of this digit (33) stood at 48
+ *     and 56 over the first days 12-07 to 12-14 (642 and 648 activated new players, treatment
+ *     +16.7%), at 45 and 55 over 12-10 to 12-14 alone, and at 57 and 58 the week before. So a
+ *     gap past the screen in the first week is no finding by itself: read it against those
+ *     weeks, with the players behind it (`day0` in --json), before calling it harm.
+ * (d) "jar-open" accepts any later local day, and a local day is the device's date: the server
+ *     takes any date that is today somewhere on Earth (resolveDay in
+ *     server/game/challenges.ts). So a child can reach "tomorrow" by changing the device's
+ *     time zone, open the jar within the same lesson, and leave a player_days row dated
+ *     tomorrow. Two things here answer that. A later day, in the cohort's line and in "whose
+ *     owner combined on a later day", counts only when the server's clock agrees: the day's
+ *     last event (player_days.last_at) came `laterHours` hours or more after day 0's first
+ *     event (first_at), or after the jar's set_at. All three are now() on the server, and the
+ *     rule is the same in both arms. And the jars line carries a tripwire, "opened within
+ *     `tripwireHours` hours": the jars opened sooner than that after they were set. A jar
+ *     planted late in the evening and opened after midnight is among them honestly, so a few
+ *     mean nothing; many mean that children have found the clock, and the mechanism's reads
+ *     of that week are then of a jar that does not wait a night.
+ * (e) On a computer that forgets the lab ("not saved") the jar is not shown until the lab is
+ *     saved there (jarKept in src/app/lib/nightJar.ts), in either arm of that experiment. So
+ *     the players created on a flagged network-day (a row of forgetful_nets with their
+ *     network and UTC day of creation, the join of the not saved block) are left out of the
+ *     mechanism, of the cohort and of the day-0 medians, in both arms of the jar: most of
+ *     them never saw one. The few who saved their lab did, and are left out all the same:
+ *     only their browser knows that the lab is saved. The daily stats jar:* (refused, short)
+ *     count every jar action, theirs too.
+ */
+const NIGHT_JAR_PLAN = {
+  mechanismRead: "2026-12-19",
+  plantedGoPct: 40,
+  plantedStopPct: 25,
+  openedBarPct: 80,
+  againBarPct: 60,
+  refusedMaxPct: 3,
+  harmMedianPct: 15,
+  futilityRead: "2027-01-23",
+  futilityPlantedPct: 40,
+  futilityPoints: -4,
+  cohortFound: 20,
+  decidedFrom: "2027-01-04",
+  decidedTo: "2027-02-12",
+  stop: "2027-02-26",
+  read: "2027-02-27",
+  keepPoints: 3,
+  laterHours: 8,
+  tripwireHours: 6,
+} as const;
+const NIGHT_JAR_ARM = armSql(NIGHT_JAR.digit);
+/**
+ * Whether the players row `p` was created on a flagged network-day: forgetful_nets (migration
+ * 0014) has a row with the player's network and UTC day of creation. The same match as the join
+ * of the not saved block, as a test. A player with no network (a legacy row) matches none.
+ */
+const flaggedSql = (s: string): string => `EXISTS (SELECT 1 FROM ${s}.forgetful_nets f WHERE f.net = p.created_ip_hash AND f.day = (p.created_at AT TIME ZONE 'UTC')::DATE)`;
 
 /**
  * Normal ranges; a value outside its range gets a "!". Rates are percentages. From the weeks of
@@ -331,8 +479,9 @@ export function parseDayCounter(key: string): { kind: "stat" | "budget"; name: s
  * made before the model call and kept when it fails. `llm` holds the day's stat:llm:* counters
  * without the prefix; `counted` says they cover the whole day (they began part-way through their
  * first day, and a later day with none was not counted). Otherwise the failures are derived:
- * calls minus new recipes minus fizzles. A counter the day does not have reads as 0: third,
- * third_won, corrected and uncached began with the deploy of 2026-12-15 UTC.
+ * calls minus new recipes minus fizzles. A counter the day does not have reads as 0: corrected
+ * began with the deploy of 2026-12-15 UTC. From FALLBACK_FROM `hedged` is a call to the fallback
+ * model for a first call unanswered after 5 s, and `hedge_won` that its answer was the one used.
  */
 export function llmDay(day: string, calls: number, newRecipes: number, fizzles: number, llm: ReadonlyMap<string, number>, counted: boolean) {
   const failed = counted ? sum([...llm].filter(([name]) => name.startsWith("fail:")).map(([, n]) => n)) : Math.max(0, calls - newRecipes - fizzles);
@@ -347,10 +496,7 @@ export function llmDay(day: string, calls: number, newRecipes: number, fizzles: 
     hedged: llm.get("hedged") ?? 0,
     hedge_won: llm.get("hedge_won") ?? 0,
     late: llm.get("late") ?? 0,
-    third: llm.get("third") ?? 0,
-    third_won: llm.get("third_won") ?? 0,
     corrected: llm.get("corrected") ?? 0,
-    uncached: llm.get("uncached") ?? 0,
   };
 }
 
@@ -437,6 +583,79 @@ export function shareOfArm(arm: string, y: number, n: number): ArmYield {
   return { arm, players: n, mean: 100 * p, sd: n < 2 ? null : 100 * Math.sqrt((p * (1 - p) * n) / (n - 1)) };
 }
 
+/**
+ * The Night Jar's mechanism, counted now over real treatment players, those created on a
+ * flagged network-day aside (note (e) on NIGHT_JAR_PLAN). `eligible`: those who played on a
+ * local day since the experiment's first and hold JAR_MIN_LIBRARY or more active elements
+ * (starters included). That stands for "held that many on a day they played": the library is
+ * counted as it is now, so a player who has reset it since is left out. `planted`: those of
+ * them with a jar. The jars are every row of the table that such a player owns (it holds
+ * nothing from before the experiment): `set` of them and `opened` of those, `openedEarly` of
+ * which less than NIGHT_JAR_PLAN.tripwireHours hours after they were set (the tripwire of
+ * note (d)); `later`: the jars whose owner combined on a later local day than the planting, a
+ * day whose last event came NIGHT_JAR_PLAN.laterHours hours or more after the planting by the
+ * server's clock, and `laterOpened` of those opened; `openers`: the players with an opened
+ * jar, and `again` of them with a jar planted after it. `off`: the meta table holds the row
+ * 'jar:off', the switch that needs no deploy (server/game/arm.ts).
+ */
+export interface JarMechanism {
+  eligible: number;
+  planted: number;
+  set: number;
+  opened: number;
+  openedEarly: number;
+  later: number;
+  laterOpened: number;
+  openers: number;
+  again: number;
+  off: boolean;
+}
+
+/**
+ * One cell of the Night Jar's cohort: the real new players with first day `day0` who combined
+ * on it and made NIGHT_JAR_PLAN.cohortFound or more discoveries by combining that day, in one
+ * arm of the jar (`arm`) and one arm of never empty-handed (`neverEmpty`), those created on a
+ * flagged network-day aside. `later`: those who combined on a day after day 0, within 7 days of
+ * it, a day whose last event came NIGHT_JAR_PLAN.laterHours hours or more after day 0's first
+ * event by the server's clock. `planted`: those who planted on day 0 (the control arm has no
+ * jar, so 0 there).
+ */
+export interface JarCohortCell {
+  day0: string;
+  arm: string;
+  neverEmpty: string;
+  players: number;
+  later: number;
+  planted: number;
+}
+
+/**
+ * One arm of the jar: its activated new players, those created on a flagged network-day aside,
+ * and the median of their discoveries by combining on day 0.
+ */
+export interface JarDay0 {
+  arm: string;
+  players: number;
+  found_median: number | null;
+}
+
+/**
+ * `cells` added up by arm of the jar: the players, those with a later combining day and those
+ * who planted on day 0, with both shares, and treatment minus control of the later share in
+ * points with its 95% interval. The interval is null until both arms have two players and one
+ * of them a share between 0 and 100%: before that the normal approximation gives it no width.
+ */
+export function jarArms(cells: readonly JarCohortCell[]) {
+  const arm = (name: string) => {
+    const mine = cells.filter((c) => c.arm === name);
+    const [players, later, planted] = [sum(mine.map((c) => c.players)), sum(mine.map((c) => c.later)), sum(mine.map((c) => c.planted))];
+    return { players, later, later_pct: pct(later, players), planted_day0: planted, planted_day0_pct: pct(planted, players) };
+  };
+  const [control, treatment] = [arm("control"), arm("treatment")];
+  const gap = armDifference(shareOfArm("control", control.later, control.players), shareOfArm("treatment", treatment.later, treatment.players));
+  return { control, treatment, later_difference: gap && gap.high > gap.low ? gap : null };
+}
+
 /** School days after `through`, up to and including `stop`. */
 export function schoolDaysLeft(through: string, stop: string): number {
   let n = 0;
@@ -484,6 +703,13 @@ export interface Raw {
    * in older fixtures.
    */
   saveLab?: { from: string; networks: number; arms: SaveLabArm[] } | { from: string; error: string } | null;
+  /**
+   * The Night Jar: its mechanism as it is now, and the cohort cells and the day-0 medians by
+   * arm over the complete local days since `from`. With `error` instead when one of its
+   * queries failed (the table jars is missing until migration 0015). Null while NIGHT_JAR_FROM
+   * is; absent in older fixtures.
+   */
+  nightJar?: { from: string; mechanism: JarMechanism; cohort: JarCohortCell[]; day0: JarDay0[] } | { from: string; error: string } | null;
   /** Data checks (dataChecksSql), or why they could not be read; absent in older fixtures. */
   dataChecks?: DataChecks | DataChecksUnread | null;
   ga: GaDay[] | null;
@@ -608,28 +834,30 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   });
 
   // Hedging on the same school days, those with stat:llm:* counters. Their first day misses the
-  // hours before the deploy that added them, so its shares read a little low.
+  // hours before the deploy that added them, so its shares read a little low. From FALLBACK_FROM
+  // a hedged call is one that got a call to the fallback model, so a window that starts there
+  // reads as fallback calls; one that holds an earlier day keeps "hedged".
   const hedgeDays = days.map((d) => llmOn.get(d.day)).filter(defined).filter((x) => family(x.day, "llm:").size > 0);
   const hedgeCalls = sum(hedgeDays.map((x) => x.calls));
   const hedged = sum(hedgeDays.map((x) => x.hedged));
-  // Uncached answers are counted from a later deploy than the other counters, so their share is
-  // over the calls of the days from the first that counts one: over every day it would read low.
-  const firstUncached = hedgeDays.findIndex((x) => x.uncached > 0);
-  const uncachedDays = firstUncached < 0 ? [] : hedgeDays.slice(firstUncached);
   const hedging =
     hedgeDays.length === 0
       ? null
       : {
           from: hedgeDays[0]!.day,
           to: hedgeDays.at(-1)!.day,
+          /** Every day of the window is a day of the fallback model: the line then says "fallback". */
+          fallback: hedgeDays[0]!.day >= FALLBACK_FROM,
           hedged_pct: pct(hedged, hedgeCalls),
           hedge_won_pct: pct(sum(hedgeDays.map((x) => x.hedge_won)), hedged),
           late_pct: pct(sum(hedgeDays.map((x) => x.late)), hedgeCalls),
-          /** Third calls started, and those whose response was the one used; 0 while none is counted. */
-          third: sum(hedgeDays.map((x) => x.third)),
-          third_won: sum(hedgeDays.map((x) => x.third_won)),
-          /** Null while no shown day counts an uncached answer. */
-          uncached_pct: pct(sum(uncachedDays.map((x) => x.uncached)), sum(uncachedDays.map((x) => x.calls))),
+          /**
+           * The days of the window, from FALLBACK_FROM, whose fallback calls (FALLBACK_CALLS)
+           * reached FALLBACK_DAILY_MAX: for the rest of such a day a slow or failed call got none.
+           */
+          ceiling_days: hedgeDays
+            .map((x) => x.day)
+            .filter((day) => day >= FALLBACK_FROM && sum(FALLBACK_CALLS.map((name) => stats.get(day)?.get(name) ?? 0)) >= FALLBACK_DAILY_MAX),
         };
 
   // Denials on the same school days, art rules aside (row 8 covers art). The counters count
@@ -652,8 +880,12 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const images = sum(costDays.map((d) => budgets.get(d)?.image ?? 0));
   const modelCalls = sum(costDays.map(modelCallsOn));
   const usd = images * IMAGE_USD + modelCalls * LLM_CALL_USD;
-  // A stat that does not exist yet reads as 0.
-  const uncountedCalls = sum(costDays.flatMap((d) => UNCOUNTED_CALLS.map((name) => stats.get(d)?.get(name) ?? 0)));
+  // A stat that does not exist reads as 0. From FALLBACK_FROM a hedged or retried call is a call
+  // to the fallback model, at its own price; every other uncounted call is priced as a main call.
+  const uncounted = costDays.flatMap((d) => UNCOUNTED_CALLS.map((name) => ({ n: stats.get(d)?.get(name) ?? 0, fallback: d >= FALLBACK_FROM && FALLBACK_CALLS.includes(name) })));
+  const uncountedCalls = sum(uncounted.map((x) => x.n));
+  const fallbackCalls = sum(uncounted.filter((x) => x.fallback).map((x) => x.n));
+  const uncountedUsd = fallbackCalls * FALLBACK_CALL_USD + (uncountedCalls - fallbackCalls) * LLM_CALL_USD;
   // The image cap of every UTC day from the first with model calls through today (today's is
   // already fixed: it rests on complete days), and the shown school day with the lowest cap, the
   // latest of them, when the OpenAI budget lowered it.
@@ -675,8 +907,10 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const schoolShown = lastSeven("school:shown");
   const schoolOpened = lastSeven("school:opened");
 
+  /** A daily stat added up over every day it has. */
+  const statTotal = (name: string) => sum([...stats.values()].map((counters) => counters.get(name) ?? 0));
   // Never empty-handed. Its counters are written only while it is on, so every day counts.
-  const neh = (name: string) => sum([...stats.values()].map((counters) => counters.get(`neh:${name}`) ?? 0));
+  const neh = (name: string) => statTotal(`neh:${name}`);
   const ofArm = <T extends { arm: string }>(rows: readonly T[] | undefined, arm: string): T | null => rows?.find((r) => r.arm === arm) ?? null;
   const yields = { control: ofArm(raw.neverEmpty?.yield, "control"), treatment: ofArm(raw.neverEmpty?.yield, "treatment") };
   const nextStop = NEVER_EMPTY_STOPS.find((stop) => stop > through) ?? null;
@@ -689,6 +923,18 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   };
   const saveArms = saveLab ? { control: saveArm("control"), treatment: saveArm("treatment") } : null;
   const laterGap = saveArms && armDifference(shareOfArm("control", saveArms.control.later, saveArms.control.records), shareOfArm("treatment", saveArms.treatment.later, saveArms.treatment.records));
+
+  // The Night Jar. Its counters are written only by the jar's two actions, so every day counts.
+  // A refused planting stores no jar, so the plantings tried are those set and those refused.
+  const jar = raw.nightJar && !("error" in raw.nightJar) ? raw.nightJar : null;
+  const jarStats = { set: statTotal("jar:set"), opened: statTotal("jar:opened"), refused: statTotal("jar:refused"), short: statTotal("jar:short") };
+  const jarCells = jar?.cohort ?? [];
+  const jarAll = jar ? jarArms(jarCells) : null;
+  // The first days the decision is read on (note (a) on NIGHT_JAR_PLAN), also within each arm of
+  // never empty-handed (note (b)).
+  const jarDecided = jarCells.filter((x) => x.day0 >= NIGHT_JAR_PLAN.decidedFrom && x.day0 <= NIGHT_JAR_PLAN.decidedTo && isSchoolDay(x.day0));
+  const jarMedians = { control: ofArm(jar?.day0, "control"), treatment: ofArm(jar?.day0, "treatment") };
+  const [jarMedian0, jarMedian1] = [jarMedians.control?.found_median ?? null, jarMedians.treatment?.found_median ?? null];
 
   // Function calls the database can count: bootstraps, answered combines, fizzled, failed and
   // refused calls, and art requests that started or were deferred. Polls for art in progress,
@@ -768,12 +1014,16 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       total_usd: Math.round(100 * usd) / 100,
       per_30_days_usd: Math.round((usd * 30) / 7),
       /**
-       * Hedge, third and corrective calls of the same days (UNCOUNTED_CALLS) and what they add at
-       * model_call_usd: in neither model_calls nor total_usd, as the OpenAI budget and the image
-       * cap do not count them either.
+       * Fallback calls, corrective retries and the hedges of earlier days, over the same days
+       * (UNCOUNTED_CALLS), and what they add: in neither model_calls nor total_usd, as the OpenAI
+       * budget and the image cap do not count them either. `fallback_calls` of them (llm:hedged
+       * and llm:retried from FALLBACK_FROM) are priced at fallback_call_usd, the rest at
+       * model_call_usd.
        */
       uncounted_calls: uncountedCalls,
-      uncounted_usd: Math.round(100 * uncountedCalls * LLM_CALL_USD) / 100,
+      fallback_calls: fallbackCalls,
+      fallback_call_usd: FALLBACK_CALL_USD,
+      uncounted_usd: Math.round(100 * uncountedUsd) / 100,
       /** OPENAI_DAILY_USD: model calls come first and a day's images get what is left of it. */
       openai_daily_usd: opts.openaiDailyUsd,
       /** The shown school day whose image cap that budget lowered the most; null when it lowered none. */
@@ -870,6 +1120,65 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       later_difference: laterGap && laterGap.high > laterGap.low ? laterGap : null,
       /** The experiment's record: the first week's read of the mechanism, then the decision. */
       plan: SAVE_LAB_PLAN,
+    },
+    /**
+     * The Night Jar (server/game/jar.ts; NIGHT_JAR in server/game/arm.ts). Every read but
+     * `counters` leaves out the players created on a flagged network-day, and a later day
+     * counts only `plan.laterHours` hours on by the server's clock (notes (d) and (e) on
+     * NIGHT_JAR_PLAN). `mechanism`: counted
+     * as it is now over real treatment players (JarMechanism), with three shares: planted of
+     * eligible, opened of the jars whose owner combined on a later day, and players who planted
+     * again of those who opened a jar; `opened_early` is the tripwire, the jars opened less than
+     * `plan.tripwireHours` hours after they were set. `counters`: the daily stats jar:*, every day added up.
+     * A refused planting stores no jar, so `refused_pct` is of the plantings tried, `set` +
+     * `refused`; `short_pct` is of `opened` (an opening that found fewer than three). `control`
+     * and `treatment`: the cohort (JarCohortCell) over the complete local days since `from`
+     * (NIGHT_JAR_FROM), added up by arm of the jar. A player has 7 days to gain a later day, so
+     * the share of recent players is still rising, in both arms alike. `day0`: the activated
+     * new players of the same days, whatever they found, with the median of their discoveries
+     * by combining on day 0, and `median_gap_pct`: treatment against control, in percent (the
+     * harm screen). `decided`: the cohort over the first days the decision is read on (the
+     * plan's school days), also within each arm of never empty-handed. `cohort_days`: the
+     * cells themselves. `switched_off`: the meta row 'jar:off' exists. `unread`: why it could
+     * not be read (the table jars is missing until migration 0015); every read is then null,
+     * as it is while `from` is.
+     */
+    night_jar: {
+      enabled: NIGHT_JAR.enabled,
+      from: raw.nightJar?.from ?? null,
+      unread: raw.nightJar && "error" in raw.nightJar ? raw.nightJar.error : null,
+      switched_off: jar?.mechanism.off ?? null,
+      mechanism: jar && {
+        eligible: jar.mechanism.eligible,
+        planted: jar.mechanism.planted,
+        planted_pct: pct(jar.mechanism.planted, jar.mechanism.eligible),
+        jars_set: jar.mechanism.set,
+        jars_opened: jar.mechanism.opened,
+        opened_early: jar.mechanism.openedEarly,
+        later: jar.mechanism.later,
+        later_opened: jar.mechanism.laterOpened,
+        later_opened_pct: pct(jar.mechanism.laterOpened, jar.mechanism.later),
+        openers: jar.mechanism.openers,
+        again: jar.mechanism.again,
+        again_pct: pct(jar.mechanism.again, jar.mechanism.openers),
+      },
+      counters: { ...jarStats, refused_pct: pct(jarStats.refused, jarStats.set + jarStats.refused), short_pct: pct(jarStats.short, jarStats.opened) },
+      control: jarAll?.control ?? null,
+      treatment: jarAll?.treatment ?? null,
+      /** Treatment minus control of later_pct, in points, with its 95% interval (jarArms). */
+      later_difference: jarAll?.later_difference ?? null,
+      day0: {
+        ...jarMedians,
+        median_gap_pct: jarMedian0 !== null && jarMedian1 !== null && jarMedian0 > 0 ? Math.round((1000 * (jarMedian1 - jarMedian0)) / jarMedian0) / 10 : null,
+      },
+      decided: jar && {
+        ...jarArms(jarDecided),
+        never_empty_control: jarArms(jarDecided.filter((x) => x.neverEmpty === "control")),
+        never_empty_treatment: jarArms(jarDecided.filter((x) => x.neverEmpty === "treatment")),
+      },
+      cohort_days: jar && jarCells.map((x) => ({ day0: x.day0, arm: x.arm, never_empty: x.neverEmpty, players: x.players, later: x.later, planted_day0: x.planted })),
+      /** The experiment's record: the first week's read of the mechanism, the futility read, then the decision. */
+      plan: NIGHT_JAR_PLAN,
     },
     notes,
     cohorts_by_day: cohortTable(cells, through, (c) => ({ day0: c.day0 })),
@@ -1072,6 +1381,50 @@ function saveLabLines(c: Checkin): string[] {
   ];
 }
 
+/**
+ * The Night Jar: one line until it can be read, then a block: the mechanism (treatment players
+ * who planted, the jars with their tripwire, and the counters), the cohort's later days by arm
+ * and the day-0 medians. The players created on a flagged network-day are in none of it but the
+ * counters (refused, short), and a later day is one the server's clock agrees with: notes (d)
+ * and (e) on NIGHT_JAR_PLAN.
+ */
+function nightJarLines(c: Checkin): string[] {
+  const e = c.night_jar;
+  if (e.from === null) {
+    return [
+      e.enabled
+        ? "Experiment: night jar is switched on, but NIGHT_JAR_FROM in scripts/analytics/checkin.ts is not set."
+        : "Experiment: night jar is built and switched off.",
+    ];
+  }
+  const m = e.mechanism;
+  if (m === null || e.control === null || e.treatment === null) return [`Experiment: night jar is not yet readable${e.unread === null ? "" : ` (${e.unread})`}.`];
+  const plan = e.plan;
+  const n = e.counters;
+  const [a, b] = [e.control, e.treatment];
+  // The bar is for the read of the first week, the Saturday `mechanismRead`.
+  const bar = c.local_days_through <= plan.mechanismRead ? `this week's bar ${plan.plantedGoPct}%` : `the first week's bar was ${plan.plantedGoPct}%`;
+  const gap = e.later_difference;
+  const d = e.day0;
+  return [
+    `Experiment: night jar (decided on new players of ${md(plan.decidedFrom)} to ${md(plan.decidedTo)}, read ${named(plan.read)}; futility read ${named(plan.futilityRead)})`,
+    `  Since ${md(e.from)}: ${count(m.eligible, "treatment player")} with ${JAR_MIN_LIBRARY}+ elements, ${int(m.planted)} planted (${share(m.planted_pct)}; ${bar}).`,
+    `  Jars: ${int(m.jars_set)} set, ${int(m.jars_opened)} opened (opened within ${plan.tripwireHours} hours: ${int(m.opened_early)}); ` +
+      `of ${int(m.later)} whose owner combined on a later day, ${int(m.later_opened)} opened (${share(m.later_opened_pct)}; bar ${plan.openedBarPct}%); ` +
+      `${count(m.again, "player")} planted again after opening (${share(m.again_pct)} of ${int(m.openers)} who opened; bar ${plan.againBarPct}%); ` +
+      `refused ${int(n.refused)} of ${count(n.set + n.refused, "planting")} (${share(n.refused_pct)}; bar under ${plan.refusedMaxPct}%), ` +
+      `short ${int(n.short)} of ${count(n.opened, "opening")} (${share(n.short_pct)}).`,
+    `  New players with ${plan.cohortFound}+ discoveries on day 0 (${int(a.players)} control, ${int(b.players)} treatment): ` +
+      `a later combining day within 7 days ${share(a.later_pct)} and ${share(b.later_pct)}` +
+      `${gap ? `, difference ${points(gap.diff)} points (95% interval ${points(gap.low)} to ${points(gap.high)})` : ""}. ` +
+      `Keep at +${plan.keepPoints.toFixed(1)}, on January cohorts.`,
+    `  Day 0 discoveries by combining, median: ${num1(d.control?.found_median)} control, ${num1(d.treatment?.found_median)} treatment` +
+      `${d.median_gap_pct === null ? "" : ` (treatment ${points(d.median_gap_pct)}%; harm screen: within ${plan.harmMedianPct}%)`}.`,
+    ...(e.enabled ? [] : ["  It is switched off now (NIGHT_JAR.enabled in server/game/arm.ts)."]),
+    ...(e.switched_off ? ["  It is switched off now (the row 'jar:off' in the meta table)."] : []),
+  ];
+}
+
 /** The page, as plain text. */
 export function render(c: Checkin): string {
   const out = [
@@ -1107,12 +1460,16 @@ export function render(c: Checkin): string {
 
   const h = c.hedging;
   const began = c.llm_counters_from;
-  // Third calls and uncached answers join the line once the window counts one.
-  const third = h && h.third > 0 ? `; a third call on ${int(h.third)}, it won ${int(h.third_won)}` : "";
-  const uncached = h && h.uncached_pct !== null ? `; ${pc1(h.uncached_pct)} of calls got an uncached answer` : "";
+  // The same three shares under two wordings: a window of fallback days alone says what a hedged
+  // call is there (FALLBACK_AFTER_S), a window that holds an earlier day keeps "hedged".
+  const shares = h && [pc1(h.hedged_pct ?? 0), pc0(h.hedge_won_pct ?? 0), pc1(h.late_pct ?? 0)];
+  // Marked: a shown day that reached the ceiling had slow and failed calls with no fallback call.
+  const ceiling = h && h.ceiling_days.length > 0 ? ` The fallback ceiling of ${int(FALLBACK_DAILY_MAX)} a day was reached ! on ${h.ceiling_days.map(md).join(", ")}.` : "";
   out.push(
-    h
-      ? `Model hedging, ${md(h.from)} to ${md(h.to)}: ${pc1(h.hedged_pct ?? 0)} of calls hedged, the hedge won ${pc0(h.hedge_won_pct ?? 0)} of those, ${pc1(h.late_pct ?? 0)} answered after 5 s${third}${uncached}.`
+    h && shares
+      ? (h.fallback
+          ? `Model fallback, ${md(h.from)} to ${md(h.to)}: ${shares[0]} of calls got a fallback call at ${FALLBACK_AFTER_S} s, the fallback won ${shares[1]} of those, ${shares[2]} answered after 5 s.`
+          : `Model hedging, ${md(h.from)} to ${md(h.to)}: ${shares[0]} of calls hedged, the hedge won ${shares[1]} of those, ${shares[2]} answered after 5 s.`) + ceiling
       : began !== null && began > c.utc_days_through
         ? `Model hedging: counters began ${md(began)}; that UTC day is not over yet.`
         : began !== null && span
@@ -1129,7 +1486,9 @@ export function render(c: Checkin): string {
   const low = k.image_cap_lowered;
   out.push(
     `Cost, ${md(k.from)} to ${md(k.to)}: ${int(k.images)} images at $${k.image_usd} and ${int(k.model_calls)} model calls at about $${k.model_call_usd} come to $${k.total_usd.toFixed(2)}, about $${int(k.per_30_days_usd)} per 30 days, excluding sort scoring.` +
-      (k.uncounted_calls > 0 ? ` Not counted in that: ${count(k.uncounted_calls, "extra model call")} (hedges and retries; third calls and corrective retries from 12-15), about $${k.uncounted_usd.toFixed(2)}.` : "") +
+      (k.uncounted_calls > 0
+        ? ` Not counted in that: ${count(k.uncounted_calls, "extra model call")} (fallback calls from ${md(FALLBACK_FROM)}, corrective retries from 12-15, hedges before), about $${k.uncounted_usd.toFixed(2)}.`
+        : "") +
       (low ? ` OpenAI budget $${k.openai_daily_usd.toFixed(2)} a day: model calls come first, so the image cap was ${int(low.image_cap)} on ${md(low.day)}.` : ""),
   );
   const f = c.function_calls;
@@ -1155,7 +1514,7 @@ export function render(c: Checkin): string {
   // An experiment's reads are a block of their own, after a blank line. While an experiment has
   // one line, that line joins the list above, or stands alone after another experiment's block.
   let afterBlock = false;
-  for (const experiment of [neverEmptyLines(c), saveLabLines(c)]) {
+  for (const experiment of [neverEmptyLines(c), saveLabLines(c), nightJarLines(c)]) {
     const block = experiment.length > 1;
     out.push(...(block || afterBlock ? ["", ...experiment] : experiment));
     afterBlock = block;
@@ -1245,6 +1604,7 @@ export function dataChecksLine(d: DataChecks | DataChecksUnread): string {
  * `through`: the last complete local day (lastLocalDay), the end of the experiments' reads.
  * `neverEmptyFrom`: the first day of never empty-handed; null skips its two queries.
  * `saveLabFrom`: the first day of not saved; null skips its query.
+ * `nightJarFrom`: the first day of the Night Jar; null skips its three queries.
  */
 export async function collect(
   db: pg.PoolClient,
@@ -1253,6 +1613,7 @@ export async function collect(
   through: string,
   neverEmptyFrom: string | null = NEVER_EMPTY_FROM,
   saveLabFrom: string | null = SAVE_LAB_FROM,
+  nightJarFrom: string | null = NIGHT_JAR_FROM,
 ): Promise<Omit<Raw, "ga" | "gaNote">> {
   const query = async <T extends pg.QueryResultRow>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   const real = "coalesce(p.acq_ua_class, '') <> 'bot' AND p.switched_away_at IS NULL AND NOT (p.public_id::STRING = ANY($1::STRING[]))";
@@ -1465,7 +1826,137 @@ export async function collect(
       saveLab = { from: saveLabFrom, error: (e as Error).message.replace(/\s+/g, " ").trim() };
     }
   }
-  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, switches, keyLabs, neverEmpty, saveLab, dataChecks };
+
+  let nightJar: Raw["nightJar"] = null;
+  if (nightJarFrom !== null) {
+    // The Night Jar, in three statements. The table jars is missing until its migration is
+    // applied, and that must not take the page with it: the statement that reads the mechanism
+    // runs first, and when one fails the block says it is not yet readable, with the error.
+    // Two rules hold in all three (notes (d) and (e) on NIGHT_JAR_PLAN). The players created
+    // on a flagged network-day are left out (`unflagged`): the jar is not shown on a computer
+    // that forgets the lab until the lab is saved. And a later day counts only when the
+    // server's clock agrees: its last event came NIGHT_JAR_PLAN.laterHours hours or more after
+    // day 0's first event, or after the jar was set. The device's date alone, which a child
+    // can move, is not enough.
+    const unflagged = `NOT ${flaggedSql(s)}`;
+    try {
+      // The mechanism, one row of counts as they are now (JarMechanism). `t`: the real
+      // treatment players with a day of play since the first day; `big`: those of them whose
+      // library holds JAR_MIN_LIBRARY elements or more, starters included, counting active
+      // elements only, as the game and the jar's own check do. `j`: every jar of a real
+      // treatment player, with whether it was opened, whether that was less than
+      // NIGHT_JAR_PLAN.tripwireHours hours after it was set (`early`: no value for a jar that
+      // is still growing, which the count's "opened AND early" leaves out), whether its owner
+      // combined on a later local day than the planting, by the rule above, and whether the
+      // same player planted again after it (a later seq: a jar must be opened before the next
+      // is planted). `o`: the players with an opened jar. Every count is of rows grouped
+      // beforehand, never count(DISTINCT).
+      const [m] = await query<Record<"eligible" | "planted" | "jars_set" | "jars_opened" | "opened_early" | "later" | "later_opened" | "openers" | "again" | "off", number | null>>(
+        `WITH t AS (
+           SELECT p.id
+             FROM ${s}.player_days d JOIN ${s}.players p ON p.id = d.player_id
+            WHERE d.day >= $2::DATE AND ${real} AND ${NIGHT_JAR_ARM} = 'treatment' AND ${unflagged}
+            GROUP BY p.id
+         ), big AS (
+           SELECT t.id
+             FROM t JOIN ${s}.discoveries v ON v.player_id = t.id JOIN ${s}.elements e ON e.id = v.element_id AND e.status = 'active'
+            GROUP BY t.id HAVING count(*) >= ${JAR_MIN_LIBRARY}
+         ), j AS (
+           SELECT r.player_id, r.opened_at IS NOT NULL AS opened,
+                  r.opened_at < r.set_at + INTERVAL '${NIGHT_JAR_PLAN.tripwireHours} hours' AS early,
+                  EXISTS (SELECT 1 FROM ${s}.player_days x WHERE x.player_id = r.player_id AND x.combines > 0 AND x.day > r.set_day
+                             AND x.last_at >= r.set_at + INTERVAL '${NIGHT_JAR_PLAN.laterHours} hours') AS later,
+                  EXISTS (SELECT 1 FROM ${s}.jars n WHERE n.player_id = r.player_id AND n.seq > r.seq) AS again
+             FROM ${s}.jars r JOIN ${s}.players p ON p.id = r.player_id
+            WHERE ${real} AND ${NIGHT_JAR_ARM} = 'treatment' AND ${unflagged}
+         ), o AS (
+           SELECT player_id, bool_or(again) AS again FROM j WHERE opened GROUP BY 1
+         )
+         SELECT m.eligible::INT4 AS eligible, m.planted::INT4 AS planted, m.jars_set::INT4 AS jars_set, m.jars_opened::INT4 AS jars_opened,
+                m.opened_early::INT4 AS opened_early, m.later::INT4 AS later, m.later_opened::INT4 AS later_opened, m.openers::INT4 AS openers,
+                m.again::INT4 AS again, m.off::INT4 AS off
+           FROM (SELECT
+               (SELECT count(*) FROM big) AS eligible,
+               (SELECT count(*) FROM big WHERE EXISTS (SELECT 1 FROM j WHERE j.player_id = big.id)) AS planted,
+               (SELECT count(*) FROM j) AS jars_set,
+               (SELECT count(*) FROM j WHERE opened) AS jars_opened,
+               (SELECT count(*) FROM j WHERE opened AND early) AS opened_early,
+               (SELECT count(*) FROM j WHERE later) AS later,
+               (SELECT count(*) FROM j WHERE later AND opened) AS later_opened,
+               (SELECT count(*) FROM o) AS openers,
+               (SELECT count(*) FROM o WHERE again) AS again,
+               (SELECT count(*) FROM ${s}.meta WHERE key = 'jar:off') AS off) AS m`,
+        [internal, nightJarFrom],
+      );
+      const span = [internal, nightJarFrom, through];
+      // The real new players whose day 0 is in the span and who combined on it (the cohort rule
+      // above), those created on a flagged network-day aside, each with that day's first event
+      // and its discoveries by combining, counted as the day-0 query of never empty-handed
+      // counts them: what the jar gives has source 'jar' and is left out.
+      const activated = `c AS (
+           SELECT p.id, ${NIGHT_JAR_ARM} AS arm, ${NEVER_EMPTY_ARM} AS neh, min(d.day) AS day0
+             FROM ${s}.players p JOIN ${s}.player_days d ON d.player_id = p.id
+            WHERE p.legacy_user_id IS NULL AND ${real} AND ${unflagged}
+            GROUP BY p.id, p.public_id, p.created_at
+           HAVING min(d.day) >= $2::DATE AND min(d.day) <= $3::DATE AND p.created_at >= min(d.day)::TIMESTAMPTZ - INTERVAL '2 days'
+         ), a AS (
+           SELECT c.id, c.arm, c.neh, c.day0, d0.first_at, count(v.element_id)::FLOAT8 AS found
+             FROM c JOIN ${s}.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0
+             LEFT JOIN ${s}.discoveries v ON v.player_id = c.id AND v.source = 'combine'
+                  AND v.discovered_at >= d0.first_at - INTERVAL '2 minutes' AND v.discovered_at <= d0.last_at + INTERVAL '2 minutes'
+            WHERE d0.combines > 0 AND d0.first_at IS NOT NULL
+            GROUP BY c.id, c.arm, c.neh, c.day0, d0.first_at
+         )`;
+      // The cohort: those of them with NIGHT_JAR_PLAN.cohortFound discoveries or more, counted
+      // by first day, arm of the jar and arm of never empty-handed (JarCohortCell). `later` is
+      // a day after day 0 with a combine, within 7 days, whose last event came
+      // NIGHT_JAR_PLAN.laterHours hours or more after day 0's first event (the rule above, for
+      // both arms alike); `planted` a jar planted on day 0.
+      // The arm of never empty-handed is here for note (b) on NIGHT_JAR_PLAN alone: when that
+      // experiment is removed, `neh` goes from these statements and from `decided` in build.
+      const cohort = await query<{ day0: string; arm: string; never_empty: string; players: number; later: number; planted: number }>(
+        `WITH ${activated}, k AS (
+           SELECT a.day0, a.arm, a.neh,
+                  EXISTS (SELECT 1 FROM ${s}.player_days x WHERE x.player_id = a.id AND x.combines > 0 AND x.day > a.day0 AND x.day <= a.day0 + 7
+                             AND x.last_at >= a.first_at + INTERVAL '${NIGHT_JAR_PLAN.laterHours} hours') AS later,
+                  EXISTS (SELECT 1 FROM ${s}.jars r WHERE r.player_id = a.id AND r.set_day = a.day0) AS planted
+             FROM a WHERE a.found >= ${NIGHT_JAR_PLAN.cohortFound}
+         )
+         SELECT day0::STRING AS day0, arm, neh AS never_empty, count(*)::INT4 AS players, count(*) FILTER (WHERE later)::INT4 AS later, count(*) FILTER (WHERE planted)::INT4 AS planted
+           FROM k GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
+        span,
+      );
+      // The harm screen, in a SELECT of its own: one row per arm of the jar, every activated
+      // new player of the span whatever they found (the same players the cohort starts from,
+      // so without those of a flagged network-day), with the median of those discoveries.
+      const day0 = await query<JarDay0>(
+        `WITH ${activated}
+         SELECT arm, count(*)::INT4 AS players, percentile_cont(0.5) WITHIN GROUP (ORDER BY found) AS found_median
+           FROM a GROUP BY 1 ORDER BY 1`,
+        span,
+      );
+      nightJar = {
+        from: nightJarFrom,
+        mechanism: {
+          eligible: Number(m?.eligible ?? 0),
+          planted: Number(m?.planted ?? 0),
+          set: Number(m?.jars_set ?? 0),
+          opened: Number(m?.jars_opened ?? 0),
+          openedEarly: Number(m?.opened_early ?? 0),
+          later: Number(m?.later ?? 0),
+          laterOpened: Number(m?.later_opened ?? 0),
+          openers: Number(m?.openers ?? 0),
+          again: Number(m?.again ?? 0),
+          off: Number(m?.off ?? 0) > 0,
+        },
+        cohort: cohort.map((r) => ({ day0: r.day0, arm: r.arm, neverEmpty: r.never_empty, players: Number(r.players), later: Number(r.later), planted: Number(r.planted) })),
+        day0: day0.map((r) => ({ arm: r.arm, players: Number(r.players), found_median: r.found_median === null ? null : Number(r.found_median) })),
+      };
+    } catch (e) {
+      nightJar = { from: nightJarFrom, error: (e as Error).message.replace(/\s+/g, " ").trim() };
+    }
+  }
+  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, switches, keyLabs, neverEmpty, saveLab, nightJar, dataChecks };
 }
 
 /** GA4, one request of three reports per day: combining users, users with a real error, users by limit. */

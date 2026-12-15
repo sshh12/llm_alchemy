@@ -1,6 +1,7 @@
 // Server-backed game state: the element catalog this client knows about, the player's
-// library, stats, today's challenge, history, the "fresh from the lab" feed, and where "Not
-// saved" stands for this player and browser (lib/saveLab.ts).
+// library, stats, today's challenge, history, the "fresh from the lab" feed, where "Not
+// saved" stands for this player and browser (lib/saveLab.ts), and the Night Jar when the
+// server sends one (lib/nightJar.ts).
 // Elements are normalized by id so art updates touch exactly one record.
 import { create } from "zustand";
 import { identify, track } from "../lib/analytics.ts";
@@ -17,6 +18,8 @@ import {
   type DailyChallengeDTO,
   type ElementDTO,
   type ElementId,
+  type JarState,
+  type LibraryEntry,
   type SchoolWall,
   type Stats,
   type Tier,
@@ -25,6 +28,7 @@ import { localDay } from "../../shared/dates.ts";
 import { ApiFailure, bootstrap, newBootTrace, refreshBootstrap, type FailureCode } from "../lib/api.ts";
 import { markLegacyImported, readLegacy, type LegacyState } from "../lib/legacy.ts";
 import { WIDE_QUERY } from "../lib/hooks.ts";
+import { jarFrom, jarShows } from "../lib/nightJar.ts";
 import { markLabSaved, NO_SAVE_LAB, saveLabActive, saveLabAtBoot, saveLabAtRefresh, type SaveLabState } from "../lib/saveLab.ts";
 import { KEYS, readJSON } from "../lib/storage.ts";
 
@@ -64,6 +68,14 @@ export interface GameState {
    * here, and whether a lab key has just opened it. The save surfaces show only while saveActive.
    */
   saveLab: SaveLabState;
+  /**
+   * The Night Jar (lib/nightJar.ts), as the server last said it is: empty, or holding the
+   * player's element since local day `setDay`. null: this page has no jar (the latest bootstrap
+   * response carried none: the control arm, the jar switched off, an older server; or a jar
+   * request answered 404). The jar is on the workbench only while jarActive, which also asks
+   * `saveLab` whether this computer will still have the lab tomorrow.
+   */
+  jar: JarState | null;
 }
 
 const EMPTY_STATS: Stats = { known: 0, mine: 0, firsts: 0, challengesCompleted: 0, streak: { current: 0, best: 0 } };
@@ -83,6 +95,7 @@ export const useGame = create<GameState>(() => ({
   legacyWelcome: null,
   school: null,
   saveLab: NO_SAVE_LAB,
+  jar: null,
 }));
 
 const ART_RANK: Record<ElementDTO["art"], number> = { missing: 0, blocked: 1, ready: 2 };
@@ -285,11 +298,14 @@ function applyBootstrap(res: BootstrapResponse, legacy: LegacyState | null, day:
   }
   const owned: Record<ElementId, Owned> = {};
   for (const e of res.library) owned[e.id] = { discoveredAt: e.discoveredAt, first: e.first };
+  const jar = jarFrom(res.jar);
   const elements = withElements({}, [
     ...res.library,
     ...(res.challenge?.targets.map((t) => t.element) ?? []),
     ...res.recent,
+    ...(jar?.planted ? [jar.planted] : []),
   ]);
+  jarSeq++;
   useGame.setState({
     status: "ready",
     powSolving: false,
@@ -304,6 +320,7 @@ function applyBootstrap(res: BootstrapResponse, legacy: LegacyState | null, day:
     legacyWelcome,
     school: res.school ?? null,
     saveLab: saveLabAtBoot(res),
+    jar,
   });
   identify(res.player.id, { legacy: res.player.legacy });
   return legacyWelcome;
@@ -325,38 +342,99 @@ function watchPage(): void {
 let refreshing = false;
 
 /**
+ * Counts every change this page makes to `jar` (a boot, a jar answer, a hidden jar), so a
+ * refresh that was asked before one of them never puts an older jar back (refreshGame).
+ */
+let jarSeq = 0;
+
+/**
  * A tab left open overnight comes back on a new local day: fetch the new day's challenge (and
- * stats, history) silently, with no boot overlay. Uses a fresh bootstrap that never solves PoW,
- * so it can't create a player; any failure keeps what is on screen (the next combine still
- * offers a reload).
+ * stats, history) silently, with no boot overlay (refreshGame). On the same day it does nothing.
  */
 export async function refreshIfNewDay(): Promise<void> {
+  if (localDay() !== useGame.getState().day) await refreshGame();
+}
+
+/**
+ * Ask the server for this player's state again and fold it in silently, with no boot overlay:
+ * the day's challenge, stats, history, what another device found, and the Night Jar. For a new
+ * local day (refreshIfNewDay), and after the server refused a jar request because its jar is
+ * not the one on screen (refreshForJar). Uses a fresh bootstrap that never solves PoW, so it
+ * can't create a player; any failure keeps what is on screen (the next combine still offers a
+ * reload). Resolves true when the answer was folded in.
+ */
+export async function refreshGame(): Promise<boolean> {
+  return (await foldRefresh()) !== null;
+}
+
+/** What a refresh added to this screen's library, and the library count it found there. */
+export interface RefreshAdded {
+  /** The library entries that were new on this screen, now part of it. */
+  added: LibraryEntry[];
+  /** `stats.mine` just before the answer was folded in. */
+  mineBefore: number;
+}
+
+/**
+ * refreshGame for a jar whose request the server refused because its jar is not the one on
+ * screen (400). When the reply to an earlier jar request was lost, what that request gave is in
+ * the server's library and not on this screen, and this answer brings it. Resolves with those
+ * entries so the caller can show them as the jar's (features/workbench/actions.ts): each comes
+ * back once, because from here on the screen has it. Their library tiles arrive with the pop of
+ * a fresh discovery. Nothing was added when the refresh could not be folded in.
+ */
+export async function refreshForJar(): Promise<RefreshAdded> {
+  const got = await foldRefresh();
+  if (!got) return { added: [], mineBefore: useGame.getState().stats.mine };
+  const until = Date.now() + FRESH_MS;
+  for (const e of got.added) freshUntil.set(e.id, until);
+  return got;
+}
+
+/** The refresh itself (refreshGame). Resolves null when nothing was folded in. */
+async function foldRefresh(): Promise<RefreshAdded | null> {
   const s = useGame.getState();
   const day = localDay();
-  if (s.status !== "ready" || !s.player || refreshing || day === s.day) return;
+  if (s.status !== "ready" || !s.player || refreshing) return null;
   refreshing = true;
+  const jarAsked = jarSeq;
   try {
     const res = await refreshBootstrap({ clientDate: day });
+    let folded: RefreshAdded | null = null;
     useGame.setState((cur) => {
       if (cur.status !== "ready" || res.player.id !== cur.player?.id) return cur;
       // Keep the library as it is (combines keep it current); add what another device found.
       const added = res.library.filter((e) => !cur.owned[e.id]);
+      folded = { added, mineBefore: cur.stats.mine };
       const owned = added.length > 0 ? { ...cur.owned } : cur.owned;
       for (const e of added) owned[e.id] = { discoveredAt: e.discoveredAt, first: e.first };
+      // A jar answer landed while this request was out: the jar on screen is newer than the one
+      // this answer carries, and so is the library count if the jar gave elements meanwhile.
+      const stale = jarSeq !== jarAsked;
+      const jar = stale ? cur.jar : jarFrom(res.jar);
+      const stats = stale ? { ...res.stats, mine: Math.max(res.stats.mine, cur.stats.mine) } : res.stats;
       return {
-        elements: withElements(cur.elements, [...res.library, ...(res.challenge?.targets.map((t) => t.element) ?? []), ...res.recent]),
+        elements: withElements(cur.elements, [
+          ...res.library,
+          ...(res.challenge?.targets.map((t) => t.element) ?? []),
+          ...res.recent,
+          ...(jar?.planted ? [jar.planted] : []),
+        ]),
         owned,
-        stats: res.stats,
+        stats,
         challenge: res.challenge,
         history: res.history,
         recent: res.recent.map((e) => e.id),
         day,
         school: res.school ?? null,
         saveLab: saveLabAtRefresh(cur.saveLab, res),
+        jar,
       };
     });
+    return folded;
   } catch {
     // Silent: yesterday's challenge stays until a reload.
+    return null;
   } finally {
     refreshing = false;
   }
@@ -494,4 +572,47 @@ export function takeKeyWelcome(): number | null {
   if (!s.saveLab.entered) return null;
   useGame.setState({ saveLab: { ...s.saveLab, entered: false } });
   return saveActive(s) ? s.stats.mine : null;
+}
+
+// ------------------------------------------------------------------ the Night Jar (lib/nightJar.ts)
+
+/**
+ * Whether the jar is on the workbench: the game is ready, the server sent a jar, the library
+ * holds 25 or more, and this is not a computer that forgets a lab which is not saved on it
+ * (lib/nightJar.ts jarShows, jarKept). Every part of the jar asks this one question: the button,
+ * a tap and a dropped tile, the ready toast and the goal toast's line.
+ */
+export const jarActive = (s: GameState): boolean => s.status === "ready" && jarShows(s.jar, s.stats.mine, s.saveLab);
+
+/**
+ * Fold a Night Jar answer into state: the jar as the server now has it, and the elements it
+ * gave, which join the library the way a combine's new element does (catalog, library, the
+ * library count, the pop of a fresh library tile), so goals and sorting follow as for any
+ * discovery. They are not world-firsts and no combine: the firsts and known counts, the challenge
+ * ticks, the streak and the history stay as they are, and an open challenge target among them is
+ * simply owned (the server completes no tier from the jar). The gold seal is the server's word
+ * (`first`: an element this player found first before a reset comes back with it).
+ * Returns the entries that were new on this screen.
+ */
+export function applyJar(jar: JarState, granted: readonly LibraryEntry[]): LibraryEntry[] {
+  let added: LibraryEntry[] = [];
+  jarSeq++;
+  useGame.setState((s) => {
+    added = granted.filter((e, i) => !s.owned[e.id] && granted.findIndex((x) => x.id === e.id) === i);
+    const next = jarFrom(jar) ?? { planted: null, setDay: null };
+    const elements = withElements(s.elements, [...granted, ...(next.planted ? [next.planted] : [])]);
+    if (added.length === 0) return { jar: next, elements };
+    const owned = { ...s.owned };
+    for (const e of added) owned[e.id] = { discoveredAt: e.discoveredAt, first: e.first };
+    return { jar: next, elements, owned, stats: { ...s.stats, mine: s.stats.mine + added.length } };
+  });
+  const until = Date.now() + FRESH_MS;
+  for (const e of added) freshUntil.set(e.id, until);
+  return added;
+}
+
+/** A jar request answered 404: the jar was switched off (or this player has none), so it leaves the workbench. */
+export function hideJar(): void {
+  jarSeq++;
+  useGame.setState({ jar: null });
 }

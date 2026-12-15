@@ -180,7 +180,7 @@ function about(): string {
       <p>Infinite Alchemy is inspired by <a href="https://littlealchemy.com/">Little Alchemy</a> by Jakub Koziol, and is part of a long line of element-combining games. It is an independent project and is not affiliated with Little Alchemy or any other game.</p>
 
       <h2>Who made it</h2>
-      <p>Infinite Alchemy is made by <a href="https://sshh.io/">Shrivu Shankar</a>. The code is <a href="https://github.com/sshh12/llm_alchemy">open source on GitHub</a> (MIT). Recipes come from OpenAI's gpt-6-luna and the art from gpt-image-2.5-flare.</p>
+      <p>Infinite Alchemy is made by <a href="https://sshh.io/">Shrivu Shankar</a>. The code is <a href="https://github.com/sshh12/llm_alchemy">open source on GitHub</a> (MIT). New elements are named by OpenAI's gpt-6-luna, or by gpt-5.6-luna when that one is slow. The art comes from gpt-image-2.5-flare.</p>
 
       <h2>Read more</h2>
       <ul>
@@ -264,6 +264,7 @@ function teachers(steam: { water: PageArt; fire: PageArt; steam: PageArt }): str
       <p>Everyone starts with Earth, Water, Air, Fire and Time. Drag one element onto another, or tap two, to make something new, and keep going: volcanoes, rainbows, dragons, famous inventors.</p>
       ${equation([steam.water, steam.fire], steam.steam)}
       <p>The first time anyone in the world tries a combination, an AI decides the result, and that answer is saved for everyone. So the same combination gives the whole class the same result, and students can check each other's routes.</p>
+      <p>Some students see a Night Jar: they leave one element in it and find a few new ones the next time they play on a later day. It has no countdown, streak or reminder, and it waits as long as it takes.</p>
 
       <h2>Three classroom ideas</h2>
       <ol>
@@ -320,7 +321,7 @@ function privacy(): string {
 
       <h2>What the game stores</h2>
       <ul>
-        <li><strong>Gameplay:</strong> the elements you discover and when, the new recipes and first discoveries you make, your daily challenge completions, how you play each day (how many times you open the game and how many combinations you make, roughly when you start and stop playing, how many separate sessions and about how long you're active), and any element reports you send.</li>
+        <li><strong>Gameplay:</strong> the elements you discover and when, the new recipes and first discoveries you make, your daily challenge completions, how you play each day (how many times you open the game and how many combinations you make, roughly when you start and stop playing, how many separate sessions and about how long you're active), and any element reports you send. If you use the Night Jar, the game keeps which of your elements you put in it, when you put it in, when you opened it and how many new elements it gave.</li>
         <li><strong>How you found the game</strong>, saved once when your player is created: the website that sent you (its domain only, like google.com), the first page you opened, and any <code>utm_</code> tags in that link, such as a teacher's classroom link. Each day the game also notes what kind of visit you first opened it from that day: a search engine, a direct visit, the installed app or another site (the kind only, never the page or link).</li>
         <li><strong>Your kind of device:</strong> a coarse platform from your browser (like Chrome OS, iOS, Android, Windows or Mac), never the full browser details, plus two coarse hints: whether it has a touch screen and whether the game was opened as an installed app.</li>
         <li><strong>A scrambled network address.</strong> The game never stores your IP address. To stop bots and runaway costs, the server counts requests against a keyed hash of your network address, which can't be turned back into the address without our secret key; those counters expire on their own. The hash from when your player was created stays with your player, and we use it to count, in aggregate, players who start on the same network, like a school. On weekdays the game also keeps the scrambled address of the network you are playing on, with your day of play, for a few days, so that players on the same school network can be counted together.</li>
@@ -335,7 +336,7 @@ function privacy(): string {
 
       <h2>AI</h2>
       <ul>
-        <li>New elements are named by an AI model (OpenAI's gpt-6-luna) and drawn by an image model (OpenAI's gpt-image-2.5-flare) with its moderation on. OpenAI receives the names of the elements being combined or drawn and a scrambled id for your player, which helps it spot abuse; never your IP address or anything else about you.</li>
+        <li>New elements are named by an AI model: OpenAI's gpt-6-luna, or OpenAI's gpt-5.6-luna when that one is slow. They are drawn by an image model (OpenAI's gpt-image-2.5-flare) with its moderation on. OpenAI receives the names of the elements being combined or drawn and a scrambled id for your player, which helps it spot abuse; never your IP address or anything else about you.</li>
         <li>If you use "Sort by anything" in your library, the sort you type and the names of your elements are sent to an AI scoring service (TypeSafe Jev), which answers with numbers only. The text you type isn't saved on our server.</li>
       </ul>
 
@@ -344,7 +345,7 @@ function privacy(): string {
 
       <h2>Your choices</h2>
       <ul>
-        <li><strong>Start over:</strong> in the game, open Settings and choose Reset progress. Your library goes back to the five starters; your first discoveries and challenge history stay.</li>
+        <li><strong>Start over:</strong> in the game, open Settings and choose Reset progress. Your library goes back to the five starters; your first discoveries, your challenge history and what the game keeps about your Night Jar stay.</li>
         <li><strong>Disconnect this browser:</strong> clearing this site's cookies and storage unlinks the browser from your player. Save a transfer code in Settings first if you want to keep playing as that player.</li>
         <li><strong>Questions or requests:</strong> contact the developer by opening an issue on <a href="${issues}">GitHub</a>. Issues are public, so don't include personal information.</li>
       </ul>

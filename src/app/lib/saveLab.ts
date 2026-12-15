@@ -9,6 +9,8 @@
 // This file is what the browser remembers for them and the two questions they all ask: is the
 // feature active on this page, and is the lab on screen saved. The lab key itself is never
 // stored, logged or sent anywhere from here: a saved lab is remembered by its player id.
+// The Night Jar reads the same two facts, in either arm (lib/nightJar.ts jarKept): a browser
+// that was told its computer forgets has no jar while the lab on screen is not saved there.
 import type { BootstrapResponse } from "../../shared/api.ts";
 import { formatCount } from "./format.ts";
 import { KEYS, readJSON, readString, removeKey, writeJSON, writeString } from "./storage.ts";

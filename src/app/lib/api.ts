@@ -11,6 +11,7 @@ import {
   type BootstrapResponse,
   type CombineRequest,
   type CombineResponse,
+  type ElementId,
   type ImageRequest,
   type ImageResponse,
   type PlayerAction,
@@ -252,3 +253,24 @@ export function thumbUrl(img: string, size = 192): string {
  */
 export const schoolWall = (clientDate: string) =>
   post<Extract<PlayerResponse, { action: "school" }>>("/api/player", { action: "school", clientDate } satisfies PlayerAction, { timeoutMs: 15_000 });
+
+/** What the server answers a Night Jar request with: the jar as it now is, and the elements it gave. */
+export type JarAnswer = Extract<PlayerResponse, { action: "jar-set" | "jar-open" }>;
+
+/**
+ * POST /api/player {action: "jar-set"}: leave the player's own element `id` in the empty Night
+ * Jar on local day `clientDate`. Answers the growing jar and the one new element, or the jar
+ * still empty and nothing when no element can grow from `id`. Fails with not_found when this
+ * player has no jar (the control arm, or the jar is switched off) and bad_request when a jar is
+ * already growing. Asks no model and paints no picture, so it is never retried on its own.
+ */
+export const jarSet = (id: ElementId, clientDate: string) =>
+  post<JarAnswer>("/api/player", { action: "jar-set", id, clientDate } satisfies PlayerAction, { timeoutMs: 15_000 });
+
+/**
+ * POST /api/player {action: "jar-open"}: open a jar planted on a local day before `clientDate`.
+ * Answers the empty jar and up to three new elements. Fails like jarSet (bad_request: no jar is
+ * growing, or it was planted today).
+ */
+export const jarOpen = (clientDate: string) =>
+  post<JarAnswer>("/api/player", { action: "jar-open", clientDate } satisfies PlayerAction, { timeoutMs: 15_000 });
