@@ -26,11 +26,10 @@ import {
   type CombineRun,
   type ElementProposal,
 } from "../ai/index.ts";
-import { HEDGE_AFTER_MS } from "../ai/llm.ts";
 import { ALREADY_OWNED } from "../ai/prompts.ts";
 import { safetyId } from "../crypto.ts";
 import { BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
-import { BUDGETS, LIMITS, bumpStat, enforce, hit } from "../ratelimit.ts";
+import { BUDGETS, LIMITS, bumpStat, enforce, hit, statKey } from "../ratelimit.ts";
 import { playerForClaims, sessionClaims } from "../session.ts";
 import { NEVER_EMPTY, armOf } from "./arm.ts";
 import { completeTiers, isTodayTarget, resolveDay, type TierCompletions } from "./challenges.ts";
@@ -407,6 +406,42 @@ export function fizzleKind(reason: string): string {
 
 /** Never empty-handed: no second ask with less than this left of the model deadline. */
 const REASK_MIN_MS = 3_500;
+/**
+ * Never empty-handed: no second ask when the first answer took longer than this. It was the model
+ * call's hedge delay (HEDGE_AFTER_MS, server/ai/llm.ts) when the experiment started (2026-12-07).
+ * That delay has changed since; this stays fixed while the experiment runs, so that what the
+ * treatment arm gets does not change under it.
+ */
+const REASK_MAX_FIRST_MS = 3_000;
+
+/**
+ * The most rescue calls to the fallback model that a UTC day may start: the daily stats
+ * "llm:hedged" and "llm:retried" together, which count one such call each. At about $0.0005 a
+ * call that is about $3 a day at most. Past it a slow or failed call waits for the main model
+ * alone, as it did before the fallback existed. The stats are bumped after each combine, so the
+ * ceiling can be passed by the calls in flight when it is reached: a few dozen at most.
+ */
+export const FALLBACK_DAILY_MAX = 6_000;
+
+/**
+ * The gate of the model call's fallback (proposeElement's `mayFallback`): whether today's (UTC)
+ * "llm:hedged" and "llm:retried" together are still under FALLBACK_DAILY_MAX. The model call asks
+ * only when a fallback call is about to start, so this is one read of the counters table for
+ * each of those and none for a combine that answers in time. Never throws: a failed read logs a
+ * warning and allows the call (the child comes first), and the model call also takes no answer
+ * within 300 ms as yes.
+ */
+async function fallbackUnderMax(): Promise<boolean> {
+  try {
+    const now = Date.now();
+    const keys = [statKey("llm:hedged", now), statKey("llm:retried", now)];
+    const rows = await q<{ count: string }>(`SELECT count FROM ${t("counters")} WHERE key = ANY($1::STRING[])`, [keys]);
+    return rows.reduce((used, r) => used + Number(r.count), 0) < FALLBACK_DAILY_MAX;
+  } catch (e) {
+    console.warn("[combine] fallback ceiling read failed", e instanceof Error ? e.message : typeof e);
+    return true;
+  }
+}
 
 /** Where a proposal would land for a player (standing), with the element's id when it exists. */
 interface Standing {
@@ -443,9 +478,9 @@ async function standing(playerId: string, proposal: ElementProposal): Promise<St
  * stands, exactly as without the experiment:
  *   - it is a current challenge target: making a target completes its tier even for a player who
  *     owns it (completeTiers), so it is never replaced, and nothing is counted;
- *   - it took longer than HEDGE_AFTER_MS, or less than REASK_MIN_MS is left of the one deadline
- *     both asks share (`run`): with a slow provider a second ask could hold the player to the
- *     deadline for an answer they would have had already;
+ *   - it took longer than REASK_MAX_FIRST_MS, or less than REASK_MIN_MS is left of the one
+ *     deadline both asks share (`run`): with a slow provider a second ask could hold the player
+ *     to the deadline for an answer they would have had already;
  *   - the second answer is owned too, quarantined, invalid or failed.
  * Never throws and never asks a third time.
  *
@@ -454,7 +489,9 @@ async function standing(playerId: string, proposal: ElementProposal): Promise<St
  * draws on the art budget) or "neh:kept" (the first answer stands). "neh:kept" is also counted
  * when no second ask was made for lack of time, so owned first answers other than a current
  * challenge target = converted + kept. The second ask charges no limit or budget and reports
- * nothing to the llm:* stats. Each one logs a line with both names, for a review of the naming.
+ * nothing to the llm:* stats. A fallback call of its own passes the same gate as the first ask's
+ * (fallbackUnderMax), but is not in the two stats that gate reads. Each second ask logs a line
+ * with both names, for a review of the naming.
  */
 async function neverEmpty(
   playerId: string,
@@ -475,7 +512,7 @@ async function neverEmpty(
     console.warn("[combine] reask lookup failed", e instanceof Error ? e.message : typeof e);
     return first;
   }
-  if (answeredIn > HEDGE_AFTER_MS || DEADLINE_MS - (Date.now() - run.started) < REASK_MIN_MS) {
+  if (answeredIn > REASK_MAX_FIRST_MS || DEADLINE_MS - (Date.now() - run.started) < REASK_MIN_MS) {
     stats.push("neh:kept");
     return first;
   }
@@ -484,7 +521,7 @@ async function neverEmpty(
   let where: Standing["where"] | undefined;
   let kept: string | undefined;
   try {
-    second = await proposeElement(names, safetyId(playerId), [...avoid, { key: first.key, because: ALREADY_OWNED }], undefined, run);
+    second = await proposeElement(names, safetyId(playerId), [...avoid, { key: first.key, because: ALREADY_OWNED }], undefined, run, fallbackUnderMax);
     ({ where } = await standing(playerId, second));
     if (where === "owned" || where === "quarantined") kept = where;
   } catch (e) {
@@ -499,12 +536,15 @@ async function neverEmpty(
 
 /**
  * Ask the model what a new combination makes and store the answer. Daily stats, besides
- * "fizzle:<reason>": "llm:hedged", "llm:hedge_won", "llm:retried", "llm:third", "llm:third_won",
- * "llm:late", "llm:corrected" and "llm:uncached" (what the model call reported, server/ai/llm.ts
- * CombineEvent) and "llm:fail:<kind>" (AiFailureKind) when it gave no usable answer in time. An
- * ordinary fast, cached answer counts nothing: budget.llm counts the first call of each
- * combination, and "llm:hedged", "llm:retried", "llm:third" and "llm:corrected" each count one
- * more call that it does not.
+ * "fizzle:<reason>": "llm:hedged", "llm:hedge_won", "llm:retried", "llm:late" and "llm:corrected"
+ * (what the model call reported, server/ai/llm.ts CombineEvent) and "llm:fail:<kind>"
+ * (AiFailureKind) when it gave no usable answer in time. An ordinary fast answer counts nothing:
+ * budget.llm counts the first call of each combination. "llm:hedged" and "llm:retried" each
+ * count one more call that it does not, to the fallback model (FALLBACK_MODEL, at several times
+ * the price of a main call), and "llm:corrected" one more, to the model that answered the first
+ * question (the main model, or the fallback model when that one answered). The model call is
+ * handed the gate fallbackUnderMax, so a day starts at most FALLBACK_DAILY_MAX of the calls that
+ * "llm:hedged" and "llm:retried" count (and a few dozen in flight).
  * `reask`: the answer goes through neverEmpty first (its "neh:*" stats are counted here too).
  */
 async function invent(playerId: string, ip: string, key: string[], owned: ElementRow[], reask: boolean): Promise<Outcome> {
@@ -524,7 +564,7 @@ async function invent(playerId: string, ip: string, key: string[], owned: Elemen
   try {
     const avoid = await resultsToAvoid(key, owned);
     const run: CombineRun = { started: Date.now() };
-    const answer = await proposeElement(names, safetyId(playerId), avoid, (event) => stats.push(`llm:${event}`), run);
+    const answer = await proposeElement(names, safetyId(playerId), avoid, (event) => stats.push(`llm:${event}`), run, fallbackUnderMax);
     const proposal = reask ? await neverEmpty(playerId, names, avoid, answer, run, stats) : answer;
     const counted = count(); // alongside the store, so it adds no round trip
     try {

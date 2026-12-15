@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiUnavailable, Fizzled, type ElementProposal } from "./common.ts";
-import { DEADLINE_MS, HEDGE_AFTER_MS, MIN_CORRECTIVE_MS, THIRD_AFTER_MS, combine, type CombineEvent, type CombineRun } from "./llm.ts";
+import { COMBINE_MODEL, DEADLINE_MS, FALLBACK_MODEL, HEDGE_AFTER_MS, MIN_CORRECTIVE_MS, combine, type CombineEvent, type CombineRun, type FallbackGate } from "./llm.ts";
 
 // The OpenAI client behind combine(): every call goes to m.create(body, { timeout, signal }).
 const m = vi.hoisted(() => {
@@ -66,12 +66,12 @@ interface Run {
   timers: number;
 }
 
-/** Run combine() to its end on the fake clock; `ago`: its deadline began that long before (CombineRun.started). */
-async function run(ago = 0): Promise<Run> {
+/** Run combine() to its end on the fake clock; `ago`: its deadline began that long before (CombineRun.started); `gate`: its mayFallback. */
+async function run(ago = 0, gate?: FallbackGate): Promise<Run> {
   const events: CombineEvent[] = [];
   const t0 = Date.now();
   const out: Run = { events, ms: -1, timers: -1 };
-  const done = combine(["Fire", "Water"], "sid", [], (e) => events.push(e), { started: t0 - ago })
+  const done = combine(["Fire", "Water"], "sid", [], (e) => events.push(e), { started: t0 - ago }, gate)
     .then(
       (result) => void (out.result = result),
       (error: unknown) => void (out.error = error),
@@ -87,6 +87,9 @@ async function run(ago = 0): Promise<Run> {
 
 const options = (call: number) => m.create.mock.calls[call]![1] as CallOptions;
 const inputOf = (call: number) => (m.create.mock.calls[call]![0] as { input: { role: string }[] }).input;
+const bodyOf = (call: number) => m.create.mock.calls[call]![0] as Record<string, unknown>;
+/** The provider error behind a failed combine (AiUnavailable.cause). */
+const causeOf = (r: Run) => (r.error as Error).cause;
 
 beforeAll(() => {
   process.env.OPENAI_API_KEY = "test-key";
@@ -104,39 +107,63 @@ afterEach(() => {
 });
 
 describe("combine: one answer", () => {
-  it("keeps the worst case under the client's 15 s timeout", () => {
+  it("keeps the worst case under the client's 15 s timeout, and the fallback for answers that are late", () => {
     expect(DEADLINE_MS).toBeLessThan(15_000);
+    expect(HEDGE_AFTER_MS).toBe(5_000);
     expect(HEDGE_AFTER_MS).toBeLessThan(DEADLINE_MS - MIN_CORRECTIVE_MS);
-    expect(THIRD_AFTER_MS).toBe(6_000);
-    expect(THIRD_AFTER_MS).toBeGreaterThan(HEDGE_AFTER_MS); // the hedge has its chance first
+    expect(FALLBACK_MODEL).toBe("gpt-5.6-luna");
+    expect(FALLBACK_MODEL).not.toBe(COMBINE_MODEL); // another call to a slow model is slow too
   });
 
-  it("answers fast with one call, SDK retries off, and reports nothing", async () => {
+  it("answers fast with one call to the main model, SDK retries off, and reports nothing", async () => {
     m.create.mockImplementation(after(1_500, STEAM));
     const r = await run();
     expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: [], ms: 1_500 });
+    expect(r).toMatchObject({ events: [], ms: 1_500, timers: 0 });
     expect(m.create).toHaveBeenCalledTimes(1);
+    expect(bodyOf(0).model).toBe(COMBINE_MODEL);
     expect(options(0)).toEqual({ timeout: DEADLINE_MS, signal: expect.any(AbortSignal) });
     expect(options(0).signal.aborted).toBe(false);
     expect(m.clientOptions.at(-1)).toMatchObject({ timeout: DEADLINE_MS, maxRetries: 0 });
   });
 
-  it("hedges a call that has not answered after 3 s and uses the hedge's answer", async () => {
+  it("asks the fallback model, with the same request otherwise, when the first call has not answered after 5 s, and uses its answer", async () => {
     m.create.mockImplementationOnce(hang).mockImplementationOnce(after(1_200, STEAM));
     const r = await run();
     expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged", "hedge_won"], ms: HEDGE_AFTER_MS + 1_200, timers: 0 });
+    expect(r).toMatchObject({ events: ["hedged", "hedge_won", "late"], ms: HEDGE_AFTER_MS + 1_200, timers: 0 });
     expect(m.create).toHaveBeenCalledTimes(2);
-    expect(m.create.mock.calls[1]![0]).toEqual(m.create.mock.calls[0]![0]); // identical request
+    expect([bodyOf(0).model, bodyOf(1).model]).toEqual([COMBINE_MODEL, FALLBACK_MODEL]);
+    expect({ ...bodyOf(1), model: COMBINE_MODEL }).toEqual(bodyOf(0)); // nothing else differs
     expect(options(1).timeout).toBe(DEADLINE_MS - HEDGE_AFTER_MS); // what was left
   });
 
-  it("uses the first call when it answers before its hedge", async () => {
-    m.create.mockImplementationOnce(after(4_000, STEAM)).mockImplementationOnce(hang);
+  it("starts the fallback at 5 s: not at 3 s, and not a millisecond early", async () => {
+    m.create.mockImplementation(hang);
+    const events: CombineEvent[] = [];
+    const failed = combine(["Fire", "Water"], "sid", [], (e) => events.push(e)).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(m.create).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(HEDGE_AFTER_MS - 3_000 - 1);
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(m.create).toHaveBeenCalledTimes(2);
+    expect(events).toEqual(["hedged"]);
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS);
+    expect(await failed).toBeInstanceOf(AiUnavailable);
+    // An answer 1 ms before it needs no second call.
+    m.create.mockReset();
+    m.create.mockImplementationOnce(after(HEDGE_AFTER_MS - 1, STEAM)).mockImplementation(hang);
+    expect(await run()).toMatchObject({ result: { name: "Steam" }, events: [], ms: HEDGE_AFTER_MS - 1, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the first call when it answers before its fallback", async () => {
+    m.create.mockImplementationOnce(after(6_000, STEAM)).mockImplementationOnce(hang);
     const r = await run();
     expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged"], ms: 4_000 });
+    expect(r).toMatchObject({ events: ["hedged", "late"], ms: 6_000, timers: 0 }); // no hedge_won
     expect(m.create).toHaveBeenCalledTimes(2);
   });
 
@@ -145,67 +172,104 @@ describe("combine: one answer", () => {
     await run();
     expect([options(0).signal.aborted, options(1).signal.aborted]).toEqual([true, false]);
     m.create.mockReset();
-    m.create.mockImplementationOnce(after(4_000, STEAM)).mockImplementationOnce(hang);
+    m.create.mockImplementationOnce(after(6_000, STEAM)).mockImplementationOnce(hang);
     await run();
     expect([options(0).signal.aborted, options(1).signal.aborted]).toEqual([false, true]);
   });
 
-  it("starts the second call at once when the first fails with a transient error", async () => {
-    m.create.mockImplementationOnce(after(200, httpError(500))).mockImplementationOnce(after(1_000, STEAM));
+  it("starts the fallback at once when the first call fails with a transient error", async () => {
+    for (const status of [500, 502, 429, 408, 409, undefined]) {
+      m.create.mockReset();
+      m.create.mockImplementationOnce(after(200, httpError(status))).mockImplementationOnce(after(1_000, STEAM));
+      const r = await run();
+      expect(r.result).toMatchObject({ name: "Steam" });
+      expect(r).toMatchObject({ events: ["retried"], ms: 1_200, timers: 0 }); // "hedge_won" is for a fallback the timer started
+      expect(m.create).toHaveBeenCalledTimes(2);
+      expect([bodyOf(0).model, bodyOf(1).model]).toEqual([COMBINE_MODEL, FALLBACK_MODEL]);
+      expect({ ...bodyOf(1), model: COMBINE_MODEL }).toEqual(bodyOf(0));
+      expect(options(1).timeout).toBe(DEADLINE_MS - 200);
+    }
+  });
+
+  it("waits for a running fallback when the first call fails, and uses its answer", async () => {
+    m.create.mockImplementationOnce(after(5_500, httpError(502))).mockImplementationOnce(after(1_000, STEAM)).mockImplementation(hang);
     const r = await run();
     expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["retried"], ms: 1_200 });
-    expect(m.create).toHaveBeenCalledTimes(2);
-    expect(options(1).timeout).toBe(DEADLINE_MS - 200);
-  });
-
-  it("waits for a running hedge when the first call fails, and starts no retry", async () => {
-    m.create.mockImplementationOnce(after(3_500, httpError(502))).mockImplementationOnce(after(1_000, STEAM)).mockImplementation(hang);
-    const r = await run();
-    expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged", "hedge_won"], ms: 4_000 });
+    expect(r).toMatchObject({ events: ["hedged", "hedge_won", "late"], ms: HEDGE_AFTER_MS + 1_000, timers: 0 }); // no "retried": nothing was started
     expect(m.create).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps waiting for the first call when its hedge fails, and uses its answer", async () => {
-    m.create.mockImplementationOnce(after(5_000, STEAM)).mockImplementationOnce(after(300, httpError(500))).mockImplementation(hang);
-    const r = await run();
-    expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged"], ms: 5_000, timers: 0 }); // no hedge_won
-    expect(m.create).toHaveBeenCalledTimes(2);
-    expect(console.warn).toHaveBeenCalledWith("[llm] request failed", 500, "", "HTTP 500", `${HEDGE_AFTER_MS + 300}ms`);
-    // The winner is never aborted; the hedge had already failed, so aborting it does nothing.
-    expect([options(0).signal.aborted, options(1).signal.aborted]).toEqual([false, true]);
-  });
-
-  it("fails at once when the hedge gets a 400, and aborts the first call", async () => {
-    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(300, httpError(400))).mockImplementation(hang);
-    const r = await run();
-    expect(r.error).toBeInstanceOf(AiUnavailable);
-    expect(r).toMatchObject({ error: { kind: "other" }, events: ["hedged"], ms: HEDGE_AFTER_MS + 300, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(2);
-    expect([options(0).signal.aborted, options(1).signal.aborted]).toEqual([true, true]);
-  });
-
-  it("fails a 400 at once, with no second call", async () => {
+  it("fails a 400 from the first call at once, with no second call", async () => {
     m.create.mockImplementation(after(200, httpError(400)));
     const r = await run();
     expect(r.error).toBeInstanceOf(AiUnavailable);
-    expect(r).toMatchObject({ error: { kind: "other" }, events: [], ms: 200 });
+    expect(r).toMatchObject({ error: { kind: "other" }, events: [], ms: 200, timers: 0 });
     expect(m.create).toHaveBeenCalledTimes(1);
     expect(console.warn).toHaveBeenCalledWith("[llm] request failed", 400, "", "HTTP 400", "200ms");
   });
 
-  it("fails with kind timeout at the deadline when every call hangs, never later", async () => {
-    m.create.mockImplementation(hang);
+  it("fails a 400 from the first call at once while its fallback is running too, and aborts the fallback", async () => {
+    const bad = httpError(400);
+    m.create.mockImplementationOnce(after(5_500, bad)).mockImplementation(hang);
     const r = await run();
     expect(r.error).toBeInstanceOf(AiUnavailable);
-    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged", "third"], ms: DEADLINE_MS, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(3); // first, its hedge, the third: never a fourth
-    expect(console.warn).toHaveBeenLastCalledWith("[llm] request failed", "", "", "Request timed out.", `${DEADLINE_MS}ms`);
+    expect(r).toMatchObject({ error: { kind: "other" }, events: ["hedged"], ms: 5_500, timers: 0 });
+    expect(causeOf(r)).toBe(bad);
+    expect(m.create).toHaveBeenCalledTimes(2);
+    expect(options(1).signal.aborted).toBe(true);
+  });
+});
+
+describe("combine: a fallback call that fails", () => {
+  it("keeps waiting for the first call, whatever the fallback's error, and uses the first call's answer", async () => {
+    // 400, 401 and 404 are what a parameter, a key or a model name the fallback does not accept would give.
+    for (const status of [400, 401, 404, 429, 500, undefined]) {
+      m.create.mockReset();
+      vi.mocked(console.warn).mockClear();
+      const broken = httpError(status);
+      m.create.mockImplementationOnce(after(7_000, STEAM)).mockImplementationOnce(after(300, broken)).mockImplementation(hang);
+      const r = await run();
+      expect(r.error).toBeUndefined();
+      expect(r.result).toMatchObject({ name: "Steam" });
+      expect(r).toMatchObject({ events: ["hedged", "late"], ms: 7_000, timers: 0 }); // no hedge_won
+      expect(m.create).toHaveBeenCalledTimes(2);
+      // Logged apart from the main model's failures, and the only failure there was.
+      expect(vi.mocked(console.warn).mock.calls).toEqual([["[llm] fallback request failed", status ?? "", "", broken.message, `${HEDGE_AFTER_MS + 300}ms`]]);
+      // The winner is never aborted; the fallback had already failed, so aborting it does nothing.
+      expect([options(0).signal.aborted, options(1).signal.aborted]).toEqual([false, true]);
+    }
   });
 
-  it("names the failure when both calls fail", async () => {
+  it("rejects with the first call's error once both have failed, in whichever order", async () => {
+    const [main, fallback] = [httpError(502), httpError(429)];
+    // The fallback fails first (5.3 s), then the first call (7 s).
+    m.create.mockImplementationOnce(after(7_000, main)).mockImplementationOnce(after(300, fallback)).mockImplementation(hang);
+    let r = await run();
+    expect(r.error).toBeInstanceOf(AiUnavailable);
+    expect(r).toMatchObject({ error: { kind: "http_5xx" }, events: ["hedged"], ms: 7_000, timers: 0 });
+    expect(causeOf(r)).toBe(main); // the same object, not the fallback's error
+    expect(m.create).toHaveBeenCalledTimes(2);
+    // The first call fails first (5.5 s), then the fallback (7 s): the last error is not the one thrown.
+    m.create.mockReset();
+    m.create.mockImplementationOnce(after(5_500, main)).mockImplementationOnce(after(2_000, fallback)).mockImplementation(hang);
+    r = await run();
+    expect(r).toMatchObject({ error: { kind: "http_5xx" }, events: ["hedged"], ms: 7_000, timers: 0 });
+    expect(causeOf(r)).toBe(main); // the same object, not the fallback's error
+    expect(m.create).toHaveBeenCalledTimes(2);
+    // The same when the fallback was started by the first call's failure, and its own error is not transient.
+    m.create.mockReset();
+    m.create.mockImplementationOnce(after(200, main)).mockImplementationOnce(after(300, httpError(400))).mockImplementation(hang);
+    r = await run();
+    expect(r).toMatchObject({ error: { kind: "http_5xx" }, events: ["retried"], ms: 500, timers: 0 });
+    expect(causeOf(r)).toBe(main); // the same object, not the fallback's error
+    expect(m.create).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(console.warn).mock.calls.slice(-2)).toEqual([
+      ["[llm] request failed", 502, "", "HTTP 502", "200ms"],
+      ["[llm] fallback request failed", 400, "", "HTTP 400", "500ms"],
+    ]);
+  });
+
+  it("names the first call's failure when both calls fail", async () => {
     for (const [status, kind] of [
       [429, "http_429"],
       [503, "http_5xx"],
@@ -216,123 +280,85 @@ describe("combine: one answer", () => {
       m.create.mockImplementation(after(300, httpError(status)));
       const r = await run();
       expect(r.error).toBeInstanceOf(AiUnavailable);
-      expect(r).toMatchObject({ error: { kind }, events: ["retried"], ms: 600 });
+      expect(r).toMatchObject({ error: { kind }, events: ["retried"], ms: 600, timers: 0 });
       expect(m.create).toHaveBeenCalledTimes(2);
     }
   });
 });
 
-describe("combine: a third call", () => {
-  it("starts a third, identical call when the first and its hedge both hang to 6 s, and uses its answer", async () => {
-    m.create.mockImplementationOnce(hang).mockImplementationOnce(hang).mockImplementationOnce(after(1_200, STEAM));
-    const r = await run();
-    expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged", "third", "third_won", "late"], ms: THIRD_AFTER_MS + 1_200, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(3);
-    expect(m.create.mock.calls[2]![0]).toEqual(m.create.mock.calls[0]![0]); // identical request
-    expect(options(2).timeout).toBe(DEADLINE_MS - THIRD_AFTER_MS); // what was left
-    expect([0, 1, 2].map((call) => options(call).signal.aborted)).toEqual([true, true, false]);
-  });
-
-  it("starts no third call when the answer comes before 6 s", async () => {
-    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(THIRD_AFTER_MS - HEDGE_AFTER_MS - 1, STEAM)).mockImplementation(hang);
-    const r = await run();
-    expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged", "hedge_won", "late"], ms: THIRD_AFTER_MS - 1, timers: 0 }); // its timer is cleared too
-    expect(m.create).toHaveBeenCalledTimes(2);
-  });
-
-  it("uses the first call or the hedge when either answers before the third, with no third_won", async () => {
-    m.create.mockImplementationOnce(after(7_000, STEAM)).mockImplementation(hang);
-    let r = await run();
-    expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged", "third", "late"], ms: 7_000, timers: 0 });
-    expect([0, 1, 2].map((call) => options(call).signal.aborted)).toEqual([false, true, true]);
-    m.create.mockReset();
-    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(3_500, STEAM)).mockImplementation(hang);
-    r = await run();
-    expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged", "third", "hedge_won", "late"], ms: HEDGE_AFTER_MS + 3_500 });
-    expect([0, 1, 2].map((call) => options(call).signal.aborted)).toEqual([true, false, true]);
-    expect(m.create).toHaveBeenCalledTimes(3);
-  });
-
-  it("still starts at 6 s after a failed first call whose retry hangs", async () => {
-    m.create.mockImplementationOnce(after(200, httpError(500))).mockImplementationOnce(hang).mockImplementationOnce(after(1_000, STEAM));
-    const r = await run();
-    expect(r.result).toMatchObject({ name: "Steam" });
-    // Two calls started and no hedge: the third does not wait for one.
-    expect(r).toMatchObject({ events: ["retried", "third", "third_won", "late"], ms: THIRD_AFTER_MS + 1_000, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(3);
-    expect([1, 2].map((call) => options(call).timeout)).toEqual([DEADLINE_MS - 200, DEADLINE_MS - THIRD_AFTER_MS]);
-  });
-
-  it("starts at 6 s when the hedge failed fast and the first call still hangs", async () => {
-    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(300, httpError(500))).mockImplementationOnce(after(1_000, STEAM));
-    const r = await run();
-    expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged", "third", "third_won", "late"], ms: THIRD_AFTER_MS + 1_000, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(3);
-  });
-
-  it("keeps waiting when the third and the hedge fail while the first call still runs, and never starts a fourth", async () => {
-    m.create
-      .mockImplementationOnce(after(9_000, STEAM))
-      .mockImplementationOnce(after(4_000, httpError(503))) // the hedge fails at 7 s
-      .mockImplementationOnce(after(300, httpError(500))) // the third fails at 6.3 s
-      .mockImplementation(hang);
-    const r = await run();
-    expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged", "third", "late"], ms: 9_000, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(3);
-  });
-
-  it("fails with the last error once all three calls have failed", async () => {
-    m.create
-      .mockImplementationOnce(after(7_000, httpError(502)))
-      .mockImplementationOnce(after(3_500, httpError(503))) // the hedge fails at 6.5 s
-      .mockImplementationOnce(after(2_000, httpError(429))) // the third fails at 8 s, the last one running
-      .mockImplementation(hang);
-    const r = await run();
-    expect(r.error).toBeInstanceOf(AiUnavailable);
-    expect(r).toMatchObject({ error: { kind: "http_429" }, events: ["hedged", "third"], ms: 8_000, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(3);
-  });
-
-  it("fails before 6 s when both calls have failed by then, with no third call", async () => {
-    m.create.mockImplementationOnce(after(5_000, httpError(502))).mockImplementationOnce(after(1_000, httpError(503))).mockImplementation(hang);
-    const r = await run();
-    expect(r.error).toBeInstanceOf(AiUnavailable);
-    expect(r).toMatchObject({ error: { kind: "http_5xx" }, events: ["hedged"], ms: 5_000, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(2);
-  });
-
-  it("fails at once when the third gets a 400, and aborts the other calls", async () => {
-    m.create.mockImplementationOnce(hang).mockImplementationOnce(hang).mockImplementationOnce(after(300, httpError(400)));
-    const r = await run();
-    expect(r.error).toBeInstanceOf(AiUnavailable);
-    expect(r).toMatchObject({ error: { kind: "other" }, events: ["hedged", "third"], ms: THIRD_AFTER_MS + 300, timers: 0 });
-    expect([0, 1, 2].map((call) => options(call).signal.aborted)).toEqual([true, true, true]);
-  });
-
-  it("starts while exactly 1 s of the deadline is left, and not a moment later", async () => {
-    // The deadline began 5 s before this ask: its third call would start with 1 s left.
+describe("combine: two calls at most", () => {
+  it("fails with kind timeout at the deadline when both calls hang, never later, with no third call", async () => {
     m.create.mockImplementation(hang);
-    let r = await run(5_000);
-    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged", "third"], ms: DEADLINE_MS - 5_000, timers: 0 });
-    expect([0, 1, 2].map((call) => options(call).timeout)).toEqual([7_000, 4_000, 1_000]);
+    const r = await run();
+    expect(r.error).toBeInstanceOf(AiUnavailable);
+    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged"], ms: DEADLINE_MS, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(2); // the first and its fallback: nothing at 6 s or later
+    expect([options(0).timeout, options(1).timeout]).toEqual([DEADLINE_MS, DEADLINE_MS - HEDGE_AFTER_MS]);
+    expect(console.warn).toHaveBeenCalledWith("[llm] request failed", "", "", "Request timed out.", `${DEADLINE_MS}ms`);
+    expect(console.warn).toHaveBeenLastCalledWith("[llm] fallback request failed", "", "", "Request timed out.", `${DEADLINE_MS}ms`);
+  });
+
+  it("starts nothing more when the fallback fails fast and the first call still hangs", async () => {
+    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(300, httpError(500))).mockImplementation(after(100, STEAM));
+    const r = await run();
+    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged"], ms: DEADLINE_MS, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts nothing more when the first call failed and its fallback hangs: no hedge at 5 s", async () => {
+    const main = httpError(500);
+    m.create.mockImplementationOnce(after(200, main)).mockImplementationOnce(hang).mockImplementation(after(100, STEAM));
+    const r = await run();
+    // The fallback ran out of time, and the failure named is still the main model's.
+    expect(r).toMatchObject({ error: { kind: "http_5xx" }, events: ["retried"], ms: DEADLINE_MS, timers: 0 });
+    expect(causeOf(r)).toBe(main); // the same object, not the fallback's error
+    expect(m.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("hedges while exactly 1 s of the deadline is left, and not a moment later", async () => {
+    // The deadline began 6 s before this ask: its fallback would start with 1 s left.
+    m.create.mockImplementation(hang);
+    let r = await run(DEADLINE_MS - HEDGE_AFTER_MS - 1_000);
+    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged"], ms: HEDGE_AFTER_MS + 1_000, timers: 0 });
+    expect([options(0).timeout, options(1).timeout]).toEqual([HEDGE_AFTER_MS + 1_000, 1_000]);
     m.create.mockReset();
     m.create.mockImplementation(hang);
-    r = await run(5_001);
-    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged"], ms: DEADLINE_MS - 5_001, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(2);
-  });
-
-  it("starts neither a hedge nor a third with under 1 s left", async () => {
-    m.create.mockImplementation(hang);
-    const r = await run(DEADLINE_MS - HEDGE_AFTER_MS - 999);
+    r = await run(DEADLINE_MS - HEDGE_AFTER_MS - 999);
     expect(r).toMatchObject({ error: { kind: "timeout" }, events: [], ms: HEDGE_AFTER_MS + 999, timers: 0 });
     expect(m.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a failed first call while exactly 1 s of the deadline is left, and not a moment later", async () => {
+    m.create.mockImplementationOnce(after(200, httpError(503))).mockImplementation(after(500, STEAM));
+    let r = await run(DEADLINE_MS - 1_200);
+    expect(r).toMatchObject({ result: { name: "Steam" }, events: ["retried", "late"], ms: 700, timers: 0 });
+    expect(options(1).timeout).toBe(1_000);
+    m.create.mockReset();
+    m.create.mockImplementationOnce(after(200, httpError(503))).mockImplementation(after(500, STEAM));
+    r = await run(DEADLINE_MS - 1_199);
+    expect(r).toMatchObject({ error: { kind: "http_5xx" }, events: [], ms: 200, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports only the five events there are: no third call, and nothing about the prompt cache", async () => {
+    // A compile-time list of CombineEvent: a name added to or removed from the type fails the typecheck here.
+    const known: Record<CombineEvent, true> = { hedged: true, hedge_won: true, retried: true, late: true, corrected: true };
+    // No cached prompt tokens on a long prompt, on an answer that is used: nothing is reported.
+    const usage = { input_tokens: 2_400, input_tokens_details: { cached_tokens: 0 }, output_tokens: 75 };
+    m.create.mockImplementation(after(1_000, { ...STEAM, usage }));
+    expect(await run()).toMatchObject({ result: { name: "Steam" }, events: [] });
+    // Every answer late, invalid and uncached, over four calls: still nothing but the known events.
+    m.create.mockReset();
+    m.create
+      .mockImplementationOnce(after(5_500, { ...ECHO, usage }))
+      .mockImplementationOnce(hang)
+      .mockImplementationOnce(hang)
+      .mockImplementationOnce(after(500, { ...ECHO, usage }));
+    const r = await run();
+    expect(r.error).toBeInstanceOf(Fizzled);
+    expect(r.events).toEqual(["hedged", "late", "corrected", "hedged", "hedge_won"]);
+    expect(r.events.filter((e) => !(e in known))).toEqual([]);
+    expect(m.create).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -343,6 +369,7 @@ describe("combine: invalid answers", () => {
     expect(r.error).toBeInstanceOf(Fizzled);
     expect(r).toMatchObject({ events: ["corrected"], ms: 3_000 }); // once: the second invalid answer gets no retry
     expect(m.create).toHaveBeenCalledTimes(2);
+    expect([bodyOf(0).model, bodyOf(1).model]).toEqual([COMBINE_MODEL, COMBINE_MODEL]); // the retry is no fallback
     expect(inputOf(1).slice(0, -2)).toEqual(inputOf(0));
     expect(inputOf(1).slice(-2).map((i) => i.role)).toEqual(["assistant", "user"]);
   });
@@ -360,118 +387,420 @@ describe("combine: invalid answers", () => {
   });
 
   it("still corrects an invalid answer that came at 8 s", async () => {
-    m.create.mockImplementationOnce(after(8_000, ECHO)).mockImplementationOnce(hang).mockImplementationOnce(hang).mockImplementationOnce(after(1_000, STEAM));
+    m.create.mockImplementationOnce(after(8_000, ECHO)).mockImplementationOnce(hang).mockImplementationOnce(after(1_000, STEAM));
     const r = await run();
     expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["hedged", "third", "late", "corrected"], ms: 9_000 });
-    expect(m.create).toHaveBeenCalledTimes(4); // first, its hedge, the third, the corrective call
-    expect(options(3).timeout).toBe(DEADLINE_MS - 8_000);
+    expect(r).toMatchObject({ events: ["hedged", "late", "corrected"], ms: 9_000 });
+    expect(m.create).toHaveBeenCalledTimes(3); // first, its fallback, the corrective call
+    expect([0, 1, 2].map((call) => bodyOf(call).model)).toEqual([COMBINE_MODEL, FALLBACK_MODEL, COMBINE_MODEL]);
+    expect(options(2).timeout).toBe(DEADLINE_MS - 8_000);
   });
 
-  it("hedges the corrective retry too", async () => {
+  it("gives the corrective retry its own fallback, 5 s after the retry was asked", async () => {
     m.create.mockImplementationOnce(after(1_000, ECHO)).mockImplementationOnce(hang).mockImplementationOnce(after(500, STEAM));
     const r = await run();
     expect(r.result).toMatchObject({ name: "Steam" });
-    expect(r).toMatchObject({ events: ["corrected", "hedged", "hedge_won"], ms: 1_000 + HEDGE_AFTER_MS + 500 });
-    expect(m.create.mock.calls[2]![0]).toEqual(m.create.mock.calls[1]![0]);
+    // Not at 5 s of the combine: the timer is the corrective ask's own.
+    expect(r).toMatchObject({ events: ["corrected", "hedged", "hedge_won"], ms: 1_000 + HEDGE_AFTER_MS + 500, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(3);
+    expect([0, 1, 2].map((call) => bodyOf(call).model)).toEqual([COMBINE_MODEL, COMBINE_MODEL, FALLBACK_MODEL]);
+    expect({ ...bodyOf(2), model: COMBINE_MODEL }).toEqual(bodyOf(1)); // the corrective request, feedback included
+    expect(options(2).timeout).toBe(DEADLINE_MS - 1_000 - HEDGE_AFTER_MS);
   });
 
   it("fails with kind late_invalid when an invalid answer came at 10.5 s", async () => {
     m.create.mockImplementationOnce(after(10_500, ECHO)).mockImplementation(hang);
     const r = await run();
     expect(r.error).toBeInstanceOf(AiUnavailable);
-    expect(r).toMatchObject({ error: { kind: "late_invalid" }, events: ["hedged", "third", "late"], ms: 10_500 }); // no "corrected": nothing was sent
-    expect(m.create).toHaveBeenCalledTimes(3);
+    expect(r).toMatchObject({ error: { kind: "late_invalid" }, events: ["hedged", "late"], ms: 10_500 }); // no "corrected": nothing was sent
+    expect(m.create).toHaveBeenCalledTimes(2);
     expect(console.warn).toHaveBeenCalledWith("[llm] no time for a corrective retry", expect.stringContaining("one of the ingredients"), "10500ms");
   });
 
   it("corrects while exactly MIN_CORRECTIVE_MS is left, and not a moment later", async () => {
     const last = DEADLINE_MS - MIN_CORRECTIVE_MS;
-    m.create.mockImplementationOnce(after(last, ECHO)).mockImplementationOnce(hang).mockImplementationOnce(hang).mockImplementationOnce(after(1_000, STEAM));
-    expect(await run()).toMatchObject({ result: { name: "Steam" }, events: ["hedged", "third", "late", "corrected"] });
+    m.create.mockImplementationOnce(after(last, ECHO)).mockImplementationOnce(hang).mockImplementationOnce(after(1_000, STEAM));
+    expect(await run()).toMatchObject({ result: { name: "Steam" }, events: ["hedged", "late", "corrected"] });
     m.create.mockReset();
     m.create.mockImplementationOnce(after(last + 1, ECHO)).mockImplementation(hang);
-    expect(await run()).toMatchObject({ error: { kind: "late_invalid" }, events: ["hedged", "third", "late"] });
+    expect(await run()).toMatchObject({ error: { kind: "late_invalid" }, events: ["hedged", "late"] });
   });
 
   it("fails with kind timeout at the deadline when the corrective call hangs", async () => {
     m.create.mockImplementationOnce(after(9_000, ECHO)).mockImplementation(hang);
     const r = await run();
     expect(r.error).toBeInstanceOf(AiUnavailable);
-    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged", "third", "late", "corrected"], ms: DEADLINE_MS, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(4); // first, its hedge, the third, the corrective call (too late to hedge)
-    expect(options(3).timeout).toBe(DEADLINE_MS - 9_000);
-    expect([0, 1, 2, 3].map((call) => options(call).signal.aborted)).toEqual([false, true, true, true]);
+    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged", "late", "corrected"], ms: DEADLINE_MS, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(3); // first, its fallback, the corrective call (too late for a fallback of its own)
+    expect(options(2).timeout).toBe(DEADLINE_MS - 9_000);
+    expect([0, 1, 2].map((call) => options(call).signal.aborted)).toEqual([false, true, true]);
   });
 
-  it("makes five calls at most: a hedge in each attempt and one third call, and fails with kind timeout at the deadline", async () => {
-    // An early invalid answer: the corrective call has time for its hedge and its third.
-    m.create.mockImplementationOnce(after(4_000, ECHO)).mockImplementation(hang);
-    let r = await run();
+  it("makes four calls at most: the first, its fallback, the corrective retry, its fallback, and fails with kind timeout at the deadline", async () => {
+    // An invalid answer at 5.5 s, after its fallback started: the corrective call has time for a fallback too (at 10.5 s).
+    m.create.mockImplementationOnce(after(5_500, ECHO)).mockImplementation(hang);
+    const r = await run();
     expect(r.error).toBeInstanceOf(AiUnavailable);
-    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged", "corrected", "hedged", "third"], ms: DEADLINE_MS, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(5); // first, its hedge, the corrective call, its hedge, its third
-    expect(m.create.mock.calls[3]![0]).toEqual(m.create.mock.calls[2]![0]);
-    expect(m.create.mock.calls[4]![0]).toEqual(m.create.mock.calls[2]![0]);
-    const left = [DEADLINE_MS - HEDGE_AFTER_MS, DEADLINE_MS - 4_000, DEADLINE_MS - 4_000 - HEDGE_AFTER_MS, DEADLINE_MS - 4_000 - THIRD_AFTER_MS];
-    expect([1, 2, 3, 4].map((call) => options(call).timeout)).toEqual(left);
-    expect([0, 1, 2, 3, 4].map((call) => options(call).signal.aborted)).toEqual([false, true, true, true, true]);
-    // A later one, after the first attempt's third: the corrective call has time for its hedge only.
-    m.create.mockReset();
-    m.create.mockImplementationOnce(after(7_000, ECHO)).mockImplementation(hang);
-    r = await run();
-    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged", "third", "late", "corrected", "hedged"], ms: DEADLINE_MS, timers: 0 });
-    expect(m.create).toHaveBeenCalledTimes(5); // first, its hedge, its third, the corrective call, its hedge
-    expect([1, 2, 3, 4].map((call) => options(call).timeout)).toEqual([DEADLINE_MS - HEDGE_AFTER_MS, DEADLINE_MS - THIRD_AFTER_MS, DEADLINE_MS - 7_000, DEADLINE_MS - 7_000 - HEDGE_AFTER_MS]);
+    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged", "late", "corrected", "hedged"], ms: DEADLINE_MS, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(4);
+    expect([0, 1, 2, 3].map((call) => bodyOf(call).model)).toEqual([COMBINE_MODEL, FALLBACK_MODEL, COMBINE_MODEL, FALLBACK_MODEL]);
+    expect({ ...bodyOf(3), model: COMBINE_MODEL }).toEqual(bodyOf(2));
+    expect([1, 2, 3].map((call) => options(call).timeout)).toEqual([DEADLINE_MS - HEDGE_AFTER_MS, DEADLINE_MS - 5_500, DEADLINE_MS - 5_500 - HEDGE_AFTER_MS]);
+    expect([0, 1, 2, 3].map((call) => options(call).signal.aborted)).toEqual([false, true, true, true]);
   });
 });
 
-describe("combine: prompt-cache misses", () => {
-  /** A response whose usage reads `input` prompt tokens, `cached` of them from the cache. */
-  const used = (res: object, input: number, cached?: number) => ({
-    ...res,
-    usage: { input_tokens: input, ...(cached === undefined ? {} : { input_tokens_details: { cached_tokens: cached } }), output_tokens: 75 },
-  });
-  const eventsFor = async (res: object) => {
-    m.create.mockReset();
-    m.create.mockImplementation(after(1_000, res));
+describe("combine: the corrective retry goes to the model that answered", () => {
+  /**
+   * A first attempt that the fallback wins at 5.5 s with an invalid answer, then `corrective` for
+   * the retry. Any call after those three would answer Steam at once, and be counted.
+   */
+  const afterFallbackAnswer = (corrective: ReturnType<typeof after>) =>
+    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(500, ECHO)).mockImplementationOnce(corrective).mockImplementation(after(100, STEAM));
+  const WON = ["hedged", "hedge_won", "late", "corrected"]; // "corrected" once, whichever model gets the retry
+
+  it("sends it straight to the fallback model after a fallback answer, and returns its valid answer", async () => {
+    afterFallbackAnswer(after(1_000, STEAM));
     const r = await run();
     expect(r.result).toMatchObject({ name: "Steam" });
-    return r.events;
-  };
-
-  it("reports a used response with no cached tokens on a prompt of 1,024 tokens or more", async () => {
-    expect(await eventsFor(used(STEAM, 2_400, 0))).toEqual(["uncached"]);
-    expect(await eventsFor(used(STEAM, 2_400))).toEqual(["uncached"]); // no details at all
-    expect(await eventsFor({ ...STEAM, usage: { input_tokens: 2_400, input_tokens_details: null } })).toEqual(["uncached"]);
-    expect(await eventsFor({ ...STEAM, usage: { input_tokens: 2_400, input_tokens_details: {} } })).toEqual(["uncached"]);
-    expect(await eventsFor(used(STEAM, 1_024, 0))).toEqual(["uncached"]);
+    expect(r).toMatchObject({ events: WON, ms: HEDGE_AFTER_MS + 500 + 1_000, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(3);
+    expect([0, 1, 2].map((call) => bodyOf(call).model)).toEqual([COMBINE_MODEL, FALLBACK_MODEL, FALLBACK_MODEL]);
+    // The fallback's own request again, with its invalid answer and the feedback added.
+    expect({ ...bodyOf(2), input: inputOf(2).slice(0, -2) }).toEqual(bodyOf(1));
+    expect(inputOf(2).slice(-2).map((i) => i.role)).toEqual(["assistant", "user"]);
+    expect(options(2).timeout).toBe(DEADLINE_MS - HEDGE_AFTER_MS - 500); // what was left
+    expect(options(2).signal.aborted).toBe(false);
   });
 
-  it("reports nothing for a cache hit, or for a prompt the provider never caches", async () => {
-    expect(await eventsFor(used(STEAM, 2_400, 2_304))).toEqual([]);
-    expect(await eventsFor(used(STEAM, 2_400, 1))).toEqual([]);
-    expect(await eventsFor(used(STEAM, 1_023, 0))).toEqual([]);
-    expect(await eventsFor(used(STEAM, 1_023))).toEqual([]);
+  it("makes that the only call of the retry: no timer and no second call, even 5 s later", async () => {
+    // It answers 5.5 s after it was asked. A main-model retry would have got its fallback call at 5 s (1.5 s were left).
+    afterFallbackAnswer(after(5_500, STEAM));
+    const events: CombineEvent[] = [];
+    const answer = combine(["Fire", "Water"], "sid", [], (e) => events.push(e));
+    await vi.advanceTimersByTimeAsync(HEDGE_AFTER_MS + 500);
+    expect(m.create).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(1); // the pending call itself: no fallback timer beside it
+    await vi.advanceTimersByTimeAsync(HEDGE_AFTER_MS);
+    expect(m.create).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await answer).toMatchObject({ name: "Steam" });
+    expect(m.create).toHaveBeenCalledTimes(3);
+    expect(events).toEqual(WON); // no second "hedged"
   });
 
-  it("reports nothing for a response without usage or its token count (the mock, older SDK shapes)", async () => {
-    for (const usage of [undefined, null, {}, { input_tokens_details: { cached_tokens: 0 } }, { input_tokens: "2400" }, "n/a"]) {
-      expect(await eventsFor({ ...STEAM, usage })).toEqual([]);
+  it("fails with AiUnavailable when that one call fails, whatever the error, with no other call", async () => {
+    const cases: [outcome: ReturnType<typeof after>, kind: string, ms: number][] = [
+      [after(300, httpError(500)), "http_5xx", HEDGE_AFTER_MS + 800],
+      [after(300, httpError(429)), "http_429", HEDGE_AFTER_MS + 800],
+      [after(300, httpError(undefined)), "conn", HEDGE_AFTER_MS + 800],
+      [after(300, httpError(400)), "other", HEDGE_AFTER_MS + 800],
+      [hang, "timeout", DEADLINE_MS],
+    ];
+    for (const [outcome, kind, ms] of cases) {
+      m.create.mockReset();
+      afterFallbackAnswer(outcome);
+      const r = await run();
+      expect(r.error).toBeInstanceOf(AiUnavailable);
+      expect(r).toMatchObject({ error: { kind }, events: WON, ms, timers: 0 }); // no "retried": a transient error is not retried either
+      expect(m.create).toHaveBeenCalledTimes(3);
+      expect(vi.mocked(console.warn).mock.calls.at(-1)![0]).toBe("[llm] fallback request failed");
     }
   });
 
-  it("checks each response it uses: the invalid first answer and the corrective one", async () => {
-    m.create.mockImplementationOnce(after(1_000, used(ECHO, 2_400, 0))).mockImplementationOnce(after(1_000, used(STEAM, 2_500, 0)));
-    expect(await run()).toMatchObject({ result: { name: "Steam" }, events: ["uncached", "corrected", "uncached"] });
-    m.create.mockReset();
-    m.create.mockImplementationOnce(after(1_000, used(ECHO, 2_400, 0))).mockImplementationOnce(after(1_000, used(STEAM, 2_500, 2_304)));
-    expect(await run()).toMatchObject({ result: { name: "Steam" }, events: ["uncached", "corrected"] });
+  it("does the same after a fallback answer that a failed first call started", async () => {
+    m.create
+      .mockImplementationOnce(after(200, httpError(503)))
+      .mockImplementationOnce(after(1_000, ECHO))
+      .mockImplementationOnce(after(5_500, STEAM))
+      .mockImplementation(after(100, STEAM));
+    const r = await run();
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: ["retried", "corrected"], ms: 1_200 + 5_500, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(3);
+    expect([0, 1, 2].map((call) => bodyOf(call).model)).toEqual([COMBINE_MODEL, FALLBACK_MODEL, FALLBACK_MODEL]);
   });
 
-  it("reports the miss of a slow first answer after its hedge and its lateness, and of a third call that won", async () => {
-    m.create.mockImplementationOnce(hang).mockImplementationOnce(hang).mockImplementationOnce(after(1_000, used(STEAM, 2_400, 0)));
-    expect(await run()).toMatchObject({ result: { name: "Steam" }, events: ["hedged", "third", "third_won", "late", "uncached"] });
+  it("starts on the main model, with its own fallback timer, after a main-model answer, also one that came while its fallback was running", async () => {
+    m.create
+      .mockImplementationOnce(after(5_500, ECHO)) // the main model answers after its fallback call started
+      .mockImplementationOnce(hang)
+      .mockImplementationOnce(hang) // the corrective call
+      .mockImplementationOnce(after(500, STEAM)); // its fallback, 5 s after it
+    const r = await run();
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: ["hedged", "late", "corrected", "hedged", "hedge_won"], ms: 5_500 + HEDGE_AFTER_MS + 500, timers: 0 });
+    expect([0, 1, 2, 3].map((call) => bodyOf(call).model)).toEqual([COMBINE_MODEL, FALLBACK_MODEL, COMBINE_MODEL, FALLBACK_MODEL]);
+    expect(options(3).timeout).toBe(DEADLINE_MS - 5_500 - HEDGE_AFTER_MS);
+  });
+});
+
+describe("combine: the fallback gate", () => {
+  const yes = () => vi.fn(async () => true);
+  const no = () => vi.fn(async () => false);
+  /** A gate that answers `ok` after `ms`. */
+  const slowly = (ok: boolean, ms: number) => vi.fn(() => new Promise<boolean>((resolve) => setTimeout(() => resolve(ok), ms)));
+  /** A gate the test answers by hand, with no timer of its own. */
+  function held() {
+    let answer!: (ok: boolean) => void;
+    const gate = vi.fn(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    return { gate, answer: (ok: boolean) => answer(ok) };
+  }
+  const gateWarnings = () => vi.mocked(console.warn).mock.calls.filter((c) => c[0] === "[llm] fallback gate");
+  /** combine() with a gate, left running for the test to step the clock. */
+  const ask = (gate: FallbackGate, events: CombineEvent[] = []) => ({
+    events,
+    done: combine(["Fire", "Water"], "sid", [], (e) => events.push(e), undefined, gate).catch((e: unknown) => e),
+  });
+
+  it("is asked only when a fallback call is about to start: never for an answer in time, at 5 s for a slow one, at once for a failed one", async () => {
+    const gate = yes();
+    m.create.mockImplementation(after(HEDGE_AFTER_MS - 1, STEAM));
+    expect(await run(0, gate)).toMatchObject({ result: { name: "Steam" }, events: [], timers: 0 });
+    expect(gate).not.toHaveBeenCalled();
+    // A slow first call: asked at 5 s and not a millisecond before, and the fallback call starts in that moment.
+    m.create.mockReset();
+    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(1_200, STEAM));
+    const slow = ask(gate);
+    await vi.advanceTimersByTimeAsync(HEDGE_AFTER_MS - 1);
+    expect(gate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect(m.create).toHaveBeenCalledTimes(2);
+    expect(options(1).timeout).toBe(DEADLINE_MS - HEDGE_AFTER_MS);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(await slow.done).toMatchObject({ name: "Steam" });
+    expect(slow.events).toEqual(["hedged", "hedge_won", "late"]);
+    expect(gate).toHaveBeenCalledTimes(1);
+    // A first call that fails with a transient error: asked then.
+    m.create.mockReset();
+    gate.mockClear();
+    m.create.mockImplementationOnce(after(200, httpError(500))).mockImplementationOnce(after(1_000, STEAM));
+    expect(await run(0, gate)).toMatchObject({ result: { name: "Steam" }, events: ["retried"], ms: 1_200, timers: 0 });
+    expect(gate).toHaveBeenCalledTimes(1);
+    // A 400 is final, and with under 1 s left no call could start: nothing to ask about.
+    m.create.mockReset();
+    gate.mockClear();
+    m.create.mockImplementation(after(200, httpError(400)));
+    expect(await run(0, gate)).toMatchObject({ error: { kind: "other" }, events: [] });
+    m.create.mockReset();
+    m.create.mockImplementation(hang);
+    expect(await run(DEADLINE_MS - HEDGE_AFTER_MS - 999, gate)).toMatchObject({ error: { kind: "timeout" }, events: [] });
+    expect(gate).not.toHaveBeenCalled();
+    expect(gateWarnings()).toEqual([]);
+  });
+
+  it("starts no second call when it says no at 5 s, and still uses the first call's late answer", async () => {
+    const gate = no();
+    m.create.mockImplementationOnce(after(7_000, STEAM)).mockImplementation(after(100, STEAM));
+    const r = await run(0, gate);
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: ["late"], ms: 7_000, timers: 0 }); // no "hedged": no fallback call started
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(bodyOf(0).model).toBe(COMBINE_MODEL);
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect(gateWarnings()).toEqual([]);
+  });
+
+  it("goes on with the first call alone after a no: its later failure or timeout fails the ask, and the gate is not asked again", async () => {
+    const cases: [first: ReturnType<typeof after>, kind: string, ms: number][] = [
+      [after(7_000, httpError(503)), "http_5xx", 7_000],
+      [hang, "timeout", DEADLINE_MS],
+    ];
+    for (const [first, kind, ms] of cases) {
+      const gate = no();
+      m.create.mockReset();
+      m.create.mockImplementationOnce(first).mockImplementation(after(100, STEAM));
+      const r = await run(0, gate);
+      expect(r.error).toBeInstanceOf(AiUnavailable);
+      expect(r).toMatchObject({ error: { kind }, events: [], ms, timers: 0 }); // no "retried"
+      expect(m.create).toHaveBeenCalledTimes(1);
+      expect(gate).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("rejects with the first call's error when it says no after a transient failure", async () => {
+    const gate = no();
+    const failed = httpError(500);
+    m.create.mockImplementationOnce(after(200, failed)).mockImplementation(after(100, STEAM));
+    const r = await run(0, gate);
+    expect(r.error).toBeInstanceOf(AiUnavailable);
+    expect(r).toMatchObject({ error: { kind: "http_5xx" }, events: [], ms: 200, timers: 0 }); // no "retried"
+    expect(causeOf(r)).toBe(failed);
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(gate).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets the fallback call start when the gate throws, with one warning", async () => {
+    const rejects = vi.fn(async (): Promise<boolean> => Promise.reject(new Error("db down")));
+    const throws = vi.fn((): Promise<boolean> => {
+      throw new Error("db down"); // before it returns any promise
+    });
+    for (const gate of [rejects, throws]) {
+      m.create.mockReset();
+      vi.mocked(console.warn).mockClear();
+      m.create.mockImplementationOnce(hang).mockImplementationOnce(after(1_200, STEAM));
+      const r = await run(0, gate);
+      expect(r).toMatchObject({ result: { name: "Steam" }, events: ["hedged", "hedge_won", "late"], ms: HEDGE_AFTER_MS + 1_200, timers: 0 });
+      expect(gate).toHaveBeenCalledTimes(1);
+      expect(gateWarnings()).toEqual([["[llm] fallback gate", "failed: db down", `${HEDGE_AFTER_MS}ms`]]);
+    }
+    // The same for the fallback call of a failed first call.
+    m.create.mockReset();
+    vi.mocked(console.warn).mockClear();
+    m.create.mockImplementationOnce(after(200, httpError(500))).mockImplementationOnce(after(1_000, STEAM));
+    expect(await run(0, rejects)).toMatchObject({ result: { name: "Steam" }, events: ["retried"], ms: 1_200, timers: 0 });
+    expect(gateWarnings()).toEqual([["[llm] fallback gate", "failed: db down", "200ms"]]);
+  });
+
+  it("lets the fallback call start 300 ms on when the gate has not answered, with one warning, whatever it says later", async () => {
+    const late: FallbackGate[] = [
+      slowly(false, 1_000), // a no that comes too late to count
+      () => new Promise<boolean>((_, reject) => setTimeout(() => reject(new Error("db down")), 1_000)),
+      () => new Promise<boolean>(() => {}), // never
+    ];
+    for (const gate of late) {
+      m.create.mockReset();
+      vi.mocked(console.warn).mockClear();
+      m.create.mockImplementationOnce(hang).mockImplementationOnce(after(1_200, STEAM));
+      const r = await run(0, gate);
+      expect(r).toMatchObject({ result: { name: "Steam" }, events: ["hedged", "hedge_won", "late"], ms: HEDGE_AFTER_MS + 300 + 1_200 });
+      expect(m.create).toHaveBeenCalledTimes(2);
+      expect(options(1).timeout).toBe(DEADLINE_MS - HEDGE_AFTER_MS - 300);
+      expect(gateWarnings()).toEqual([["[llm] fallback gate", "unanswered after 300ms", `${HEDGE_AFTER_MS + 300}ms`]]);
+    }
+  });
+
+  it("obeys an answer that comes within 300 ms: yes starts the fallback call then, no starts none", async () => {
+    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(1_200, STEAM));
+    let r = await run(0, slowly(true, 299));
+    expect(r).toMatchObject({ result: { name: "Steam" }, events: ["hedged", "hedge_won", "late"], ms: HEDGE_AFTER_MS + 299 + 1_200, timers: 0 });
+    expect(options(1).timeout).toBe(DEADLINE_MS - HEDGE_AFTER_MS - 299);
+    m.create.mockReset();
+    m.create.mockImplementationOnce(after(7_000, STEAM)).mockImplementation(after(100, STEAM));
+    r = await run(0, slowly(false, 299));
+    expect(r).toMatchObject({ result: { name: "Steam" }, events: ["late"], ms: 7_000, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(gateWarnings()).toEqual([]);
+  });
+
+  it("uses an answer of the first call that comes while the gate is asked, no later for it, and starts no fallback call", async () => {
+    const h = held();
+    const t0 = Date.now();
+    m.create.mockImplementationOnce(after(HEDGE_AFTER_MS + 100, STEAM)).mockImplementation(after(100, STEAM));
+    const a = ask(h.gate);
+    await vi.advanceTimersByTimeAsync(HEDGE_AFTER_MS + 100);
+    expect(await a.done).toMatchObject({ name: "Steam" });
+    expect(Date.now() - t0).toBe(HEDGE_AFTER_MS + 100); // answered the moment the first call did
+    expect(vi.getTimerCount()).toBe(0); // the gate's 300 ms limit is dropped with the ask
+    expect(h.gate).toHaveBeenCalledTimes(1);
+    h.answer(true); // too late to matter, with most of the deadline left
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(a.events).toEqual(["late"]);
+    expect(gateWarnings()).toEqual([]);
+    // A 400 of the first call in that time fails the ask at once, as ever, and a yes after it starts nothing.
+    const h2 = held();
+    m.create.mockReset();
+    m.create.mockImplementationOnce(after(HEDGE_AFTER_MS + 100, httpError(400))).mockImplementation(after(100, STEAM));
+    const b = ask(h2.gate);
+    await vi.advanceTimersByTimeAsync(HEDGE_AFTER_MS + 100);
+    expect(await b.done).toMatchObject({ name: "AiUnavailable", kind: "other" });
+    expect(vi.getTimerCount()).toBe(0);
+    h2.answer(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(b.events).toEqual([]);
+    // A gate that throws after the answer is not worth a warning.
+    const throwsLate = vi.fn(() => new Promise<boolean>((_, reject) => setTimeout(() => reject(new Error("db down")), 200)));
+    m.create.mockReset();
+    m.create.mockImplementationOnce(after(HEDGE_AFTER_MS + 100, STEAM)).mockImplementation(after(100, STEAM));
+    expect(await run(0, throwsLate)).toMatchObject({ result: { name: "Steam" }, events: ["late"], ms: HEDGE_AFTER_MS + 100 });
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(gateWarnings()).toEqual([]);
+  });
+
+  it("waits for the gate when the first call fails while it is asked: yes starts the fallback call as a retry, no rejects", async () => {
+    let h = held();
+    m.create.mockImplementationOnce(after(HEDGE_AFTER_MS + 100, httpError(503))).mockImplementationOnce(after(1_000, STEAM));
+    let a = ask(h.gate);
+    await vi.advanceTimersByTimeAsync(HEDGE_AFTER_MS + 200);
+    expect(m.create).toHaveBeenCalledTimes(1); // the first call failed at 5.1 s and nothing has started
+    h.answer(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await a.done).toMatchObject({ name: "Steam" });
+    expect(a.events).toEqual(["retried", "late"]); // the first call had failed when the fallback call started: not "hedged", no "hedge_won"
+    expect(h.gate).toHaveBeenCalledTimes(1); // by the timer; the failure did not ask again
+    expect(options(1).timeout).toBe(DEADLINE_MS - HEDGE_AFTER_MS - 200);
+    // No: the first call's error.
+    h = held();
+    const failed = httpError(503);
+    m.create.mockReset();
+    m.create.mockImplementationOnce(after(HEDGE_AFTER_MS + 100, failed)).mockImplementation(after(100, STEAM));
+    a = ask(h.gate);
+    await vi.advanceTimersByTimeAsync(HEDGE_AFTER_MS + 200);
+    h.answer(false);
+    const error = await a.done;
+    expect(error).toBeInstanceOf(AiUnavailable);
+    expect(error).toMatchObject({ kind: "http_5xx" });
+    expect((error as Error).cause).toBe(failed);
+    expect(a.events).toEqual([]);
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is asked once when the 5 s timer falls while a failed first call's fallback is being asked about", async () => {
+    const h = held();
+    m.create.mockImplementationOnce(after(HEDGE_AFTER_MS - 100, httpError(503))).mockImplementationOnce(after(1_000, STEAM));
+    const a = ask(h.gate);
+    await vi.advanceTimersByTimeAsync(HEDGE_AFTER_MS + 100);
+    expect(h.gate).toHaveBeenCalledTimes(1);
+    expect(m.create).toHaveBeenCalledTimes(1);
+    h.answer(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await a.done).toMatchObject({ name: "Steam" });
+    expect(a.events).toEqual(["retried", "late"]);
+    expect(m.create).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts no fallback call when the gate's answer comes with under 1 s of the deadline left", async () => {
+    // The deadline began 5.9 s before this ask: 1.1 s are left when the call is due, 0.9 s when the gate has said yes.
+    const gate = slowly(true, 200);
+    m.create.mockImplementation(hang);
+    const r = await run(DEADLINE_MS - HEDGE_AFTER_MS - 1_100, gate);
+    expect(r).toMatchObject({ error: { kind: "timeout" }, events: [], ms: HEDGE_AFTER_MS + 1_100, timers: 0 });
+    expect(gate).toHaveBeenCalledTimes(1);
+    expect(m.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not asked about the corrective retry that goes straight to the fallback model", async () => {
+    const gate = vi.fn<FallbackGate>().mockResolvedValueOnce(true).mockResolvedValue(false);
+    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(500, ECHO)).mockImplementationOnce(after(1_000, STEAM));
+    const r = await run(0, gate);
+    expect(r.result).toMatchObject({ name: "Steam" });
+    expect(r).toMatchObject({ events: ["hedged", "hedge_won", "late", "corrected"], ms: HEDGE_AFTER_MS + 1_500, timers: 0 });
+    expect([0, 1, 2].map((call) => bodyOf(call).model)).toEqual([COMBINE_MODEL, FALLBACK_MODEL, FALLBACK_MODEL]);
+    expect(gate).toHaveBeenCalledTimes(1); // for the rescue call at 5 s; asked again it would have said no
+  });
+
+  it("is asked again for the fallback call of a corrective retry on the main model, and of a second ask", async () => {
+    const gate = vi.fn<FallbackGate>().mockResolvedValueOnce(true).mockResolvedValue(false);
+    m.create.mockImplementationOnce(after(5_500, ECHO)).mockImplementation(hang);
+    const r = await run(0, gate);
+    // Yes to the first question's fallback call; no to the corrective retry's, due at 10.5 s.
+    expect(r).toMatchObject({ error: { kind: "timeout" }, events: ["hedged", "late", "corrected"], ms: DEADLINE_MS, timers: 0 });
+    expect(m.create).toHaveBeenCalledTimes(3);
+    expect(gate).toHaveBeenCalledTimes(2);
+    // A second ask (CombineRun): its one question is gated like any other.
+    const refuse = no();
+    m.create.mockReset();
+    m.create.mockImplementation(hang);
+    const owned = [{ key: "steam", because: "the player already has that; give the next most natural result" }];
+    const second = combine(["Fire", "Water"], "sid", owned, () => {}, { started: Date.now(), answer: STEAM.output_text }, refuse).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS);
+    expect(await second).toMatchObject({ kind: "timeout" });
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(refuse).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -480,7 +809,7 @@ describe("combine: a second ask (CombineRun)", () => {
   const OWNED = [{ key: "steam", because: "the player already has that; give the next most natural result" }];
   const turns = (call: number) => inputOf(call) as { role: string; content: string }[];
 
-  /** The first ask: Steam after `ms` (a hedge, if it gets one, never answers). */
+  /** The first ask: Steam after `ms` (a fallback call, if it gets one, never answers). */
   async function firstAsk(ms: number): Promise<CombineRun> {
     const run: CombineRun = { started: Date.now() };
     m.create.mockImplementationOnce(after(ms, STEAM)).mockImplementation(hang);
@@ -499,6 +828,7 @@ describe("combine: a second ask (CombineRun)", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(await second).toMatchObject({ name: "Geyser", key: "geyser" });
     expect(m.create).toHaveBeenCalledTimes(2); // Steam was not asked for again
+    expect(bodyOf(1).model).toBe(COMBINE_MODEL); // a second ask starts on the main model
     expect(options(1).timeout).toBe(DEADLINE_MS - 1_500);
     expect(turns(1).slice(0, -2)).toEqual(turns(0));
     expect(turns(1).at(-2)).toEqual({ role: "assistant", content: STEAM.output_text });
@@ -519,7 +849,7 @@ describe("combine: a second ask (CombineRun)", () => {
     }
   });
 
-  it("hedges the second ask and fails at the one deadline, measured from the first ask", async () => {
+  it("gives the second ask its fallback call and fails at the one deadline, measured from the first ask", async () => {
     const run = await firstAsk(2_000);
     m.create.mockImplementation(hang);
     const events: CombineEvent[] = [];
@@ -531,8 +861,29 @@ describe("combine: a second ask (CombineRun)", () => {
     expect(failed).toBeInstanceOf(AiUnavailable);
     expect(failed).toMatchObject({ kind: "timeout" });
     expect(Date.now() - run.started).toBe(DEADLINE_MS);
-    expect(events).toEqual(["corrected", "hedged", "third"]); // never "late": that is about the first answer
-    expect([1, 2, 3].map((call) => options(call).timeout)).toEqual([DEADLINE_MS - 2_000, DEADLINE_MS - 2_000 - HEDGE_AFTER_MS, DEADLINE_MS - 2_000 - THIRD_AFTER_MS]);
+    expect(events).toEqual(["corrected", "hedged"]); // never "late": that is about the first answer
+    expect(m.create).toHaveBeenCalledTimes(3); // the first ask's one call, then the corrective call and its fallback
+    expect([1, 2].map((call) => bodyOf(call).model)).toEqual([COMBINE_MODEL, FALLBACK_MODEL]);
+    expect([1, 2].map((call) => options(call).timeout)).toEqual([DEADLINE_MS - 2_000, DEADLINE_MS - 2_000 - HEDGE_AFTER_MS]);
+  });
+
+  it("starts the second ask on the main model, with its fallback timer, also when the fallback gave the first answer", async () => {
+    const run: CombineRun = { started: Date.now() };
+    m.create.mockImplementationOnce(after(200, httpError(500))).mockImplementationOnce(after(1_000, STEAM));
+    const first = combine(["Fire", "Water"], "sid", [], () => {}, run);
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(await first).toMatchObject({ name: "Steam" });
+    expect(bodyOf(1).model).toBe(FALLBACK_MODEL); // run.answer is the fallback model's
+    // This combine() made no first call, so its corrective retry is asked like any first question.
+    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(500, GEYSER));
+    const events: CombineEvent[] = [];
+    const second = combine(["Fire", "Water"], "sid", OWNED, (e) => events.push(e), run);
+    await vi.advanceTimersByTimeAsync(HEDGE_AFTER_MS + 500);
+    expect(await second).toMatchObject({ name: "Geyser" });
+    expect(m.create).toHaveBeenCalledTimes(4);
+    expect([2, 3].map((call) => bodyOf(call).model)).toEqual([COMBINE_MODEL, FALLBACK_MODEL]);
+    expect(options(3).timeout).toBe(DEADLINE_MS - 1_200 - HEDGE_AFTER_MS);
+    expect(events).toEqual(["corrected", "hedged", "hedge_won"]);
   });
 
   it("makes no call when too little of the deadline is left to correct", async () => {

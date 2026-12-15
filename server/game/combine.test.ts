@@ -3,10 +3,11 @@ import type pg from "pg";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CombineResponse, SortSpec } from "../../src/shared/api.ts";
 import { AiUnavailable, Fizzled, type ElementProposal, type ScoreOutcome } from "../ai/index.ts";
+import { HEDGE_AFTER_MS } from "../ai/llm.ts";
 import { BUDGETS } from "../ratelimit.ts";
 import { encodeSession, type PlayerRow } from "../session.ts";
 import { NEVER_EMPTY } from "./arm.ts";
-import { CombineSchema, combineElements, fizzleKind, resolveElement, scoreDiscovery } from "./combine.ts";
+import { CombineSchema, FALLBACK_DAILY_MAX, combineElements, fizzleKind, resolveElement, scoreDiscovery } from "./combine.ts";
 
 const m = vi.hoisted(() => ({
   /** Every limit and budget passes; the calls show what a request was charged. */
@@ -549,13 +550,20 @@ describe("a new recipe's stats", () => {
     expect(stats()).toEqual(["llm:hedge_won", "llm:hedged", "llm:late"]);
   });
 
-  it("counts a third call, a corrective retry and cache misses with no other wiring, a miss once per response", async () => {
+  it("counts a retry and a corrective retry with no other wiring, and a hedge of each ask", async () => {
     m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Report) => {
-      for (const event of ["hedged", "third", "third_won", "late", "uncached", "corrected", "uncached"]) report(event);
+      for (const event of ["retried", "late", "corrected", "hedged", "hedge_won"]) report(event);
       return proposal;
     });
     expect((await invent()).status).toBe(200);
-    expect(stats()).toEqual(["llm:corrected", "llm:hedged", "llm:late", "llm:third", "llm:third_won", "llm:uncached", "llm:uncached"]);
+    expect(stats()).toEqual(["llm:corrected", "llm:hedge_won", "llm:hedged", "llm:late", "llm:retried"]);
+    m.bumpStat.mockClear();
+    m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Report) => {
+      for (const event of ["hedged", "late", "corrected", "hedged"]) report(event);
+      return proposal;
+    });
+    expect((await invent()).status).toBe(200);
+    expect(stats()).toEqual(["llm:corrected", "llm:hedged", "llm:hedged", "llm:late"]); // one per fallback call
   });
 
   it("counts alongside the store, and answers only once the counters are written", async () => {
@@ -599,6 +607,84 @@ describe("a new recipe's stats", () => {
     m.withTx.mockRejectedValue(new Fizzled('"Rain Forest" is quarantined'));
     await expect(invent()).rejects.toMatchObject({ code: "fizzled" });
     expect(stats()).toEqual(["fizzle:quarantined_collision", "llm:late"]);
+  });
+
+  describe("the daily ceiling on fallback calls", () => {
+    const DAY_MS = 24 * 60 * 60 * 1_000;
+    /** The gate invent() handed the model call (proposeElement's sixth argument). */
+    const gateOf = async () => {
+      expect((await invent()).status).toBe(200);
+      return m.proposeElement.mock.calls[0]![5] as () => Promise<boolean>;
+    };
+    /** What the counters table holds for the two stats, as the driver returns INT8. */
+    const counted = (...counts: number[]) => m.db.mockResolvedValueOnce(counts.map((n) => ({ count: String(n) })));
+
+    beforeEach(() => {
+      vi.useFakeTimers({ now: new Date("2026-12-15T16:25:00Z") });
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("hands the model call a gate, and reads nothing until the gate is asked", async () => {
+      const gate = await gateOf();
+      expect(gate).toEqual(expect.any(Function));
+      expect(m.db.mock.calls.filter(([sql]) => /counters/.test(sql as string))).toEqual([]);
+      expect(FALLBACK_DAILY_MAX).toBe(6_000);
+    });
+
+    it("reads today's hedged and retried counts in one statement", async () => {
+      const gate = await gateOf();
+      const day = Math.floor(Date.UTC(2026, 11, 15) / DAY_MS);
+      m.db.mockReset();
+      counted(1_200, 30);
+      expect(await gate()).toBe(true);
+      expect(m.db).toHaveBeenCalledTimes(1);
+      const [sql, params] = m.db.mock.calls[0] as [string, unknown[]];
+      expect(sql).toMatch(/^SELECT count FROM \S+counters WHERE key = ANY\(\$1::STRING\[\]\)$/);
+      expect(params).toEqual([[`stat:llm:hedged:${day}`, `stat:llm:retried:${day}`]]);
+      // The UTC day: the same keys to its last millisecond, the next day's from 00:00.
+      for (const [at, index] of [
+        ["2026-12-15T23:59:59.999Z", day],
+        ["2026-12-16T00:00:00.000Z", day + 1],
+      ] as const) {
+        vi.setSystemTime(new Date(at));
+        m.db.mockReset();
+        counted();
+        await gate();
+        expect(m.db.mock.calls[0]![1]).toEqual([[`stat:llm:hedged:${index}`, `stat:llm:retried:${index}`]]);
+      }
+    });
+
+    it("allows while the two together are under 6,000, and refuses from 6,000", async () => {
+      const gate = await gateOf();
+      const cases: [counts: number[], allowed: boolean][] = [
+        [[], true], // no row yet today
+        [[5_999], true],
+        [[6_000], false],
+        [[5_000, 999], true],
+        [[5_000, 1_000], false],
+        [[0, 5_999], true],
+        [[1, 5_999], false],
+        [[40_000, 3], false],
+      ];
+      for (const [counts, allowed] of cases) {
+        m.db.mockReset();
+        counted(...counts);
+        expect(await gate(), `counts ${counts.join(" + ")}`).toBe(allowed);
+        expect(m.db).toHaveBeenCalledTimes(1); // one read each time it is asked: no cache
+      }
+      expect(console.warn).not.toHaveBeenCalled();
+    });
+
+    it("allows when the read fails, with a warning", async () => {
+      const gate = await gateOf();
+      m.db.mockReset();
+      m.db.mockRejectedValueOnce(new Error("connection terminated"));
+      await expect(gate()).resolves.toBe(true);
+      expect(console.warn).toHaveBeenCalledWith("[combine] fallback ceiling read failed", "connection terminated");
+    });
   });
 });
 
@@ -751,6 +837,8 @@ describe("never empty-handed", () => {
       expect(second.slice(0, 4)).toEqual([["Water", "Earth"], first[1], [{ key: "steam", because: OWNED_REASON }], undefined]);
       expect(second[4]).toBe(first[4]); // the same run: one deadline for both asks
       expect(second[4]).toEqual({ started: expect.any(Number) });
+      expect(first[5]).toEqual(expect.any(Function)); // the gate of the daily ceiling on fallback calls
+      expect(second[5]).toBe(first[5]); // the same gate for the second ask
       expect(lookups).toEqual(["steam", "geyser"]);
       expect(m.isTodayTarget.mock.calls).toEqual([["901"]]); // the first answer only
       // A used second answer that is a brand-new element is counted as that too.
@@ -786,27 +874,28 @@ describe("never empty-handed", () => {
     }
   });
 
+  /** On the fake clock: the first ask takes `ms`, and the lookup of its answer `lookupMs` more. */
+  const firstTakes = (ms: number, lookupMs = 0) => {
+    vi.clearAllMocks();
+    m.proposeElement.mockReset();
+    m.proposeElement.mockImplementationOnce(async () => (vi.setSystemTime(Date.now() + ms), STEAM)).mockResolvedValueOnce(GEYSER);
+    lookupFails = (key) => (key === "steam" && vi.setSystemTime(Date.now() + lookupMs), false);
+  };
+  const skipped = async () => {
+    expect(await mixed()).toMatchObject({ result: { name: "Steam" } });
+    expect(asks()).toBe(1);
+    expect(stats()).toEqual(["neh:kept"]); // an owned first answer that is not asked about again
+    expect(reaskLines()).toEqual([]);
+  };
+  const asked = async () => {
+    expect(await mixed()).toMatchObject({ result: { name: "Geyser" } });
+    expect(asks()).toBe(2);
+    expect(stats()).toEqual(["neh:converted", "neh:new", "neh:reask"]);
+  };
+
   it("asks again only after a quick first answer: within 3 s, and with 3.5 s of the 12 s deadline left", async () => {
     vi.useFakeTimers();
-    /** The first ask takes `ms`, and the lookup of its answer `lookupMs` more. */
-    const firstTakes = (ms: number, lookupMs = 0) => {
-      vi.clearAllMocks();
-      m.proposeElement.mockReset();
-      m.proposeElement.mockImplementationOnce(async () => (vi.setSystemTime(Date.now() + ms), STEAM)).mockResolvedValueOnce(GEYSER);
-      lookupFails = (key) => (key === "steam" && vi.setSystemTime(Date.now() + lookupMs), false);
-    };
-    const skipped = async () => {
-      expect(await mixed()).toMatchObject({ result: { name: "Steam" } });
-      expect(asks()).toBe(1);
-      expect(stats()).toEqual(["neh:kept"]); // an owned first answer that is not asked about again
-      expect(reaskLines()).toEqual([]);
-    };
-    const asked = async () => {
-      expect(await mixed()).toMatchObject({ result: { name: "Geyser" } });
-      expect(asks()).toBe(2);
-      expect(stats()).toEqual(["neh:converted", "neh:new", "neh:reask"]);
-    };
-    // Past 3 s (HEDGE_AFTER_MS) the provider is slow: a second ask could run to the deadline.
+    // Past 3 s (REASK_MAX_FIRST_MS) the provider is slow: a second ask could run to the deadline.
     firstTakes(3_001);
     await skipped();
     firstTakes(8_501);
@@ -818,6 +907,21 @@ describe("never empty-handed", () => {
     await skipped();
     firstTakes(3_000, 5_500);
     await asked();
+  });
+
+  it("still skips the second ask for a first answer slower than 3 s, though the model call's fallback now waits 5 s", async () => {
+    vi.useFakeTimers();
+    // The experiment's rule began as the hedge delay and did not move with it: a first answer that
+    // took between the two is not hedged any more, and is still not asked about again.
+    expect(HEDGE_AFTER_MS).toBeGreaterThan(3_001);
+    for (const ms of [3_001, 4_000, HEDGE_AFTER_MS - 1, HEDGE_AFTER_MS, HEDGE_AFTER_MS + 1]) {
+      firstTakes(ms);
+      await skipped();
+    }
+    for (const ms of [0, 1_500, 2_999, 3_000]) {
+      firstTakes(ms);
+      await asked();
+    }
   });
 
   it("counts what the first ask reported, and hears nothing from the second", async () => {

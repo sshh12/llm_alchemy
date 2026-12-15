@@ -4,20 +4,25 @@ import { env } from "../env.ts";
 import type { AvoidResult, ElementProposal, GeneratedImage } from "./common.ts";
 import { generate } from "./image.ts";
 import { engineId, jevScore, type ScoreItem, type ScoreOpts, type ScoreOutcome } from "./jev.ts";
-import { combine, type CombineEvent, type CombineRun } from "./llm.ts";
+import { combine, type CombineEvent, type CombineRun, type FallbackGate } from "./llm.ts";
 import { MOCK_SORT_ENGINE, mockCombine, mockImage, mockScore } from "./mock.ts";
 
 export { AiUnavailable, Blocked, Fizzled } from "./common.ts";
 export type { AvoidResult, ElementProposal, GeneratedImage } from "./common.ts";
 export type { ScoreItem, ScoreOpts, ScoreOutcome } from "./jev.ts";
 export { DEADLINE_MS } from "./llm.ts";
-export type { CombineRun } from "./llm.ts";
+export type { CombineRun, FallbackGate } from "./llm.ts";
 
 /**
- * `report` hears the live model's hedges, third calls, retries, corrective retries, late and
- * uncached answers (CombineEvent in ./llm.ts); the mock has none. `run`
- * carries one combine's deadline and answer into a second ask (CombineRun); the mock ignores it
- * and `avoid`, so it gives the same answer again.
+ * One answer from the live model takes up to four model calls: the first, its fallback, the
+ * corrective retry, its fallback (./llm.ts). `report` hears its hedges, retries, corrective
+ * retries and late answers (CombineEvent in ./llm.ts); the mock has none. `run` carries one
+ * combine's deadline and answer into a second ask (CombineRun, for never empty-handed), which
+ * adds its own calls; the mock ignores it and `avoid`, so it gives the same answer again.
+ * `mayFallback` is asked each time a call to the fallback model is about to rescue a late or
+ * failed main-model call, and can refuse it (FallbackGate in ./llm.ts: the caller's ceiling on
+ * those calls, which cost about five times a main call); the mock makes no such call and never
+ * asks.
  */
 export async function proposeElement(
   ingredientNames: string[],
@@ -25,8 +30,9 @@ export async function proposeElement(
   avoid: AvoidResult[] = [],
   report?: (event: CombineEvent) => void,
   run?: CombineRun,
+  mayFallback?: FallbackGate,
 ): Promise<ElementProposal> {
-  return env.aiMode === "mock" ? mockCombine(ingredientNames) : combine(ingredientNames, safetyIdentifier, avoid, report, run);
+  return env.aiMode === "mock" ? mockCombine(ingredientNames) : combine(ingredientNames, safetyIdentifier, avoid, report, run, mayFallback);
 }
 
 /**

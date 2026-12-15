@@ -64,11 +64,17 @@ export const env = {
   },
   /**
    * New combinations per UTC day across all players, not model calls: one combination can make
-   * up to five (first, hedge, third, corrective retry, its hedge or third) at ≈ $0.0001 each, and a
-   * second ask of never empty-handed adds its own. So the cap costs about $20 a day at one call
-   * each, more in slow windows when calls are hedged, and in theory five times that. The busiest
-   * school day so far made 57,492 (2026-12-02), and reaching the cap stops every new combination
-   * until 00:00 UTC.
+   * up to four (first, its fallback, corrective retry, its fallback), and a second ask of never
+   * empty-handed adds its own. A call to the main model is ≈ $0.0001 and a fallback call about
+   * four to five times that (FALLBACK_MODEL in server/ai/llm.ts). So the cap costs about $20 a
+   * day at one call each, and more on slow mornings when late or failed calls get their fallback.
+   * Those fallback calls have a ceiling of their own, FALLBACK_DAILY_MAX a UTC day (6,000, about
+   * $3; server/game/combine.ts), so the worst case is two main calls per combination (the first
+   * and the corrective retry: about $40 at the cap) plus at most that many fallback calls a day.
+   * The ceiling does not count a corrective retry that follows an answer of the fallback model
+   * (it goes to that model in place of the main one) or the fallback call of a second ask. The
+   * busiest school day so far made 57,492 (2026-12-02), and reaching the cap stops every new
+   * combination until 00:00 UTC.
    */
   get llmDailyCap() {
     return int("LLM_DAILY_CAP", 200_000);
