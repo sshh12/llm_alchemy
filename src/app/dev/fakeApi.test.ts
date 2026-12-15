@@ -1,5 +1,6 @@
 // The dev fake's custom sort: POST /api/sort (whole library, ids, validation, the ?fake=errors
-// rotation) and the combine piggyback, all scored by the shared mock scorer.
+// rotation) and the combine piggyback, all scored by the shared mock scorer. And ?fake=forgets,
+// the one mode whose bootstrap carries `saveLab` ("Not saved").
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SORT_RUBRIC, type BootstrapResponse, type CombineResponse, type SortRequest, type SortResponse, type SortSpec } from "../../shared/api.ts";
 import { mockSortScores } from "../../shared/mockSort.ts";
@@ -107,5 +108,23 @@ describe("fake /api/combine with a custom sort", () => {
     const plain = await call<CombineResponse>("/api/combine", { ids: [id("Earth"), id("Water")], clientDate: "2026-11-07" });
     expect(plain.body.newForPlayer).toBe(true);
     expect(plain.body.sortScore).toBeUndefined();
+  });
+});
+
+describe("fake /api/bootstrap and saveLab", () => {
+  const boot = async () => (await call<BootstrapResponse>("/api/bootstrap", { clientDate: "2026-12-14" })).body;
+
+  it("?fake=forgets is a new player on a computer that forgets it, in the treatment arm", async () => {
+    await load("forgets");
+    const res = await boot();
+    expect(res.saveLab).toEqual({ arm: "treatment", forgets: true });
+    expect(res.library).toHaveLength(5);
+  });
+
+  it("every other mode sends none, like a server from before the experiment", async () => {
+    for (const mode of ["", "rich"]) {
+      await load(mode);
+      expect(await boot()).not.toHaveProperty("saveLab");
+    }
   });
 });

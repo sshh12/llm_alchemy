@@ -7,6 +7,9 @@
 //                  network ("Your school today" chip and sheet)
 //   ?fake=huge     ~4,000 elements (virtualization / perf)
 //   ?fake=pow      bootstrap demands proof-of-work first (exercises the worker)
+//   ?fake=forgets  brand-new player on a computer that forgets it, treatment arm ("Not saved":
+//                  the door on the welcome sheet, the pill from 1024 px, the Save card; the lab
+//                  key is COMET OTTER LAVA MOON)
 //   ?fake=slow     combines and custom sorts take ~2.5 s (pending crucible, "Weighing…")
 //   ?fake=errors   some combines fail (rate_limited / fizzled / budget_exhausted), and custom
 //                  sorts rotate: 1st rate_limited (8 s), 2nd ai_unavailable, 3rd
@@ -274,6 +277,7 @@ function bootstrap(_req: BootstrapRequest): Response {
     history: history(),
     recent,
     ...(SCHOOL ? { school: SCHOOL } : {}),
+    ...(SAVE_LAB ? { saveLab: SAVE_LAB } : {}),
   };
   return json(res);
 }
@@ -408,6 +412,9 @@ function player(action: PlayerAction): Response {
 
 /** ?fake=rich plays on a "school network": bootstrap carries `school`, so the chip and its sheet show. */
 const SCHOOL = mode === "rich" ? { players: 14 } : null;
+
+/** ?fake=forgets plays on a computer that forgets its player, in the treatment arm: bootstrap carries `saveLab`. */
+const SAVE_LAB: BootstrapResponse["saveLab"] | null = mode === "forgets" ? { arm: "treatment", forgets: true } : null;
 
 export function installFakeApi(): void {
   console.info(`[fake api] enabled (mode: ${mode || "new player"})`);

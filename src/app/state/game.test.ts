@@ -273,6 +273,127 @@ describe("your school today", () => {
   });
 });
 
+describe("not saved", () => {
+  const FORGETS = "ia:saveForgets";
+  const SAVED_LABS = "ia:saveLabs";
+  const KEY_ENTRY = "ia:saveEntry";
+  let local: Map<string, string>;
+  let session: Map<string, string>;
+
+  const storage = (s: Map<string, string>) => ({
+    getItem: (k: string) => s.get(k) ?? null,
+    setItem: (k: string, v: string) => void s.set(k, v),
+    removeItem: (k: string) => void s.delete(k),
+  });
+
+  beforeEach(() => {
+    local = new Map();
+    session = new Map();
+    vi.stubGlobal("window", { localStorage: storage(local), sessionStorage: storage(session) });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A page load: fresh modules over the same storage, answered with `res`. */
+  async function load(res: BootstrapResponse) {
+    vi.resetModules();
+    const api = await import("../lib/api.ts");
+    const game = await import("./game.ts");
+    api.setTransport(async () => jsonResponse(res));
+    await game.bootGame();
+    expect(game.useGame.getState().status).toBe("ready");
+    return game;
+  }
+
+  it("is active on the load that is told the computer forgets, and on later loads, in the treatment arm", async () => {
+    const created = await load(bootResponse({ saveLab: { arm: "treatment", forgets: true } }));
+    expect(created.useGame.getState().saveLab).toEqual({ arm: "treatment", forgets: true, saved: false, entered: false });
+    expect(created.saveActive(created.useGame.getState())).toBe(true);
+    expect(local.get(FORGETS)).toBe("1");
+    // Every later response carries the arm alone: the stored flag keeps the feature on for the sitting.
+    const later = await load(bootResponse({ saveLab: { arm: "treatment" } }));
+    expect(later.saveActive(later.useGame.getState())).toBe(true);
+  });
+
+  it("is today's game in the control arm, though the flag is kept", async () => {
+    const game = await load(bootResponse({ saveLab: { arm: "control", forgets: true } }));
+    expect(game.useGame.getState().saveLab).toEqual({ arm: "control", forgets: true, saved: false, entered: false });
+    expect(game.saveActive(game.useGame.getState())).toBe(false);
+    expect(local.get(FORGETS)).toBe("1");
+  });
+
+  it("is today's game on a computer that was never flagged, and on a server that sends no saveLab", async () => {
+    const unflagged = await load(bootResponse({ saveLab: { arm: "treatment" } }));
+    expect(unflagged.saveActive(unflagged.useGame.getState())).toBe(false);
+    const older = await load(bootResponse());
+    expect(older.useGame.getState().saveLab).toEqual({ arm: null, forgets: false, saved: false, entered: false });
+    expect(older.saveActive(older.useGame.getState())).toBe(false);
+    expect(local.size).toBe(0);
+    // Flagged earlier, then a server without the experiment: nothing shows.
+    local.set(FORGETS, "1");
+    const off = await load(bootResponse());
+    expect(off.saveActive(off.useGame.getState())).toBe(false);
+  });
+
+  it("the type-back check saves this player's lab on this browser, and no other", async () => {
+    const game = await load(bootResponse({ saveLab: { arm: "treatment", forgets: true } }));
+    game.labSavedHere();
+    expect(game.useGame.getState().saveLab.saved).toBe(true);
+    expect(JSON.parse(local.get(SAVED_LABS)!)).toEqual([PLAYER.id]);
+    const again = await load(bootResponse({ saveLab: { arm: "treatment" } }));
+    expect(again.useGame.getState().saveLab.saved).toBe(true);
+    const other = await load(bootResponse({ player: { ...PLAYER, id: "someone-else" }, saveLab: { arm: "treatment" } }));
+    expect(other.useGame.getState().saveLab.saved).toBe(false);
+  });
+
+  it("a lab opened by its key is saved, with one welcome back that names the library size", async () => {
+    local.set(FORGETS, "1");
+    session.set(KEY_ENTRY, "1"); // features/sheets/transfer.ts, before the reload
+    const stats = { known: 10, mine: 37, firsts: 0, challengesCompleted: 0, streak: { current: 0, best: 0 } };
+    const game = await load(bootResponse({ stats, saveLab: { arm: "treatment" } }));
+    expect(game.useGame.getState().saveLab).toEqual({ arm: "treatment", forgets: true, saved: true, entered: true });
+    expect(session.has(KEY_ENTRY)).toBe(false);
+    expect(JSON.parse(local.get(SAVED_LABS)!)).toEqual([PLAYER.id]);
+    expect(game.takeKeyWelcome()).toBe(37);
+    expect(game.takeKeyWelcome()).toBeNull();
+    // The next load of that lab: still saved, nothing to welcome.
+    const next = await load(bootResponse({ stats, saveLab: { arm: "treatment" } }));
+    expect(next.useGame.getState().saveLab).toMatchObject({ saved: true, entered: false });
+    expect(next.takeKeyWelcome()).toBeNull();
+  });
+
+  it("has no welcome back where the feature is not active, though the lab is remembered as saved", async () => {
+    for (const saveLab of [{ arm: "control" }, undefined] as const) {
+      local.set(FORGETS, "1");
+      session.set(KEY_ENTRY, "1");
+      const game = await load(bootResponse(saveLab ? { saveLab } : {}));
+      expect(game.takeKeyWelcome()).toBeNull();
+      expect(game.useGame.getState().saveLab).toMatchObject({ saved: true, entered: false });
+    }
+    // A computer that was never flagged, in the treatment arm.
+    local.delete(FORGETS);
+    session.set(KEY_ENTRY, "1");
+    const unflagged = await load(bootResponse({ saveLab: { arm: "treatment" } }));
+    expect(unflagged.takeKeyWelcome()).toBeNull();
+  });
+
+  it("a new day's refresh follows the latest arm", async () => {
+    const game = await load(bootResponse({ saveLab: { arm: "treatment", forgets: true } }));
+    const api = await import("../lib/api.ts");
+    const refresh = async (res: BootstrapResponse) => {
+      game.useGame.setState({ day: "2000-01-01" });
+      api.setTransport(async () => jsonResponse(res));
+      await game.refreshIfNewDay();
+      expect(game.useGame.getState().day).toBe(localDay());
+    };
+    await refresh(bootResponse({ saveLab: { arm: "treatment" } }));
+    expect(game.saveActive(game.useGame.getState())).toBe(true);
+    // The experiment was switched off while the tab was open.
+    await refresh(bootResponse());
+    expect(game.useGame.getState().saveLab).toEqual({ arm: null, forgets: true, saved: false, entered: false });
+    expect(game.saveActive(game.useGame.getState())).toBe(false);
+  });
+});
+
 describe("combine answers", () => {
   const el = (id: string, name: string): ElementDTO => ({
     id,

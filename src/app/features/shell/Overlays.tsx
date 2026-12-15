@@ -1,8 +1,10 @@
 // Lazy-loaded secondary UI (sheets, celebration cards, quick actions) so Radix and the
 // sheet code stay off the critical path. Loaded sheets stay mounted so their close
-// animation can play; everything is prefetched once the game is idle.
+// animation can play; everything is prefetched once the game is idle (the Save card only
+// where it can open).
 import { lazy, Suspense, useEffect, useState } from "react";
-import { bootGame, useGame } from "../../state/game.ts";
+import { welcomeBackText } from "../../lib/saveLab.ts";
+import { bootGame, saveActive, takeKeyWelcome, useGame } from "../../state/game.ts";
 import { openSheet, showToast, useUi, type SheetName } from "../../state/ui.ts";
 import { KEYS, readString, writeString } from "../../lib/storage.ts";
 import { useOnline } from "../../lib/hooks.ts";
@@ -15,6 +17,7 @@ const loaders = {
   about: () => import("../sheets/AboutSheet.tsx"),
   customSort: () => import("../sheets/CustomSortSheet.tsx"),
   school: () => import("../sheets/SchoolSheet.tsx"),
+  saveLab: () => import("../sheets/SaveLab.tsx"),
 } satisfies Record<SheetName, () => Promise<{ default: React.ComponentType<{ open: boolean }> }>>;
 
 const SHEETS = Object.fromEntries(Object.entries(loaders).map(([k, l]) => [k, lazy(l)])) as Record<
@@ -28,7 +31,8 @@ const QuickActions = lazy(loadQuickActions);
 const TransferPrompt = lazy(() => import("../sheets/TransferPrompt.tsx"));
 
 function prefetchOverlays(): void {
-  for (const l of Object.values(loaders)) void l();
+  // The Save card is fetched ahead only where it can open ("Not saved", lib/saveLab.ts).
+  for (const [name, l] of Object.entries(loaders)) if (name !== "saveLab" || saveActive(useGame.getState())) void l();
   void loadCelebration();
   void loadQuickActions();
 }
@@ -86,6 +90,19 @@ function useFirstRun(): void {
     if (idle) idle(prefetchOverlays);
     else setTimeout(prefetchOverlays, 1_500);
   }, [ready, welcome]);
+}
+
+/**
+ * "Not saved" (lib/saveLab.ts): one toast on the load that follows a lab key opening a lab on a
+ * computer that forgets its player. It names how much is in the lab, never the words.
+ */
+function useKeyWelcome(): void {
+  const ready = useGame((s) => s.status === "ready");
+  useEffect(() => {
+    if (!ready) return;
+    const elements = takeKeyWelcome();
+    if (elements !== null) showToast({ kind: "info", testId: "save-welcome", text: welcomeBackText(elements), duration: 8_000 });
+  }, [ready]);
 }
 
 function OfflineBanner() {
@@ -176,6 +193,7 @@ function BootIntro() {
 
 export function Overlays() {
   useFirstRun();
+  useKeyWelcome();
   const hasCelebration = useUi((s) => s.celebrations.length > 0);
   const hasDetails = useUi((s) => s.details !== null);
   const ready = useGame((s) => s.status === "ready");

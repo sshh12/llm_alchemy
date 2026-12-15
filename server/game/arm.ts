@@ -21,6 +21,21 @@
  */
 export const NEVER_EMPTY = { enabled: true, digit: 30 };
 
+/**
+ * "Not saved" (server/game/forgetful.ts): on a network whose computers forget the player when the
+ * child signs out, the treatment arm is told so and offered the lab key as a way to save the lab
+ * (the door on the welcome sheet, the pill, the goal tip and the Save card, all in the client).
+ * The server sends the arm with every bootstrap response and `forgets` to both arms on the
+ * request that creates a player on such a network (BootstrapResponse.saveLab); a wiped browser
+ * gets a new id at each sitting, so the split is by sitting. Off: no rule query, nothing sent.
+ *
+ * Switching it on or off is this flag, SAVE_LAB_FROM in scripts/analytics/checkin.ts (the first
+ * local day that begins with it on) and the test that pins the shipped state in ./arm.test.ts.
+ * Removing it means this flag, server/game/forgetful.ts, the client's save surfaces, the table
+ * forgetful_nets and the check-in block, in one change.
+ */
+export const SAVE_LAB = { enabled: true, digit: 28 };
+
 export type Arm = "control" | "treatment";
 
 /**

@@ -10,6 +10,7 @@ import { findSpawn, type Pt } from "../../lib/geometry.ts";
 import { haptic } from "../../lib/haptics.ts";
 import { noteFresh } from "../../lib/images.ts";
 import { recipeCache } from "../../lib/recipes.ts";
+import { SAVE_COPY } from "../../lib/saveLab.ts";
 import { playSound } from "../../lib/sound.ts";
 import { SPRING } from "../../lib/spring.ts";
 import { KEYS, readString, writeString } from "../../lib/storage.ts";
@@ -32,8 +33,8 @@ import {
   type SavedTile,
 } from "../../state/canvas.ts";
 import { customSortForCombine, ingestSortScore } from "../../state/customSort.ts";
-import { applyCombine, openTargetIds, useGame } from "../../state/game.ts";
-import { announce, celebrate, dismissToast, openSheet, showToast, useUi } from "../../state/ui.ts";
+import { applyCombine, openTargetIds, saveActive, useGame } from "../../state/game.ts";
+import { announce, celebrate, dismissToast, openSheet, showToast, useUi, type ToastAction } from "../../state/ui.ts";
 import { chooseCelebration, takeDayFirst } from "./celebrate.ts";
 import { combineFailedParams, rateLimitCopy } from "./limitCopy.ts";
 import { canvasRect, layoutEls, libraryEdge } from "./layout.ts";
@@ -392,9 +393,37 @@ function celebrateFirst(result: ElementDTO, ids: ElementId[]): void {
   }
 }
 
+/** The one extra line a goal toast can carry, and the button beside it. */
+interface GoalTip {
+  text: string;
+  action: ToastAction;
+}
+
 /** The one extra line of the 50-element goal toast, and its button to the key in Stats (features/sheets/LabKey.tsx). */
 const LAB_KEY_TIP_RUNG = 50;
 const LAB_KEY_TIP = "Tip: a lab key opens this lab on any computer.";
+
+/** The 50 goal, once per browser: by now there is a lab worth getting back (the lab key). */
+function labKeyTip(rung: number): GoalTip | undefined {
+  if (rung !== LAB_KEY_TIP_RUNG || readString(KEYS.labKeyTip) === "1") return undefined;
+  writeString(KEYS.labKeyTip, "1");
+  // Stats opens with the key card near the top; its words still wait for "Show my lab key".
+  return { text: LAB_KEY_TIP, action: { label: "See my key", run: () => openSheet("stats") } };
+}
+
+/** The goals whose toast tells a child on a computer that forgets its player to save the lab. */
+const SAVE_TIP_RUNGS: readonly number[] = [25, 50];
+
+/**
+ * "Not saved" (lib/saveLab.ts): while the feature is active and this lab is not saved, the 25 and
+ * 50 goals say so and offer the Save card. At 50 it stands in for the lab key tip, which is left
+ * unused for a later lab. A saved lab, and every other player, gets today's toasts.
+ */
+function saveTip(rung: number): GoalTip | undefined {
+  const game = useGame.getState();
+  if (!saveActive(game) || game.saveLab.saved || !SAVE_TIP_RUNGS.includes(rung)) return undefined;
+  return { text: SAVE_COPY.tip, action: { label: SAVE_COPY.tipAction, run: () => openSheet("saveLab") } };
+}
 
 /**
  * A library goal was reached: an inline toast (never a modal). Returns a sentence for the
@@ -402,20 +431,17 @@ const LAB_KEY_TIP = "Tip: a lab key opens this lab on any computer.";
  */
 function reachedMilestone(rung: number): string {
   const next = nextMilestone(rung);
-  // The 50 goal, once per browser: by now there is a lab worth getting back (the lab key).
-  const tip = rung === LAB_KEY_TIP_RUNG && readString(KEYS.labKeyTip) !== "1" ? LAB_KEY_TIP : undefined;
-  if (tip) writeString(KEYS.labKeyTip, "1");
+  const tip = saveTip(rung) ?? labKeyTip(rung);
   showToast({
     kind: "milestone",
     text: `Goal reached: ${formatCount(rung)} elements! Next goal: ${formatCount(next)}.`,
-    milestone: { rung, next, tip },
+    milestone: { rung, next, tip: tip?.text },
     // The extra line needs time to be read.
     duration: tip ? 9_000 : 3_500,
-    // Stats opens with the key card near the top; its words still wait for "Show my lab key".
-    action: tip ? { label: "See my key", run: () => openSheet("stats") } : undefined,
+    action: tip?.action,
   });
   // The button sits after <main> and is hard to reach in time, so the sentence says where the key is.
-  return ` Goal reached: ${formatCount(rung)} elements.${tip ? ` ${tip} Your lab key is in Stats.` : ""}`;
+  return ` Goal reached: ${formatCount(rung)} elements.${tip ? ` ${tip.text} Your lab key is in Stats.` : ""}`;
 }
 
 // ------------------------------------------------------------------ remove / clear / tidy

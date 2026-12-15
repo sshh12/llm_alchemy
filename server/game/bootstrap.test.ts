@@ -1,5 +1,6 @@
 import type { Context } from "@netlify/functions";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { utcDay } from "../../src/shared/dates.ts";
 import type { PlayerRow } from "../session.ts";
 
 const m = vi.hoisted(() => ({
@@ -15,7 +16,17 @@ const m = vi.hoisted(() => ({
   schoolFor: vi.fn(),
   sweepOldNets: vi.fn(),
   dailyChallenge: vi.fn(),
+  db: vi.fn(),
   calls: [] as string[],
+}));
+
+// The database itself: only "Not saved" (server/game/forgetful.ts, not mocked) reaches it here,
+// so a statement in a test is the rule's read or the note of a flagged network-day.
+vi.mock("../db.ts", async (orig) => ({
+  ...(await orig<typeof import("../db.ts")>()),
+  t: (name: string) => `test.${name}`,
+  q: (text: string, params: unknown[] = []) => m.db(text, params),
+  q1: async (text: string, params: unknown[] = []) => ((await m.db(text, params)) as unknown[])[0],
 }));
 
 vi.mock("../session.ts", async (orig) => ({ ...(await orig<typeof import("../session.ts")>()), sessionPlayer: m.sessionPlayer }));
@@ -51,6 +62,8 @@ vi.mock("./school.ts", async (orig) => ({
 
 const { bootstrap } = await import("./bootstrap.ts");
 const { ipHash } = await import("../http.ts");
+const { NEVER_EMPTY, SAVE_LAB } = await import("./arm.ts");
+const { clearForgetfulCache } = await import("./forgetful.ts");
 
 const LEGACY_ID = "alchemy:00000000-0000-4000-8000-0000000000aa";
 const row = (id: string, legacyUserId: string | null = null): PlayerRow => ({
@@ -66,14 +79,14 @@ const freshRow = row("20");
 /** Every load passes the request's network hash on (player_days.net, "Your school today"). */
 const NET = expect.any(String);
 
-const call = (body: Record<string, unknown>, headers: Record<string, string> = {}) =>
+const call = (body: Record<string, unknown>, headers: Record<string, string> = {}, context: Record<string, unknown> = {}) =>
   bootstrap(
     new Request("https://alchemy.test/api/bootstrap", {
       method: "POST",
       headers: { "content-type": "application/json", "x-ia-client": "1", ...headers },
       body: JSON.stringify({ clientDate: "2026-11-07", pow: { salt: "s", nonce: "n" }, ...body }),
     }),
-    { ip: "203.0.113.7" } as Context,
+    { ip: "203.0.113.7", ...context } as unknown as Context,
   );
 const legacyImportOf = async (res: Response) => ((await res.json()) as { legacyImport?: unknown }).legacyImport;
 
@@ -100,6 +113,10 @@ beforeEach(() => {
   m.dailyChallenge.mockResolvedValue(null);
   m.importLegacy.mockResolvedValue({ imported: 2, skipped: 0 });
   m.legacyPlayerExists.mockResolvedValue(false);
+  m.db.mockReset();
+  m.db.mockResolvedValue([]);
+  clearForgetfulCache();
+  SAVE_LAB.enabled = true;
 });
 
 describe("legacy import gate", () => {
@@ -397,5 +414,187 @@ describe("your school today", () => {
     expect(res.status).toBe(200);
     expect(m.sweepOldNets).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalledWith(expect.any(Promise));
+  });
+});
+
+describe("not saved (saveLab)", () => {
+  type SaveLab = { arm: string; forgets?: boolean };
+  const saveLabOf = async (res: Response) => ((await res.json()) as { saveLab?: SaveLab }).saveLab;
+  const stats = () => m.bumpStat.mock.calls.map((c) => c[0] as string);
+  /** A player whose public id has `d28` at 0-based index 28 and `d30` at index 30 (never empty-handed's digit). */
+  const withDigits = (d28: string, d30 = "0"): PlayerRow => ({ ...freshRow, public_id: `00000000-0000-4000-8000-0000${d28}0${d30}00000` });
+  const TREATED = withDigits("1");
+  const CONTROL = withDigits("2");
+
+  const sqls = () => m.db.mock.calls.map((c) => String(c[0]));
+  const isRule = (sql: string) => sql.includes("players_created_net_idx");
+  const isNote = (sql: string) => sql.includes("forgetful_nets");
+  /** The rule's read answers for a network whose labs do not come back; every other statement succeeds. */
+  const serveForgetful = () =>
+    m.db.mockImplementation(async (sql: string) => (isRule(sql) ? [{ records: "40", record_days: "9", returned: "2", moves: "0", move_days: "0" }] : []));
+  /** A load with its after-response work finished. */
+  const settled = async (body: Record<string, unknown>) => {
+    const waitUntil = vi.fn();
+    const res = await call(body, {}, { waitUntil });
+    await Promise.all(waitUntil.mock.calls.map((c) => c[0] as Promise<unknown>));
+    return res;
+  };
+
+  it("sends the arm with every response: treatment exactly when the hex digit at index 28 is odd", async () => {
+    expect(TREATED.public_id).toBe("00000000-0000-4000-8000-000010000000");
+    for (const [i, d] of [..."0123456789abcdef"].entries()) {
+      m.sessionPlayer.mockResolvedValue(withDigits(d));
+      expect(await saveLabOf(await call({})), d).toEqual({ arm: i % 2 ? "treatment" : "control" });
+    }
+    // A resumed tab's refresh and a player created by the request carry it too.
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    expect(await saveLabOf(await call({ pow: undefined, refresh: true }))).toEqual({ arm: "treatment" });
+    m.sessionPlayer.mockResolvedValue(null);
+    m.createPlayer.mockResolvedValue(TREATED);
+    expect(await saveLabOf(await call({}))).toEqual({ arm: "treatment" });
+    m.createPlayer.mockResolvedValue(CONTROL);
+    expect(await saveLabOf(await call({}))).toEqual({ arm: "control" });
+  });
+
+  it("splits on its own digit, not on never empty-handed's", async () => {
+    expect([SAVE_LAB.digit, NEVER_EMPTY.digit]).toEqual([28, 30]);
+    m.sessionPlayer.mockResolvedValue(withDigits("0", "1")); // odd at 30 only
+    expect(await saveLabOf(await call({}))).toEqual({ arm: "control" });
+    m.sessionPlayer.mockResolvedValue(withDigits("1", "0")); // odd at 28 only
+    expect(await saveLabOf(await call({}))).toEqual({ arm: "treatment" });
+    m.sessionPlayer.mockResolvedValue(freshRow); // "pub-20": no hex digit there
+    expect(await saveLabOf(await call({}))).toEqual({ arm: "control" });
+  });
+
+  it("sends forgets on the request that creates a player on a forgetting network, to both arms", async () => {
+    serveForgetful();
+    m.createPlayer.mockResolvedValue(TREATED);
+    expect(await saveLabOf(await call({}))).toEqual({ arm: "treatment", forgets: true });
+    m.createPlayer.mockResolvedValue(CONTROL);
+    expect(await saveLabOf(await call({}))).toEqual({ arm: "control", forgets: true });
+    // A copy of a legacy inventory bound to another browser is a created player too.
+    m.claimLegacyPlayer.mockResolvedValue({ claimed: true });
+    expect(await saveLabOf(await call({ legacy: { userId: LEGACY_ID, elementIds: ["1"] } }))).toEqual({ arm: "control", forgets: true });
+    expect(m.createPlayer).toHaveBeenCalledTimes(3);
+  });
+
+  it("asks the rule for the request's network, once in ten minutes however many players it creates", async () => {
+    serveForgetful();
+    for (let i = 0; i < 3; i++) expect(await saveLabOf(await settled({}))).toMatchObject({ forgets: true });
+    expect(sqls().filter(isRule)).toHaveLength(1);
+    expect(m.db.mock.calls.find((c) => isRule(String(c[0])))![1]).toEqual([ipHash("203.0.113.7"), expect.any(String), expect.any(String)]);
+    expect(sqls().filter(isNote)).toHaveLength(3);
+  });
+
+  it("sends the arm alone when the player is created on a network that keeps its players", async () => {
+    m.createPlayer.mockResolvedValue(TREATED);
+    const res = await settled({}); // the rule's read finds nothing
+    expect(await saveLabOf(res)).toEqual({ arm: "treatment" });
+    expect(sqls().filter(isRule)).toHaveLength(1);
+    expect(sqls().filter(isNote)).toHaveLength(0);
+    expect(stats()).toEqual(["pow:redeemed:browser"]);
+  });
+
+  it("a request that did not create the player never gets forgets, and runs no rule and no new query", async () => {
+    serveForgetful();
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    expect(await saveLabOf(await settled({}))).toEqual({ arm: "treatment" }); // a returning player's load
+    expect(await saveLabOf(await settled({ pow: undefined, refresh: true }))).toEqual({ arm: "treatment" }); // a resumed tab
+    // An adopted legacy player was made by the backfill, not by this request.
+    m.sessionPlayer.mockResolvedValue(null);
+    m.claimLegacyPlayer.mockResolvedValue({ player: legacyRow, claimed: false });
+    expect(await saveLabOf(await settled({ legacy: { userId: LEGACY_ID, elementIds: ["1"] } }))).toEqual({ arm: "control" });
+    expect(m.createPlayer).not.toHaveBeenCalled();
+    expect(m.db).not.toHaveBeenCalled();
+    expect(stats()).toEqual([]);
+  });
+
+  it("the load after the creating one has the arm only", async () => {
+    serveForgetful();
+    m.createPlayer.mockResolvedValue(TREATED);
+    expect(await saveLabOf(await settled({}))).toEqual({ arm: "treatment", forgets: true });
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    m.db.mockClear();
+    expect(await saveLabOf(await settled({}))).toEqual({ arm: "treatment" });
+    expect(m.db).not.toHaveBeenCalled();
+  });
+
+  it("notes the network-day and counts save:flagged when forgets is sent, after the response", async () => {
+    serveForgetful();
+    const before = utcDay();
+    const res = await settled({});
+    expect(await saveLabOf(res)).toMatchObject({ forgets: true });
+    const note = m.db.mock.calls.find((c) => isNote(String(c[0])))!;
+    expect(String(note[0])).toContain("INSERT INTO test.forgetful_nets (net, day) VALUES ($1, $2::DATE) ON CONFLICT (net, day) DO NOTHING");
+    expect((note[1] as unknown[])[0]).toBe(ipHash("203.0.113.7"));
+    expect([before, utcDay()]).toContain((note[1] as unknown[])[1]);
+    expect(stats()).toEqual(["pow:redeemed:browser", "save:flagged"]);
+    expect(m.db).toHaveBeenCalledTimes(2); // the rule's read and the note: nothing else
+  });
+
+  it("sends the response without waiting for the note (context.waitUntil)", async () => {
+    m.db.mockImplementation((sql: string) =>
+      isRule(sql) ? Promise.resolve([{ records: "40", record_days: "9", returned: "2", moves: "0", move_days: "0" }]) : new Promise(() => {}),
+    ); // a write that never finishes
+    const waitUntil = vi.fn();
+    const res = await call({}, {}, { waitUntil });
+    expect(res.status).toBe(200);
+    expect(await saveLabOf(res)).toMatchObject({ forgets: true });
+    expect(sqls().filter(isNote)).toHaveLength(1);
+    expect(waitUntil).toHaveBeenCalledWith(expect.any(Promise));
+  });
+
+  it("never sends the network's hash to the client", async () => {
+    serveForgetful();
+    const res = await settled({});
+    expect(await res.text()).not.toContain(ipHash("203.0.113.7"));
+  });
+
+  it("a rule failure does not fail the load: the player is created and told nothing", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    m.db.mockRejectedValue(new Error("connection terminated"));
+    m.createPlayer.mockResolvedValue(TREATED);
+    const res = await settled({});
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { player: { id: string }; saveLab?: SaveLab };
+    expect(body.player.id).toBe(TREATED.public_id);
+    expect(body.saveLab).toEqual({ arm: "treatment" });
+    expect(warn).toHaveBeenCalledWith("[forgetful] rule not read", "connection terminated");
+    expect(sqls().filter(isNote)).toHaveLength(0);
+    expect(stats()).toEqual(["pow:redeemed:browser"]);
+    warn.mockRestore();
+  });
+
+  it("a missing index or table (migration 0014 not applied) does not fail the load", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // No index: the rule's read fails, so nothing is flagged.
+    m.db.mockRejectedValue(Object.assign(new Error('index "players_created_net_idx" not found'), { code: "42704" }));
+    let res = await settled({});
+    expect(res.status).toBe(200);
+    expect(await saveLabOf(res)).toEqual({ arm: "control" });
+    // The index without the table: the player is told, the day is not noted, the stat still counts.
+    m.db.mockImplementation(async (sql: string) => {
+      if (isRule(sql)) return [{ records: "40", record_days: "9", returned: "2", moves: "0", move_days: "0" }];
+      throw Object.assign(new Error('relation "test.forgetful_nets" does not exist'), { code: "42P01" });
+    });
+    res = await settled({});
+    expect(res.status).toBe(200);
+    expect(await saveLabOf(res)).toEqual({ arm: "control", forgets: true });
+    expect(warn).toHaveBeenCalledWith("[forgetful] network-day not noted", 'relation "test.forgetful_nets" does not exist');
+    expect(stats()).toEqual(["pow:redeemed:browser", "pow:redeemed:browser", "save:flagged"]);
+    warn.mockRestore();
+  });
+
+  it("sends nothing and asks nothing while the experiment is off", async () => {
+    SAVE_LAB.enabled = false;
+    serveForgetful();
+    m.createPlayer.mockResolvedValue(TREATED);
+    let res = await settled({}); // a created player
+    expect(Object.keys((await res.json()) as object)).not.toContain("saveLab");
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    res = await settled({}); // a returning one
+    expect(Object.keys((await res.json()) as object)).not.toContain("saveLab");
+    expect(m.db).not.toHaveBeenCalled();
+    expect(stats()).toEqual(["pow:redeemed:browser"]);
   });
 });

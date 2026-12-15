@@ -19,10 +19,16 @@ interface SheetProps {
    * <body>. Fine pointers only: on touch, focusing a field or select can pop its keyboard/picker.
    */
   returnFocus?: boolean;
+  /**
+   * The sheet is showing boxes to type words into (the Save card's "Now type them"). On a touch
+   * screen it then sits at the top of the screen, like the lab key entry card, so the on-screen
+   * keyboard does not cover it (`.sheet[data-typing]` in app.css). With a mouse nothing changes.
+   */
+  typing?: boolean;
   children: ReactNode;
 }
 
-export function Sheet({ open, onOpenChange, title, description, headerExtra, testId, returnFocus, children }: SheetProps) {
+export function Sheet({ open, onOpenChange, title, description, headerExtra, testId, returnFocus, typing, children }: SheetProps) {
   const contentRef = useRef<HTMLDivElement>(null);
   const returnTo = useRef<HTMLElement | null>(null);
 
@@ -63,6 +69,7 @@ export function Sheet({ open, onOpenChange, title, description, headerExtra, tes
           ref={contentRef}
           className="sheet"
           data-testid={testId}
+          data-typing={typing ? "" : undefined}
           onOpenAutoFocus={(e) => {
             // Still the opener's focus here: Radix moves it only after this event.
             const was = document.activeElement;

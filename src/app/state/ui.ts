@@ -6,7 +6,8 @@ import { track } from "../lib/analytics.ts";
 import { readStoredSort, type BuiltInSort } from "../lib/customSort.ts";
 import { KEYS, readJSON, writeJSON } from "../lib/storage.ts";
 
-export type SheetName = "challenges" | "stats" | "settings" | "about" | "customSort" | "school";
+/** saveLab: the Save card of "Not saved" (features/sheets/SaveLab.tsx). */
+export type SheetName = "challenges" | "stats" | "settings" | "about" | "customSort" | "school" | "saveLab";
 export type ShelfSnap = "peek" | "half" | "full";
 export type LibraryFilter = "all" | "pinned" | "new" | "firsts";
 /** "custom" = the player's own AI-weighed order (state/customSort.ts). */

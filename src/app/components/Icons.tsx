@@ -181,3 +181,13 @@ export const SchoolIcon = (p: P) => (
     <circle cx="12" cy="11.8" r="1.2" />
   </Svg>
 );
+
+/** A key: the lab key as a way to save the lab ("Not saved", lib/saveLab.ts). */
+export const KeyIcon = (p: P) => (
+  <Svg {...p}>
+    <circle cx="8" cy="16" r="4.2" />
+    <path d="M11 13 20 4" />
+    <path d="m16 8 2.6 2.6" />
+    <path d="m18.8 5.2 1.8 1.8" />
+  </Svg>
+);

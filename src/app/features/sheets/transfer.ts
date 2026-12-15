@@ -1,7 +1,8 @@
-// Shared by Settings (transfer code, QR, manual redeem), the transfer-link prompt and the lab
-// key (LabKey.tsx).
+// Shared by Settings (transfer code, QR, manual redeem), the transfer-link prompt, the lab key
+// (LabKey.tsx) and the Save card (SaveLab.tsx).
 import { track } from "../../lib/analytics.ts";
 import { ApiFailure, playerAction } from "../../lib/api.ts";
+import { noteKeyEntry, readForgets } from "../../lib/saveLab.ts";
 import { KEYS, removeKey, writeString } from "../../lib/storage.ts";
 import { transferCodePlayer } from "../../lib/transferLink.ts";
 
@@ -45,11 +46,34 @@ export async function switchToPlayer(code: string): Promise<void> {
   reloadAsSwitched();
 }
 
-/** Redeem a typed lab key, then reload as its player, like a transfer code. Throws ApiFailure. */
+/**
+ * Redeem a typed lab key, then reload as its player, like a transfer code. Throws ApiFailure.
+ * On a browser that was told its computer forgets the player, the next load counts that lab as
+ * saved here (lib/saveLab.ts): its key opened it here. Every other browser is left as it was
+ * before "Not saved": a key entry writes nothing more to its storage.
+ */
 export async function switchWithLabKey(words: string[]): Promise<void> {
   await playerAction({ action: "redeem-key", words });
   track("lab_key", { action: "redeem" });
+  if (readForgets()) noteKeyEntry();
   reloadAsSwitched();
+}
+
+const NO_LAB_KEY_TEXT = "Couldn't get your lab key. Try again.";
+
+/**
+ * Ask the server for this player's lab key (created on the first request). Never throws:
+ * resolves with the four words, or with the sentence to show when they could not be fetched.
+ */
+export async function requestLabKey(): Promise<{ words: string[] } | { error: string }> {
+  try {
+    const res = await playerAction({ action: "lab-key" });
+    if (res.action === "lab-key") return { words: res.words };
+  } catch (e) {
+    const reachable = e instanceof ApiFailure && (e.code === "network" || e.code === "timeout" || e.code === "rate_limited");
+    return { error: reachable ? failureText(e) : NO_LAB_KEY_TEXT };
+  }
+  return { error: NO_LAB_KEY_TEXT };
 }
 
 /**

@@ -29,7 +29,9 @@ const SCHEMA = "alchemy_e2e";
 const FIXTURES = path.join(REPO_ROOT, "e2e", "fixtures.json");
 // player_days too: left behind, rows of wiped players filled the school wall's 200 slots on the
 // shared test network after several runs in one day, so the wall read no discoveries (2026-12-08).
-const TABLES = ["player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
+// forgetful_nets too ("Not saved", migration 0014), so the flagged network-days of earlier runs
+// do not pile up.
+const TABLES = ["forgetful_nets", "player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
 
 // ---------------------------------------------------------------- the world
 

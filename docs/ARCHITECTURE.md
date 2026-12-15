@@ -37,7 +37,7 @@ scripts/                     migrate, backfill-legacy, repair-legacy, generate-c
 server/                      backend modules shared by functions                       (server)
   env.ts db.ts http.ts session.ts ratelimit.ts pow.ts blobs.ts
   ai/llm.ts ai/image.ts ai/jev.ts ai/mock.ts ai/prompts.ts
-  game/*.ts                  bootstrap, combine, sort (+ sortSpec.ts zod schemas), legacy import, challenges, images, DTO mapping, player actions (labKey.ts lab keys, school.ts "Your school today"), arm.ts (experiment arms)
+  game/*.ts                  bootstrap, combine, sort (+ sortSpec.ts zod schemas), legacy import, challenges, images, DTO mapping, player actions (labKey.ts lab keys, school.ts "Your school today"), arm.ts (experiment arms), forgetful.ts ("Not saved": networks whose computers forget the player)
 netlify/functions/*.mts      thin HTTP handlers: bootstrap, combine, sort, image, img, player, report, daily (the /daily page) (server)
 src/shared/                  contracts + pure logic used by both sides (api.ts, names.ts, rarity.ts, dates.ts, pow.ts, sortSpec.ts, mockSort.ts, hash.ts, starters.ts, pages.ts, labKeyWords.ts); schoolSafety.ts (the school-safe name and emoji check) is for the server and scripts only, never imported by src/app
 src/app/                     the React app                                             (frontend)
@@ -99,6 +99,10 @@ See `db/migrations/0001_init.sql`. Key rules:
   player on a browser that was not already in it). See "Sessions & identity".
 - **The day's network** (migration 0012): `player_days.net`, a keyed hash kept for about two
   days. See "Your school today".
+- **Flagged network-days** (migration 0014): `forgetful_nets (net, day)`, the keyed hash of a
+  network and a UTC day, nothing about a player, and the partial index
+  `players_created_net_idx (created_ip_hash, created_at) WHERE created_ip_hash IS NOT NULL`
+  that the rule reads. See "Not saved".
 
 All ids are INT8 and travel as decimal strings (they exceed JS safe integers).
 `pg` type parsers: INT8 → string (default), DATE (1082) → string, TIMESTAMP (1114) → treat as UTC.
@@ -135,7 +139,7 @@ All ids are INT8 and travel as decimal strings (they exceed JS safe integers).
 
 | Endpoint | Function | Notes |
 |---|---|---|
-| `POST /api/bootstrap` | `bootstrap.mts` | Session + library + stats + today's challenge + history + recent, plus `school` on a school network (see "Your school today"). Creates the player (PoW-gated) or adopts a legacy player. One call per page load (plus one automatic retry, and a silent refresh when a tab resumes on a new day: `refresh: true`, counted as no load; see "Boot"). Optional `hint` (client signals, see "Analytics"). |
+| `POST /api/bootstrap` | `bootstrap.mts` | Session + library + stats + today's challenge + history + recent, plus `school` on a school network (see "Your school today") and `saveLab` while that experiment runs (see "Not saved"). Creates the player (PoW-gated) or adopts a legacy player. One call per page load (plus one automatic retry, and a silent refresh when a tab resumes on a new day: `refresh: true`, counted as no load; see "Boot"). Optional `hint` (client signals, see "Analytics"). |
 | `POST /api/combine` | `combine.mts` | Platform rate rule #1: 300 a minute per IP. Ownership-checked. A new recipe asks the model (see "The model call"). |
 | `POST /api/image` | `image.mts` | Platform rate rule #2: 60 a minute per IP. Lazily generates art (sync, ≤ ~25 s) under a DB lease. |
 | `GET /img/:id/:key.webp` | `img.mts` | Serves Blobs bytes with `Cache-Control: public, max-age=31536000, immutable` and `Netlify-CDN-Cache-Control: public, durable, max-age=31536000, immutable`. |
@@ -377,7 +381,9 @@ corrective calls beside its total (see "Analytics").
     one, so the welcome sheet holds two `lab-key-link` elements. On a touch screen the entry
     dialog sits at the top of the screen (`.lab-key-dialog` under `pointer: coarse`), clear of
     the on-screen keyboard. Focus goes to the words after Show, to the Show button after Hide,
-    and back to the link when the entry dialog closes.
+    and back to the link when the entry dialog closes. On a computer that forgets its player
+    the welcome sheet opens with a door in place of the link, and the key is offered as a Save
+    card (see "Not saved").
   - **Apply migration 0011 before the deploy.** The code has no fallback: without the columns
     `lab-key`, `redeem-key` and `reset` answer 500 (nothing else reads them, so play itself is
     unaffected).
@@ -430,8 +436,9 @@ corrective calls beside its total (see "Analytics").
    (`pow:issued:<browser|bot>`, `pow:redeemed:<browser|bot>`), `feed:hidden` (see "Feed" under
    "Analytics"), `labkey:issued` / `labkey:redeemed` / `labkey:failed` (a key was created; a
    key opened a lab on a browser that was not already in it; a try that opened nothing),
-   `school:shown` / `school:opened` (see "Your school today") and, only while that experiment
-   is on, `neh:reask` / `neh:converted` / `neh:new` / `neh:kept` (see "The model call"). The
+   `school:shown` / `school:opened` (see "Your school today"), `save:flagged` (a new player
+   was told that its network forgets; see "Not saved") and, only while never empty-handed is
+   on, `neh:reask` / `neh:converted` / `neh:new` / `neh:kept` (see "The model call"). The
    PoW issue count finishes after the 401 is sent (`context.waitUntil`) and the redemption
    count runs in parallel with the player-budget charge, so neither adds a round trip.
 4. PoW on player creation; per-IP creation limits; global daily player cap.
@@ -799,6 +806,169 @@ or ranked, there is no chat, and nothing is shown below five players.
   line; alone it was not enough, because Netlify does not document `CONTEXT` as available to
   functions at runtime.
 
+## Not saved (`server/game/forgetful.ts`)
+
+A player is a cookie. On a few school networks (five found on production data, 2026-12) the
+computers forget the player when the child signs out: every sitting is a new player with five
+starters, and 0 of 116 children there without a lab key ever got a lab back, while 8 of 9 who
+used one did. The lab key already opens a lab on any browser (see "Sessions & identity"), but
+almost nobody takes one, because nothing tells the child that the lab will be lost. This
+experiment tells them, on those networks only and in one arm, and turns the lab key into a Save
+button. `SAVE_LAB` in `server/game/arm.ts` is its switch and holds its digit.
+
+- **The rule** (`forgetsFor`, with its numbers in `FORGETFUL`). A network is the keyed hash of
+  the client address (`ipHash`); every player keeps the one it was created on in
+  `players.created_ip_hash`. A network forgets when (A) or (B) holds for the players created on
+  it in the last 28 days.
+  (A) Its labs do not come back. Of the players created there from 28 days ago up to 2 days
+  ago, at least 10 are activated keyless records, created on at least 3 different UTC days, and
+  at most 20% of those combined on a later local day than their first. An activated keyless
+  record is a real
+  new player as the check-in counts one (not a bot by `acq_ua_class`, `switched_away_at IS
+  NULL`, `legacy_user_id IS NULL`, a first day within two days of its creation) that no key
+  ever opened (`lab_key_used_at IS NULL`) and that combined on its first `player_days` day. A
+  later day is any `player_days` row of that player with `combines > 0` and a `day` after the
+  first.
+  (B) Its children come back by key. At least 6 players created there in the last 28 days have
+  `switched_away_at` set (fresh browsers that moved into a lab by key or link), created on at
+  least 3 different UTC days. (B) holds only when (A)'s records do not contradict it, that is,
+  not when the network has at least 10 activated keyless records and more than 20% of them
+  came back (a keeping school where a few children type keys).
+  Measured on production (2026-12, 28 days): the networks that forget sit at 0-13.5% on (A)'s
+  share and the next network at 31%, so 20% falls in the gap. (B) keeps a network flagged once
+  its children type their keys every day and (A) runs out of keyless records. Both count
+  player records, not children, and the floors keep a home, or one class on one morning, from
+  being judged on a handful of records. That is a measurement, not a guarantee: a network
+  where many players start and almost none comes back for another reason passes the rule too,
+  and its treatment arm is then told that its computer may forget the lab.
+  One statement (`forgetfulSql`) reads only that network's players, the newest 3,000 of the
+  window, through the partial index `players_created_net_idx` and each one's `player_days`
+  rows by primary key. It names the index, so it can never scan the whole players table.
+- **Bootstrap** carries `saveLab: {arm, forgets?}` (`BootstrapResponse.saveLab`). `arm` is on
+  every response while `SAVE_LAB.enabled`: a pure function of the id, no query. `forgets: true`
+  is only on the response of the request that created the player, and only when that request's
+  network passes the rule. Both arms get it, and the client applies the arm. The rule runs
+  alongside the other lookups and its answer is cached 10 minutes per network per function
+  instance, shared by concurrent callers (a class opening the game together asks once). A
+  failed read is logged with `console.warn`, answered as "does not forget" and not cached, so
+  none of this can fail a page load, and only a load that creates a player waits for it. An
+  older client ignores the field, and a client that gets none (an older server, the experiment
+  off) is today's game.
+- **What is stored.** On the server, when `forgets` is sent and after the response: one row in
+  `forgetful_nets (net, day)` (migration 0014; `INSERT ... ON CONFLICT DO NOTHING`), the
+  network's hash and the UTC date, so one row per network and day however many players were
+  told, and nothing about a player; and the daily stat `save:flagged`, once per player told,
+  both arms. The check-in reads the experiment's records from that table, so the cohort is what
+  the server saw on the day, not a rule run again later on data the feature has since changed.
+  Nothing sweeps the table: it goes with the experiment. The hash is never logged and never
+  sent to a client. In the browser (`src/app/lib/saveLab.ts`): localStorage `ia:saveForgets`
+  ("1" once a bootstrap response carried `forgets`; the game never clears it, and on a
+  forgetting computer the storage is wiped with the cookie, so it lives for the sitting),
+  localStorage `ia:saveLabs` (the public ids of the players whose lab is saved on this
+  browser, the newest 20) and sessionStorage `ia:saveEntry` ("1" from a lab key opening a lab
+  until the reload that follows has loaded it). A key entry is noted only on a browser whose
+  `ia:saveForgets` is set (`switchWithLabKey` in `features/sheets/transfer.ts`), so on every
+  other network a key entry stores what it stored before this experiment and nothing more. The
+  key's words are never stored, logged, put in a toast or the address bar, or sent to GA.
+- **Active.** The save surfaces show on a page when the stored flag is set and the latest
+  bootstrap response says `arm === "treatment"` (`saveLabActive`, `game.saveLab`). When not
+  active the game looks and behaves exactly as it did before: the control arm, every other
+  network, and a server that sends no `saveLab`.
+- **Saved.** The lab on screen counts as saved on this browser when the child passed the
+  type-back check for it, or this browser entered it with a lab key. It is remembered per
+  player id.
+- **What the child sees**, when active:
+  1. *The door* (the welcome sheet of a new player, `AboutSheet.tsx`): an amber notice at the
+     top, "This computer may forget your lab when you sign out. A lab key brings it back.", and
+     two full-width buttons: "Have a lab key?" (the four-word entry) and "Start a new lab"
+     (what "Start mixing" does). When the browser's own player has made nothing (only the
+     starters), a correct key opens the lab at once, without the "Open this lab here?"
+     confirmation; that step stays whenever the browser's own lab has discoveries.
+  2. *The pill* (`TopBar.tsx`), at viewport widths of 1024 px and up only: a key icon and
+     amber "Not saved" while the lab is not saved, green "Saved" once it is. Tapping it opens
+     the Save card. Below 1024 px the pill is not rendered and the top bar is unchanged; from
+     1024 px it has to fit beside the "at school" chip.
+  3. *The goal tip* (`features/workbench/actions.ts`): while the lab is not saved, the 25 and
+     50 goal toasts carry "This computer may forget your lab when you sign out." and one
+     button, "Save my lab", which opens the Save card. At 50 that stands in for the lab key
+     tip and its "See my key" button, for these players only. The toast and its duration are
+     those of the lab key tip; no toast stays until answered.
+  4. *The Save card* (`features/sheets/SaveLab.tsx`, the sheet `saveLab`; the word grid and
+     the entry boxes are those of `LabKey.tsx`). Not saved: step 1, "Save your lab", "Four
+     words bring this lab back, on this computer or any other.", button "Show my lab key".
+     Step 2, only after that tap (it is the existing `lab-key` request): the four words in
+     the grid, "Write them on paper. Keep them to yourself.", button "I wrote them down". Step
+     3, "Now type them": the words hidden and the entry boxes, with the button "Save my lab".
+     The button is enabled once every box holds three letters or more
+     (`labKeyReady(boxes, null)`), whether or not they are words of the list, and Enter in the
+     last box sends the same: a misspelt word (OTER for OTTER) must reach the check, or the
+     child sits before a dead button with no message and no way back to the words. The boxes
+     still mark a word that is not on the list. The check (`sameLabKey`) is made in the browser
+     against the words just shown: no request, nothing is redeemed. Right: "Saved. Next time,
+     tap 'Have a lab key?' on the first screen and type these four words." with "Done"; the lab
+     is saved and the pill turns green. Wrong, for any mismatch (a wrong word, a wrong order, a
+     misspelt word): "Not quite. Look again." with "Show my lab key", back to step 2 with the
+     same words. Opened from the green pill: "Your lab is saved under your lab key. Keep your
+     four words on paper: they are the only way back to this lab." with "Show my lab key",
+     which shows the grid as Stats does. The words are hidden again when the page is hidden or
+     the card closes, and an answer to "Show my lab key" that arrives while the page is hidden
+     (`document.hidden`) puts no word on screen, here and in Stats: the words are kept, so the
+     next tap shows them with no second request. A closing card drops the words, the boxes and
+     any error at once but keeps its step while the sheet animates out; the step is chosen
+     again when the card next opens. On a touch screen (`pointer: coarse`) the card sits at
+     the top of the screen while it is on step 3 (`typing` in `Sheet.tsx`,
+     `.sheet[data-typing]` in `app.css`), where the key entry dialog sits, clear of the
+     on-screen keyboard; with a mouse it does not move.
+  5. *Welcome back*: when this browser has just entered a lab by key, one toast after the
+     reload, "Welcome back! Your lab is here: N elements." (N is the library size; never the
+     words).
+- **The arm.** `armOf(publicId, SAVE_LAB.digit)`: treatment when the hex digit at 0-based
+  index 28 of the public id string is odd (`substr(public_id::STRING, 29, 1)` in SQL). Never
+  empty-handed splits on index 30, so the two experiments are independent. Nothing is stored.
+  A wiped browser gets a new id at each sitting, so the split is by sitting, not by child: the
+  same child can be in either arm on different days.
+- **Counting.** GA events, by name only: `save_door`, `save_card`, `save_words`,
+  `save_checked`, `save_wrong` (see "Analytics"). The daily stat `save:flagged`. The check-in
+  has a block for the experiment (see "Reading them" under "Analytics").
+- **The test's record.** One metric: of the activated new player records created on flagged
+  network-days, the share with a combining day after day 0 within 7 days, treatment minus
+  control. It is decided on the records created 2027-01-04 to 2027-01-22 and read on Sat
+  01-30: keep it on those networks at +8 points or more with 120 or more activated records in
+  each arm; below +8, remove it; with fewer than 120 in an arm, run on to the hard stop, Fri
+  2027-02-26. The first week (live from local day 2026-12-15) reads only the mechanism, on Sat
+  12-19: the share of treatment records that hold a lab key, against a bar of 30% (about 10%
+  is expected in control).
+  Two notes for that read, also on `SAVE_LAB_PLAN` in `scripts/analytics/checkin.ts`. The
+  decision of 01-30 is read only on the networks that have a `forgetful_nets` row dated
+  2026-12-15 to 2026-12-18: those were flagged on data from before the experiment and before
+  the winter break. After a 16-day break an ordinary school that started in the last school
+  week can pass the rule until its children come back, so a network first flagged in January
+  says less. The check-in's query has neither that filter nor the 01-04 to 01-22 window yet:
+  both are to be added to it before that read. And the cohort is every activated record
+  created on a flagged network and UTC day, which includes a few records created earlier that
+  day than the first flagged creation there, who were never told.
+- **Switching it off** is `SAVE_LAB.enabled` in `server/game/arm.ts` (and the test that pins
+  the shipped state in `arm.test.ts`): no rule query, and no `saveLab` in any response, so
+  each browser's surfaces go with its next page load or refresh. `SAVE_LAB_FROM` in
+  `scripts/analytics/checkin.ts` stays, so the check-in keeps its reads. **Removing it** is
+  one change: the flag, the door, the pill, the card (with the goal tip and the welcome back
+  toast), the rule (`forgetful.ts`), the table `forgetful_nets` with the index
+  `players_created_net_idx`, and the check-in block.
+- **Apply migration 0014 before the deploy.** Before it the rule's statement fails at once,
+  because it names the index, and the answer is "does not forget"; the note of a network-day
+  is skipped; and the check-in block reads "not yet readable". The first two are only logged:
+  a late migration hides the feature and never fails a page load.
+- **The public pages** (generated: `privacy()` and `teachers()` in `scripts/build-pages.ts`,
+  never edited in `public/`). Only the treatment arm is told anything, so both say "some". The
+  privacy page: "When many players have started on one network and almost none of them was
+  ever seen again, the game treats the computers there as ones that forget your player when
+  you sign out. It then tells some players there so, and offers the lab key as a way to save
+  the lab. To see whether that helps, the game keeps the scrambled address of such a network
+  together with the day; that record holds nothing about any player." (`PRIVACY_UPDATED` is
+  December 15, 2026.) The teachers page says that the lab key is shown in the game's Stats, and
+  that on school computers that forget the player when a student signs out the game tells some
+  students so and offers the key as "Save my lab".
+
 ## Analytics
 
 Two sources, used together. Neither may ever affect gameplay (failures are swallowed/logged).
@@ -849,7 +1019,24 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   minutes are heavy-tailed: with no treatment at all the two arms' means were about a fifth
   apart (16-29 Nov) while the medians agreed. The counters line reads "Second asks: N made, N
   of them used (X%), N of those for a brand-new element; N first answers kept, N of them with
-  no second ask (a slow first answer)". The cost line counts second asks as model calls, since
+  no second ask (a slow first answer)". After it comes the not saved experiment (see "Not
+  saved"): one line while `SAVE_LAB_FROM` is null or its one query fails ("Experiment: not
+  saved is not yet readable (<the error>)." until migration 0014 has made the table
+  `forgetful_nets`; the rest of the page still prints), else a block. Its records are the real
+  new players created on a network and UTC day that have a row in `forgetful_nets`, whose day 0
+  is a complete local day since `SAVE_LAB_FROM` and who combined on it, split by the digit at
+  index 28 of the public id: "Since 12-15 on N flagged networks: A control and B treatment
+  activated new records." (or "no records yet."), "Holding a lab key: x% control, y%
+  treatment (this week's bar: 30% in treatment).", "Opened again by key: a control, b
+  treatment." and "Played on a later day within 7 days: x% (a of A) control, y% (b of B)
+  treatment, difference +d points (95% interval lo to hi). Keep at +8 with 120 an arm, on
+  January records." A later day is a day with a combine among the 7 after day 0. A record has
+  those 7 days to gain one, so the shares of recent records are still rising, in both arms
+  alike. The interval is the normal approximation for two shares (`shareOfArm` into
+  `armDifference`), left out until an arm has a share between 0 and 100%. After the first
+  week the bar reads "the first week's bar was 30% in treatment". The block reads every
+  record since `SAVE_LAB_FROM`: it does not yet pick out the January records that the
+  decision is on. The cost line counts second asks as model calls, since
   `budget.llm` does not. Hedge, third and corrective calls are in neither its model calls nor
   its total, as they are in neither the OpenAI budget nor the image cap: when the 7 days have
   any (`llm:hedged` + `llm:retried` + `llm:third` + `llm:corrected`; a stat that does not exist
@@ -868,8 +1055,10 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   for every UTC day through today and `cost.image_cap_lowered`, `cost.uncounted_calls` and
   `cost.uncounted_usd`, `hedging.third`, `hedging.third_won` and `hedging.uncached_pct`, the
   day's `third`, `third_won`, `corrected` and `uncached` in `llm_by_day`, `data_checks`, which
-  is `{error}` when the checks could not be read, and under
-  `never_empty.counters` the keys `new` and `not_asked`, which was `no_time`).
+  is `{error}` when the checks could not be read, under
+  `never_empty.counters` the keys `new` and `not_asked`, which was `no_time`, and `save_lab`:
+  `networks`, each arm's `records`, `keyed`, `opened` and `later` with the two shares,
+  `later_difference`, `unread` (the error, when the records could not be read) and `plan`).
   `npm run analytics:pull` is the on-demand deep
   dive: GA4, Search Console and Bing into about a dozen JSON files under the gitignored
   `.analytics/`, for a question that needs traffic, funnel or search detail.
@@ -929,12 +1118,13 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     `code` (ApiFailure code, or `network`), `phase` (where it failed: bootstrap1 | pow |
     bootstrap2 | render), `status` (HTTP status, 0 = no response) and `online` (boolean,
     `navigator.onLine`). Share of boots that fail = `load_failed` ÷ (`app_ready` + `load_failed`).
-  - `onboarding`: the first-run welcome sheet. `action` = shown | start ("Start mixing") |
-    dismiss (Esc, backdrop, ×) | link (`target`; `lab_key` is "Have a lab key?"), with `secs`
-    open (capped at 600).
+  - `onboarding`: the first-run welcome sheet. `action` = shown | start ("Start mixing", or
+    "Start a new lab" on the door of "Not saved") | dismiss (Esc, backdrop, ×) | link
+    (`target`; `lab_key` is "Have a lab key?", also on that door), with `secs` open (capped at
+    600).
   - `first_tile`: the first tile placed this tab session, `via` = tap | drag.
   - `sheet_open`: a sheet opened, `sheet` = challenges | stats | settings | about | customSort |
-    school.
+    school | saveLab (the Save card of "Not saved").
   - `combine`: a **successful** combine, once per result. `inputs` = how many elements,
     `cached` = answered from the client's recipe cache (no request), `new` = new for this
     player. A failed attempt is `combine_failed` (`code` = ApiFailure code or `network`; `limit` = the server rule that refused, e.g.
@@ -964,6 +1154,12 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   - `school`: `action` = open (the "Your school today" chip was tapped; `sheet_open` with
     `sheet` = school fires too). The chip shows only on school networks, so this counts players
     who looked at their school's wall, against the daily stat `school:shown`.
+  - `save_door`, `save_card`, `save_words`, `save_checked`, `save_wrong` (see "Not saved"):
+    names only, no params, and only from the treatment arm on a computer that forgets its
+    player. `save_door` = the welcome sheet showed its notice and its two buttons; `save_card`
+    = the Save card was opened (`sheet_open` with `sheet` = saveLab fires too); `save_words` =
+    the four words were shown in the card; `save_checked` = the type-back check passed, so the
+    lab counts as saved on that browser; `save_wrong` = it failed. Never the words.
   - `challenge_complete_easy|hard|expert`, `element_combined` and `element_cleared` come from the
     2023 app (replaced 2026-11-06), not this code; they only appear in history.
 - **Feed.** The "fresh from the lab" feed (`recentElements`) lists the 20 newest active elements
@@ -992,6 +1188,9 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   (localStorage `ia:labKeyTip`): "Tip: a lab key opens this lab on any computer.", and a "See
   my key" button that opens Stats, where the key card is near the top (its words still show
   only after "Show my lab key"). The screen-reader announcement adds "Your lab key is in Stats."
+  On a computer that forgets its player, while the lab is not saved, the 25 and 50 goal toasts
+  carry "This computer may forget your lab when you sign out." and a "Save my lab" button
+  instead (see "Not saved"); the lab key tip of the 50 goal is then not used up.
 - **World-firsts** (`chooseCelebration`, `features/workbench/celebrate.ts`). A fixed rule: the
   full-screen "First discovery" card for the tab's first world-first of each local day (sessionStorage
   `ia:wfSeen`), for notable names and for epic and legendary finds; an inline gold `first` toast
@@ -1013,6 +1212,15 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   browser reports a wall element they do not have (the E2E env sets `SCHOOL_MIN_FLEET=1`,
   since every test shares one address); `e2e/layout.spec.ts` also fits the top bar on a
   360 px phone with the chip showing.
+  `e2e/save-lab.spec.ts` is "Not saved": the e2e server never flags the test network, so each
+  test rewrites the bootstrap answers to say `saveLab: {arm, forgets}`. Treatment gets the
+  door, the pill from 1024 px and the Save card (an answer on a hidden page shows no word, a
+  closing card keeps its step, the right words in the wrong order and a misspelt word that is
+  not on the list both get "Not quite. Look again.", the right words save the lab), then a
+  fresh browser opens the lab at the door with no confirm step and gets the welcome back; on
+  every device the 25 goal toast opens the card, which sits at the top of a touch screen while
+  its boxes are up; control on the same computer is today's game; and the bar holds the pill
+  beside the school chip.
 - Mock sort hooks (`server/ai/mock.ts`, AI_MODE=mock): a rank prompt or a group containing
   `mock unavailable` throws `AiUnavailable` (503), `mock slow` answers after 2.5 s, and
   `mock partial` sends every third element to `retry`. Live Jev is checked only by the manual

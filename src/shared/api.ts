@@ -161,6 +161,14 @@ export interface BootstrapResponse {
    * player's local day (server/game/school.ts). `players`: alchemists who combined on it today.
    */
   school?: { players: number };
+  /**
+   * "Not saved" (server/game/forgetful.ts, SAVE_LAB in server/game/arm.ts). `arm`: this player's
+   * arm of the experiment, on every response while it runs. `forgets`: only on the response of the
+   * request that created the player, when its network is one whose computers forget the player
+   * when the child signs out. Both arms get it: the client keeps it for the browser and shows the
+   * save prompts only in the treatment arm. Absent on older servers and when the experiment is off.
+   */
+  saveLab?: { arm: "control" | "treatment"; forgets?: true };
 }
 
 /**

@@ -1,13 +1,15 @@
-// Top bar: wordmark (→ About), the school chip (school networks only), daily-challenge chip,
+// Top bar: wordmark (→ About), the save pill ("Not saved": computers that forget the player,
+// treatment arm, from 1024 px), the school chip (school networks only), daily-challenge chip,
 // stats chip, settings.
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import type { Tier } from "../../../shared/api.ts";
 import { track } from "../../lib/analytics.ts";
 import { formatCount, goalProgress, nextMilestone } from "../../lib/format.ts";
-import { useGame } from "../../state/game.ts";
+import { useMediaQuery } from "../../lib/hooks.ts";
+import { saveActive, useGame } from "../../state/game.ts";
 import { openSheet } from "../../state/ui.ts";
-import { FlameIcon, LogoMark, SchoolIcon, SettingsIcon, SparkleIcon } from "../../components/Icons.tsx";
+import { FlameIcon, KeyIcon, LogoMark, SchoolIcon, SettingsIcon, SparkleIcon } from "../../components/Icons.tsx";
 import { schoolChipLabel, whoIsMixing } from "../sheets/schoolCopy.ts";
 
 const TIERS: Tier[] = ["easy", "hard", "expert"];
@@ -173,6 +175,34 @@ function SchoolChip() {
   );
 }
 
+/**
+ * "Not saved" (lib/saveLab.ts): a key and "Not saved" in amber until the lab key has been typed
+ * back on this browser (or opened the lab here), then "Saved" in green. Opens the Save card.
+ * Only while the feature is active, and only from 1024 px: a narrower bar is full, so there the
+ * pill is not rendered at all (styles/save.css hides it too, while a window is being resized).
+ */
+function SavePill() {
+  const active = useGame(saveActive);
+  const saved = useGame((s) => s.saveLab.saved);
+  const roomy = useMediaQuery("(min-width: 1024px)");
+  if (!active || !roomy) return null;
+  return (
+    <button
+      type="button"
+      className="pill-hit save-pill"
+      aria-label={saved ? "Saved: see your lab key" : "Not saved: save your lab"}
+      data-testid="save-pill"
+      data-saved={saved ? "" : undefined}
+      onClick={() => openSheet("saveLab")}
+    >
+      <span className="pill">
+        <KeyIcon size={15} />
+        {saved ? "Saved" : "Not saved"}
+      </span>
+    </button>
+  );
+}
+
 export function TopBar() {
   const school = useGame((s) => s.school !== null);
   return (
@@ -200,6 +230,7 @@ export function TopBar() {
         </button>
       </h1>
       <span className="flex-1" />
+      <SavePill />
       <SchoolChip />
       <ChallengeChip />
       <StatsChip />

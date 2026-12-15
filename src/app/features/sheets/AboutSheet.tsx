@@ -1,12 +1,15 @@
 // About + first-run onboarding: how to play (with the ghost-hand demo), the heritage
-// badge, credits and the story link.
+// badge, credits and the story link. On a computer that forgets its player the welcome opens
+// with the door of "Not saved" (lib/saveLab.ts): the notice, the way back in and a new lab.
 import { Dialog } from "radix-ui";
 import { useEffect, useRef } from "react";
 import { track } from "../../lib/analytics.ts";
+import { SAVE_COPY } from "../../lib/saveLab.ts";
+import { saveActive, useGame } from "../../state/game.ts";
 import { openSheet, useUi } from "../../state/ui.ts";
 import { KEYS, writeString } from "../../lib/storage.ts";
 import { GhostDemo } from "../../components/GhostDemo.tsx";
-import { ExternalIcon, LogoMark } from "../../components/Icons.tsx";
+import { ExternalIcon, KeyIcon, LogoMark } from "../../components/Icons.tsx";
 import { LEARN_MORE_URL, LITTLE_ALCHEMY_URL, ORIGIN_BADGE, ORIGIN_BADGE_TITLE } from "../../content.ts";
 import { LabKeyEntry } from "./LabKey.tsx";
 import { Sheet } from "./Sheet.tsx";
@@ -36,6 +39,8 @@ export function HeritageBadge() {
 
 export default function AboutSheet({ open }: { open: boolean }) {
   const onboarding = useUi((s) => s.onboarding);
+  // The door: the welcome of a new player on a computer that forgets it, treatment arm only.
+  const door = useGame(saveActive) && onboarding;
   // Onboarding funnel (analytics only): when the welcome sheet appeared and how it was left.
   const shownAt = useRef(0);
   const closeVia = useRef<"start" | "dismiss">("dismiss");
@@ -45,6 +50,9 @@ export default function AboutSheet({ open }: { open: boolean }) {
     closeVia.current = "dismiss";
     track("onboarding", { action: "shown" });
   }, [open, onboarding]);
+  useEffect(() => {
+    if (open && door) track("save_door");
+  }, [open, door]);
   /** Whole seconds the welcome sheet has been open, capped at 10 minutes. */
   const secs = () => Math.min(600, Math.round((Date.now() - shownAt.current) / 1000));
   const onLink = (target: string) => () => {
@@ -70,7 +78,8 @@ export default function AboutSheet({ open }: { open: boolean }) {
       description="How to play Infinite Alchemy."
       testId={onboarding ? "onboarding" : "about-sheet"}
       headerExtra={
-        onboarding && (
+        onboarding &&
+        !door && (
           // From 640 px the title line has room for the way back in, so it is on screen the moment
           // the welcome opens. On a phone the title fills its line: the link under the button stays.
           <LabKeyEntry
@@ -80,6 +89,25 @@ export default function AboutSheet({ open }: { open: boolean }) {
         )
       }
     >
+      {door && (
+        // Before anything else: a child who was here before has a lab to get back, and it is one
+        // tap away. With only the starters on this browser a right key opens that lab at once.
+        <div className="mb-5" data-testid="save-door">
+          <p className="save-notice" data-testid="save-notice">
+            <KeyIcon size={18} />
+            <span>{SAVE_COPY.notice}</span>
+          </p>
+          <div className="mt-3 flex flex-col gap-2">
+            <LabKeyEntry className="btn btn-quiet w-full" onOpen={onLink("lab_key")} atOnce />
+            {/* The same start as the button under the steps: closeVia is set before the sheet closes. */}
+            <Dialog.Close asChild>
+              <button type="button" className="btn btn-primary w-full" data-testid="save-door-start" onClick={() => (closeVia.current = "start")}>
+                Start a new lab
+              </button>
+            </Dialog.Close>
+          </div>
+        </div>
+      )}
       <HeritageBadge />
       <p className="mt-3 text-[15px]">Start with five elements. Combine them into anything at all: steam, a volcano, Isaac Newton, a time machine.</p>
       <GhostDemo className="mt-4" />
@@ -122,9 +150,10 @@ export default function AboutSheet({ open }: { open: boolean }) {
           {onboarding ? "Start mixing" : "Back to the workbench"}
         </button>
       </Dialog.Close>
-      {onboarding && (
+      {onboarding && !door && (
         // A returning player on a computer that forgot them (or a new one): the way back in.
-        // Phones only; from 640 px it is in the title line (headerExtra above).
+        // Phones only; from 640 px it is in the title line (headerExtra above). The door has its
+        // own, full width, at the top.
         <div className="mt-1 flex justify-center min-[640px]:hidden">
           <LabKeyEntry
             className="inline-flex h-11 items-center px-3 text-[14px] font-semibold text-accent underline-offset-2 hover:underline"

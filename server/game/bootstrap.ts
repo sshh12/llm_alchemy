@@ -9,8 +9,10 @@ import { checkPowSolution, issuePow, recordPowIssued, recordPowRedeemed, verifyP
 import { BUDGETS, LIMITS, bumpStat, enforce } from "../ratelimit.ts";
 import { encodeSession, sessionCookie, sessionPlayer, type PlayerRow } from "../session.ts";
 import { classifyUserAgent } from "../ua.ts";
+import { SAVE_LAB, armOf } from "./arm.ts";
 import { challengeStats, dailyChallenge, resolveDay } from "./challenges.ts";
 import { toElementDTO, toLibraryEntry } from "./dto.ts";
+import { forgetsFor, noteForgetful } from "./forgetful.ts";
 import {
   claimLegacyPlayer,
   countFirsts,
@@ -139,12 +141,17 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
   // A refresh never creates a player (the client never solves PoW for one), so it gets no
   // challenge either: one would count as issued in the PoW funnel and never be redeemed.
   if (!player && body.refresh) throw errors.unauthorized();
-  player ??= await createWithPow(
-    body.pow,
-    ip,
-    { acq: body.acq, uaClass: classifyUserAgent(req.headers.get("user-agent")), touch: body.hint?.touch },
-    context,
-  );
+  /** Whether this request created the player: only then is the network asked whether it forgets ("Not saved"). */
+  let created = false;
+  if (!player) {
+    player = await createWithPow(
+      body.pow,
+      ip,
+      { acq: body.acq, uaClass: classifyUserAgent(req.headers.get("user-agent")), touch: body.hint?.touch },
+      context,
+    );
+    created = true;
+  }
 
   let legacyImport: BootstrapResponse["legacyImport"];
   if (body.legacy) {
@@ -171,7 +178,9 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
   };
   // "Your school today" (server/game/school.ts): the day's row keeps the request's network, and
   // `school` is set when that network counts as a school today (cached a minute; never throws).
-  const [lib, firsts, known, challenge, chStats, recent, school] = await Promise.all([
+  // "Not saved" (server/game/forgetful.ts): `forgets` is asked only for a player this request
+  // created (cached ten minutes per network; never throws, and false while the experiment is off).
+  const [lib, firsts, known, challenge, chStats, recent, school, forgets] = await Promise.all([
     libraryWithStarters(),
     countFirsts(playerId),
     knownCount(),
@@ -187,6 +196,7 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     challengeStats(playerId, today),
     recentElements(),
     schoolFor(today, ip),
+    created ? forgetsFor(ip) : false,
     touchPlayer(playerId, today, { standalone: body.hint?.standalone, entry: body.hint?.entry, net: ip, ...(body.refresh ? { refresh: true } : {}) }),
   ]);
 
@@ -205,6 +215,8 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     recent: recent.map(toElementDTO),
     ...(legacyImport ? { legacyImport } : {}),
     ...(school ? { school } : {}),
+    // The arm is a pure function of the id, sent on every response while the experiment runs.
+    ...(SAVE_LAB.enabled ? { saveLab: { arm: armOf(player.public_id, SAVE_LAB.digit), ...(forgets ? { forgets: true as const } : {}) } } : {}),
   };
   if (!body.refresh) {
     // After the response: the daily stat for a load that showed the chip, and the lazy sweep of
@@ -212,5 +224,8 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     if (school) afterResponse(context, bumpStat("school:shown"));
     afterResponse(context, sweepOldNets());
   }
+  // After the response too: the network-day and the daily stat of a player told its network
+  // forgets (never throws). A refresh never creates a player, so it never gets here.
+  if (forgets) afterResponse(context, noteForgetful(ip));
   return json(response, { headers: { "set-cookie": sessionCookie(req, encodeSession(playerId, player.session_version)) } });
 }

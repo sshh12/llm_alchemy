@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { NEVER_EMPTY, armOf } from "../../server/game/arm.ts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { NEVER_EMPTY, SAVE_LAB, armOf } from "../../server/game/arm.ts";
 import {
   addDays,
   type ArmDay0,
@@ -25,8 +25,11 @@ import {
   type Raw,
   render,
   reportDays,
+  SAVE_LAB_FROM,
+  type SaveLabArm,
   schoolDays,
   schoolDaysLeft,
+  shareOfArm,
   weekOf,
 } from "./checkin.ts";
 
@@ -34,6 +37,8 @@ const DAY = 86_400_000;
 const at = (iso: string) => Date.parse(iso);
 /** Whether never empty-handed ships switched on, read before any test sets the flag. */
 const SHIPPED_ON = NEVER_EMPTY.enabled;
+/** The same for not saved. */
+const SAVE_SHIPPED_ON = SAVE_LAB.enabled;
 
 describe("days and weeks", () => {
   it("labels school days: weekdays outside the listed closures", () => {
@@ -355,10 +360,13 @@ describe("the page", () => {
       "Function calls (database count): 69,330 this billing period (11-26 to 12-25) through 12-08, on course for about 0.14 million (7% of 2,000,000).",
       "Lab key, last 7 days: none yet.",
       "Your school today, last 7 days: none yet.",
-      // The data of this page has no start day for the experiment; its own block is tested below.
+      // The data of this page has no start day for either experiment; their blocks are tested below.
       SHIPPED_ON
         ? "Experiment: never empty-handed is switched on, but NEVER_EMPTY_FROM in scripts/analytics/checkin.ts is not set."
         : "Experiment: never empty-handed is built and switched off.",
+      SAVE_SHIPPED_ON
+        ? "Experiment: not saved is switched on, but SAVE_LAB_FROM in scripts/analytics/checkin.ts is not set."
+        : "Experiment: not saved is built and switched off.",
       "",
       "Note: Wed 11-18 had 40 active players, 33% of the school days around it. If schools were closed, add it to CLOSURES in scripts/analytics/checkin.ts.",
       "Note: Failed model calls through 12-03 are derived: calls minus new recipes minus fizzles.",
@@ -645,16 +653,21 @@ describe("the queries", () => {
     const db = { query: async (sql: string) => (asked.push(sql), { rows: [] }) };
     const out = await collect(db as never, "alchemy", [], "2026-12-08");
     const columns = asked.map(returned);
-    // Never empty-handed adds its two queries once it has a start day; the data checks are one.
-    expect(columns).toHaveLength(NEVER_EMPTY_FROM === null ? 11 : 13);
+    // Never empty-handed adds its two queries once it has a start day, and not saved its one; the data checks are one.
+    expect(columns).toHaveLength(11 + (NEVER_EMPTY_FROM === null ? 0 : 2) + (SAVE_LAB_FROM === null ? 0 : 1));
     expect(columns.filter((c) => c === "" || identifier.test(c))).toEqual([]);
     expect(returned("WITH c AS (SELECT 1) SELECT day, p.public_id, count(*) AS n FROM c")).toMatch(identifier); // the check can see one
     // Counter keys of per-player and per-address rules hold player ids and IP hashes: only the daily stats and the global budgets are read.
     expect(asked.find((sql) => sql.includes(".counters"))).toMatch(/ WHERE key LIKE 'stat:%' OR key LIKE 'rl:budget\.%'$/);
     expect(out.neverEmpty?.from ?? null).toBe(NEVER_EMPTY_FROM);
-    const none = await collect(db as never, "alchemy", [], "2026-12-08", null);
+    expect(out.saveLab?.from ?? null).toBe(SAVE_LAB_FROM);
+    const none = await collect(db as never, "alchemy", [], "2026-12-08", null, null);
     expect(none.neverEmpty).toBeNull();
+    expect(none.saveLab).toBeNull();
     expect(asked).toHaveLength(columns.length + 11);
+    // With the start day of not saved alone, its one query is the twelfth.
+    await collect(db as never, "alchemy", [], "2026-12-08", null, "2026-12-15");
+    expect(asked).toHaveLength(columns.length + 11 + 12);
   });
 
   it("count moves to a fresh browser from players.switched_away_at, by UTC day", async () => {
@@ -671,8 +684,9 @@ describe("the queries", () => {
   it("count the labs a key opened from players.lab_key_used_at, by the UTC day of the last use", async () => {
     const asked: string[] = [];
     const db = { query: async (sql: string) => (asked.push(sql), { rows: [] }) };
-    const out = await collect(db as never, "alchemy", [], "2026-12-08", null);
+    const out = await collect(db as never, "alchemy", [], "2026-12-08", null, null);
     expect(out.keyLabs).toEqual([]);
+    // Not saved reads the column too, in its own query: it is left out here.
     const mine = asked.filter((s) => s.includes("lab_key_used_at"));
     expect(mine).toHaveLength(1);
     // One row per day, a count of labs: a lab has one last use, so it is in one day.
@@ -711,9 +725,9 @@ describe("the queries", () => {
       },
     });
     const db = failing("AS challenge_gaps");
-    const out = await collect(db as never, "alchemy", [], "2026-12-08", "2026-12-04");
+    const out = await collect(db as never, "alchemy", [], "2026-12-08", "2026-12-04", "2026-12-15");
     expect(out.dataChecks).toEqual({ error: "canceling statement due to statement timeout" });
-    expect(db.asked).toHaveLength(13); // the two queries after it still ran
+    expect(db.asked).toHaveLength(14); // the three queries after it still ran
     const c = build({ ...out, ga: null, gaNote: null }, at("2026-12-09T15:00:00Z"), { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 });
     expect(c.data_checks).toEqual({ error: "canceling statement due to statement timeout" });
     const page = render(c).split("\n");
@@ -750,7 +764,7 @@ describe("the queries", () => {
   it("read never empty-handed by arm once it has a start day, still as aggregates", async () => {
     const asked: { sql: string; params: unknown[] }[] = [];
     const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: [] }) };
-    const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-08", "2026-12-04");
+    const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-08", "2026-12-04", null);
     expect(asked).toHaveLength(13);
     expect(asked.map((a) => returned(a.sql)).filter((c) => c === "" || identifier.test(c))).toEqual([]);
     const mine = asked.slice(-2);
@@ -767,6 +781,102 @@ describe("the queries", () => {
         expect([d, armOf(id, NEVER_EMPTY.digit)]).toEqual([d, odd.includes(d) ? "treatment" : "control"]);
       }
     }
+  });
+
+  it("have a start day for not saved whenever it ships switched on", () => {
+    // The flag and the day are set together (server/game/arm.ts); the day stays once it is off again.
+    expect(SAVE_SHIPPED_ON && SAVE_LAB_FROM === null).toBe(false);
+    expect(SAVE_LAB_FROM ?? "2026-12-15").toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("read not saved in one statement: the records of flagged network-days by arm, and the flagged networks", async () => {
+    const asked: { sql: string; params: unknown[] }[] = [];
+    const rows = [
+      { networks: 5, arm: "control", records: 150, keyed: 15, opened: 2, later: 6 },
+      { networks: 5, arm: "treatment", records: 160, keyed: 56, opened: 20, later: 28 },
+    ];
+    const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: sql.includes(".forgetful_nets") ? rows : [] }) };
+    const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-17", null, "2026-12-15");
+    expect(asked).toHaveLength(12);
+    const mine = asked.filter((a) => a.sql.includes(".forgetful_nets"));
+    expect(mine).toHaveLength(1);
+    const { sql, params } = mine[0]!;
+    expect(params).toEqual([["internal-id"], "2026-12-15", "2026-12-17"]);
+    expect(out.saveLab).toEqual({
+      from: "2026-12-15",
+      networks: 5,
+      arms: [
+        { arm: "control", records: 150, keyed: 15, opened: 2, later: 6 },
+        { arm: "treatment", records: 160, keyed: 56, opened: 20, later: 28 },
+      ],
+    });
+    // Counts only: no player id, public id, IP hash or key.
+    expect(returned(sql)).toBe("n.networks::INT4 AS networks, a.arm, a.records::INT4 AS records, a.keyed::INT4 AS keyed, a.opened::INT4 AS opened, a.later::INT4 AS later");
+    expect(returned(sql)).not.toMatch(identifier);
+    // The records: created on a flagged network and UTC day, real and not legacy, with day 0 in
+    // the span, a new player by the page's cohort rule, who combined on day 0.
+    expect(sql).toContain("p.created_ip_hash = f.net AND (p.created_at AT TIME ZONE 'UTC')::DATE = f.day");
+    expect(sql).toMatch(/WHERE p\.legacy_user_id IS NULL AND coalesce\(p\.acq_ua_class, ''\) <> 'bot' AND p\.switched_away_at IS NULL AND NOT \(p\.public_id::STRING = ANY\(\$1::STRING\[\]\)\)/);
+    expect(sql).toContain("HAVING min(d.day) >= $2::DATE AND min(d.day) <= $3::DATE AND p.created_at >= min(d.day)::TIMESTAMPTZ - INTERVAL '2 days'");
+    expect(sql).toContain("JOIN alchemy.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0");
+    expect(sql).toContain("WHERE d0.combines > 0");
+    // Of a lab key, only whether the record has one and whether it was ever used.
+    expect(sql).toContain("p.lab_key IS NOT NULL AS keyed, p.lab_key_used_at IS NOT NULL AS opened");
+    // A later day has a combine, comes after day 0 and is one of the 7 days after it.
+    expect(sql).toContain("x.combines > 0 AND x.day > c.day0 AND x.day <= c.day0 + 7) AS later");
+    // The networks are counted in a SELECT of their own (beside a percentile, count(DISTINCT)
+    // returns the row count on this database), and the arms hang on its one row.
+    expect(sql).toContain("SELECT count(DISTINCT net) AS networks FROM alchemy.forgetful_nets WHERE day >= $2::DATE");
+    expect(sql.match(/count\(DISTINCT /g)).toHaveLength(1);
+    expect(sql).not.toMatch(/percentile/);
+    expect(sql).toMatch(/FROM n LEFT JOIN a ON true ORDER BY 2$/);
+    // The SQL splits players exactly as the server does (armOf): the same digit, the same odd values.
+    const rule = /substr\(p\.public_id::STRING, (\d+), 1\) IN \(([^)]*)\) THEN 'treatment' ELSE 'control'/.exec(sql);
+    expect(Number(rule?.[1])).toBe(SAVE_LAB.digit + 1); // substr counts from 1
+    const odd = rule![2]!.split(",").map((x) => x.trim().replaceAll("'", ""));
+    for (const d of "0123456789abcdef") {
+      const id = "00000000-0000-4000-8000-000000000000".slice(0, SAVE_LAB.digit) + d + "0".repeat(35 - SAVE_LAB.digit);
+      expect(id).toHaveLength(36);
+      expect([d, armOf(id, SAVE_LAB.digit)]).toEqual([d, odd.includes(d) ? "treatment" : "control"]);
+    }
+    // Not the digit of never empty-handed: the two experiments split players independently.
+    expect(SAVE_LAB.digit).not.toBe(NEVER_EMPTY.digit);
+  });
+
+  it("read the flagged networks of not saved before it has a record: the one row has no arm", async () => {
+    const noArm = { networks: 3, arm: null, records: null, keyed: null, opened: null, later: null };
+    const db = { query: async (sql: string) => ({ rows: sql.includes(".forgetful_nets") ? [noArm] : [] }) };
+    const out = await collect(db as never, "alchemy", [], "2026-12-13", null, "2026-12-15");
+    expect(out.saveLab).toEqual({ from: "2026-12-15", networks: 3, arms: [] });
+  });
+
+  it("keep the page when the table of not saved is missing: its line says it is not yet readable", async () => {
+    const asked: string[] = [];
+    const failing = (marker: string, message: string) => ({
+      query: async (sql: string) => {
+        asked.push(sql);
+        if (sql.includes(marker)) throw new Error(message);
+        return { rows: [] };
+      },
+    });
+    const missing = 'relation "alchemy.forgetful_nets" does not exist';
+    const out = await collect(failing(".forgetful_nets", missing) as never, "alchemy", [], "2026-12-13", "2026-12-07", "2026-12-15");
+    expect(asked).toHaveLength(14); // every other query ran
+    expect(out.saveLab).toEqual({ from: "2026-12-15", error: missing });
+    expect(out.neverEmpty).toEqual({ from: "2026-12-07", yield: [], day0: [] });
+    const opts = { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 };
+    const now = at("2026-12-15T03:00:00Z");
+    const c = build({ ...out, ga: null, gaNote: null }, now, opts);
+    expect(c.save_lab).toMatchObject({ from: "2026-12-15", unread: missing, networks: null, control: null, treatment: null, later_difference: null });
+    // One line of its own after the never empty-handed block; the page above it is as it was.
+    const page = render(c).split("\n");
+    expect(page.slice(-2)).toEqual(["", `Experiment: not saved is not yet readable (${missing}).`]);
+    expect(page.at(-3)).toMatch(/^ {2}\S/); // the last line of that block
+    const before = render(build({ ...out, saveLab: null, ga: null, gaNote: null }, now, opts)).split("\n");
+    expect(page.slice(0, -1)).toEqual(before.slice(0, -1));
+    // Any error of that one query reads the same way, in one line.
+    const slow = await collect(failing(".forgetful_nets", "canceling statement due to\n  statement timeout ") as never, "alchemy", [], "2026-12-13", null, "2026-12-15");
+    expect(slow.saveLab).toEqual({ from: "2026-12-15", error: "canceling statement due to statement timeout" });
   });
 });
 
@@ -801,10 +911,10 @@ describe("never empty-handed and the lab key", () => {
       { key: `rl:budget.llm:all:${index("2026-12-08")}`, count: 10_000 },
     ],
   };
-  /** The experiment's lines: from its title to the next blank line. */
+  /** The experiment's lines: from its title to the next blank line or the next experiment. */
   const block = (page: string[]) => {
-    const from = page.findIndex((l) => l.startsWith("Experiment:"));
-    const end = page.indexOf("", from);
+    const from = page.findIndex((l) => l.startsWith("Experiment: never empty-handed"));
+    const end = page.findIndex((l, i) => i > from && (l === "" || l.startsWith("Experiment:")));
     return page.slice(from, end === -1 ? undefined : end);
   };
 
@@ -962,6 +1072,175 @@ describe("never empty-handed and the lab key", () => {
     const i = page.indexOf(line(week)!);
     expect(page[i - 1]).toMatch(/^Lab key, last 7 days: /);
     expect(page[i + 1]).toMatch(/^Experiment: /);
+  });
+});
+
+describe("not saved", () => {
+  // Friday 2026-12-18, 15:00 UTC: local days are complete through Thursday 12-17.
+  const now = at("2026-12-18T15:00:00Z");
+  const opts = { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 };
+  const lines = (page: string) => page.split("\n").map((l) => l.replace(/\s+/g, " ").trim());
+  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], switches: [], keyLabs: [], neverEmpty: null, ga: null, gaNote: null };
+  const arms: SaveLabArm[] = [
+    { arm: "control", records: 150, keyed: 15, opened: 2, later: 6 },
+    { arm: "treatment", records: 160, keyed: 56, opened: 20, later: 28 },
+  ];
+  const withArms = (networks: number, ...rows: SaveLabArm[]): Raw => ({ ...empty, saveLab: { from: "2026-12-15", networks, arms: rows } });
+  const running = withArms(5, ...arms);
+  const TITLE = "Experiment: not saved (computers that forget the player; decided on records of 01-04 to 01-22, read Sat 01-30; hard stop 2027-02-26)";
+  /** The experiment's lines: from its title to the next blank line. */
+  const block = (page: string[]) => {
+    const from = page.findIndex((l) => l.startsWith("Experiment: not saved"));
+    const end = page.indexOf("", from);
+    return page.slice(from, end === -1 ? undefined : end);
+  };
+  const blockOf = (raw: Raw, nowMs = now) => block(lines(render(build(raw, nowMs, opts))));
+
+  // Not saved is on and never empty-handed off, whatever they ship as: a test of the other state sets it.
+  beforeEach(() => {
+    SAVE_LAB.enabled = true;
+    NEVER_EMPTY.enabled = false;
+  });
+  afterEach(() => {
+    SAVE_LAB.enabled = SAVE_SHIPPED_ON;
+    NEVER_EMPTY.enabled = SHIPPED_ON;
+  });
+
+  it("reads a share of an arm's records as a mean with its spread, for the difference of two arms", () => {
+    // 6 of 150 records: each counts 100 or 0, so the mean is 4 and the spread is what stddev gives.
+    const control = shareOfArm("control", 6, 150);
+    expect(control).toEqual({ arm: "control", players: 150, mean: expect.closeTo(4, 10), sd: expect.closeTo(100 * Math.sqrt((0.04 * 0.96 * 150) / 149), 10) });
+    expect(shareOfArm("treatment", 0, 0)).toEqual({ arm: "treatment", players: 0, mean: null, sd: null }); // no records, no share
+    expect(shareOfArm("treatment", 1, 1)).toEqual({ arm: "treatment", players: 1, mean: 100, sd: null }); // one record has no spread
+    expect(shareOfArm("treatment", 0, 40)).toEqual({ arm: "treatment", players: 40, mean: 0, sd: 0 });
+    // The interval of two shares: 1.96 × √(p₁q₁ / (n₁ − 1) + p₂q₂ / (n₂ − 1)), in points.
+    const gap = armDifference(control, shareOfArm("treatment", 28, 160))!;
+    expect(gap.diff).toBeCloseTo(13.5, 10);
+    const half = 100 * 1.96 * Math.sqrt((0.04 * 0.96) / 149 + (0.175 * 0.825) / 159);
+    expect(half).toBeCloseTo(6.692, 3);
+    expect([gap.low, gap.high]).toEqual([expect.closeTo(13.5 - half, 10), expect.closeTo(13.5 + half, 10)]);
+  });
+
+  it("builds the numbers of both arms, the difference and the experiment's record", () => {
+    const c = build(running, now, opts);
+    expect(c.save_lab).toEqual({
+      enabled: true,
+      from: "2026-12-15",
+      unread: null,
+      networks: 5,
+      control: { records: 150, keyed: 15, keyed_pct: 10, opened: 2, later: 6, later_pct: 4 },
+      treatment: { records: 160, keyed: 56, keyed_pct: 35, opened: 20, later: 28, later_pct: 17.5 },
+      later_difference: { diff: expect.closeTo(13.5, 6), low: expect.closeTo(6.808, 3), high: expect.closeTo(20.192, 3) },
+      plan: { keyRead: "2026-12-19", keyBarPct: 30, decidedFrom: "2027-01-04", decidedTo: "2027-01-22", read: "2027-01-30", keepPoints: 8, minRecords: 120, hardStop: "2027-02-26" },
+    });
+    // An arm with no row has no records, and no share.
+    const one = build(withArms(2, { arm: "treatment", records: 3, keyed: 1, opened: 0, later: 0 }), now, opts).save_lab;
+    expect(one.control).toEqual({ records: 0, keyed: 0, keyed_pct: null, opened: 0, later: 0, later_pct: null });
+    expect(one.treatment).toEqual({ records: 3, keyed: 1, keyed_pct: 33.3, opened: 0, later: 0, later_pct: 0 });
+    expect(one.later_difference).toBeNull();
+    // While it has no start day, or could not be read, there are no numbers.
+    expect(build(empty, now, opts).save_lab).toMatchObject({ from: null, unread: null, networks: null, control: null, treatment: null, later_difference: null });
+    const unread = build({ ...empty, saveLab: { from: "2026-12-15", error: "no such table" } }, now, opts).save_lab;
+    expect(unread).toMatchObject({ from: "2026-12-15", unread: "no such table", networks: null, control: null, treatment: null, later_difference: null });
+  });
+
+  it("prints the block: the records, the lab keys, the labs opened again and the later days by arm", () => {
+    expect(blockOf(running)).toEqual([
+      TITLE,
+      "Since 12-15 on 5 flagged networks: 150 control and 160 treatment activated new records.",
+      "Holding a lab key: 10.0% control, 35.0% treatment (this week's bar: 30% in treatment).",
+      "Opened again by key: 2 control, 20 treatment.",
+      "Played on a later day within 7 days: 4.0% (6 of 150) control, 17.5% (28 of 160) treatment, difference +13.5 points (95% interval +6.8 to +20.2). Keep at +8 with 120 an arm, on January records.",
+    ]);
+    // Its own block after the one line of never empty-handed, which has no start day here.
+    const page = render(build(running, now, opts)).split("\n");
+    const title = page.indexOf(TITLE);
+    expect(page.slice(title - 3, title)).toEqual(["Your school today, last 7 days: none yet.", "Experiment: never empty-handed is built and switched off.", ""]);
+    expect(page[title + 1]).toBe("  Since 12-15 on 5 flagged networks: 150 control and 160 treatment activated new records.");
+    expect(page).toHaveLength(title + 5); // the block ends the page
+    // Thousands get their comma, and a difference below zero its sign.
+    const worse = withArms(1, { arm: "control", records: 1_200, keyed: 120, opened: 0, later: 120 }, { arm: "treatment", records: 1_000, keyed: 300, opened: 31, later: 50 });
+    expect(blockOf(worse).slice(1)).toEqual([
+      "Since 12-15 on 1 flagged network: 1,200 control and 1,000 treatment activated new records.",
+      "Holding a lab key: 10.0% control, 30.0% treatment (this week's bar: 30% in treatment).",
+      "Opened again by key: 0 control, 31 treatment.",
+      "Played on a later day within 7 days: 10.0% (120 of 1,200) control, 5.0% (50 of 1,000) treatment, difference -5.0 points (95% interval -7.2 to -2.8). Keep at +8 with 120 an arm, on January records.",
+    ]);
+  });
+
+  it("stands apart from the never empty-handed block, each after a blank line", () => {
+    const both: Raw = { ...running, neverEmpty: { from: "2026-12-07", yield: [], day0: [] } };
+    const page = render(build(both, now, opts)).split("\n");
+    const first = page.findIndex((l) => l.startsWith("Experiment: never empty-handed (stop"));
+    const second = page.indexOf(TITLE);
+    expect(page[first - 1]).toBe("");
+    expect(page.slice(second - 2, second)).toEqual(["  It is switched off now (NEVER_EMPTY.enabled in server/game/arm.ts).", ""]);
+    // One line of not saved after that block stands alone too, and before the notes.
+    const unread: Raw = { ...both, saveLab: { from: "2026-12-15", error: "no such table" }, gaNote: "No Google key, so the two GA rows are left out." };
+    expect(render(build(unread, now, opts)).split("\n").slice(-5)).toEqual([
+      "  It is switched off now (NEVER_EMPTY.enabled in server/game/arm.ts).",
+      "",
+      "Experiment: not saved is not yet readable (no such table).",
+      "",
+      "Note: No Google key, so the two GA rows are left out.",
+    ]);
+    // While neither has more than a line, both join the list.
+    const neither = render(build({ ...empty, saveLab: { from: "2026-12-15", error: "no such table" } }, now, opts)).split("\n");
+    expect(neither.slice(-3)).toEqual([
+      "Your school today, last 7 days: none yet.",
+      "Experiment: never empty-handed is built and switched off.",
+      "Experiment: not saved is not yet readable (no such table).",
+    ]);
+  });
+
+  it("says so while there is no record yet, with the networks flagged so far", () => {
+    expect(blockOf(withArms(0))).toEqual([TITLE, "Since 12-15 on 0 flagged networks: no records yet."]);
+    expect(blockOf(withArms(3))).toEqual([TITLE, "Since 12-15 on 3 flagged networks: no records yet."]);
+    // Rows that count nothing are no record either.
+    expect(blockOf(withArms(1, { arm: "control", records: 0, keyed: 0, opened: 0, later: 0 }))).toEqual([TITLE, "Since 12-15 on 1 flagged network: no records yet."]);
+  });
+
+  it("leaves the difference out until an arm has a share between 0 and 100%", () => {
+    const tail = (raw: Raw) => blockOf(raw).at(-1);
+    // One arm alone: the other has no share at all.
+    expect(blockOf(withArms(2, { arm: "treatment", records: 3, keyed: 1, opened: 0, later: 0 })).slice(1)).toEqual([
+      "Since 12-15 on 2 flagged networks: 0 control and 3 treatment activated new records.",
+      "Holding a lab key: - control, 33.3% treatment (this week's bar: 30% in treatment).",
+      "Opened again by key: 0 control, 0 treatment.",
+      "Played on a later day within 7 days: - (0 of 0) control, 0.0% (0 of 3) treatment. Keep at +8 with 120 an arm, on January records.",
+    ]);
+    // On the first days no record has a later day: 0% in both arms is not a difference of exactly 0.
+    const first = withArms(4, { arm: "control", records: 25, keyed: 2, opened: 0, later: 0 }, { arm: "treatment", records: 30, keyed: 9, opened: 0, later: 0 });
+    expect(tail(first)).toBe("Played on a later day within 7 days: 0.0% (0 of 25) control, 0.0% (0 of 30) treatment. Keep at +8 with 120 an arm, on January records.");
+    expect(build(first, now, opts).save_lab.later_difference).toBeNull();
+    // One record with a later day is enough for an interval, a wide one.
+    const second = withArms(4, { arm: "control", records: 25, keyed: 2, opened: 0, later: 0 }, { arm: "treatment", records: 30, keyed: 9, opened: 1, later: 1 });
+    expect(tail(second)).toBe("Played on a later day within 7 days: 0.0% (0 of 25) control, 3.3% (1 of 30) treatment, difference +3.3 points (95% interval -3.2 to +9.9). Keep at +8 with 120 an arm, on January records.");
+  });
+
+  it("names the 30% bar as this week's through the first week, and as the first week's after it", () => {
+    const keys = (nowMs: number) => blockOf(running, nowMs)[2];
+    expect(keys(at("2026-12-16T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment (this week's bar: 30% in treatment).");
+    // Sunday 12-20: local days are complete through Saturday 12-19, the day of the read.
+    expect(keys(at("2026-12-20T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment (this week's bar: 30% in treatment).");
+    expect(keys(at("2026-12-21T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment (the first week's bar was 30% in treatment).");
+    expect(keys(at("2027-01-30T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment (the first week's bar was 30% in treatment).");
+  });
+
+  it("prints one line while it has no start day or cannot be read, and says when it is switched off", () => {
+    expect(blockOf(empty)).toEqual(["Experiment: not saved is switched on, but SAVE_LAB_FROM in scripts/analytics/checkin.ts is not set."]);
+    expect(build(empty, now, opts).save_lab).toMatchObject({ enabled: true, from: null });
+    const unread: Raw = { ...empty, saveLab: { from: "2026-12-15", error: 'relation "alchemy.forgetful_nets" does not exist' } };
+    expect(blockOf(unread)).toEqual(['Experiment: not saved is not yet readable (relation "alchemy.forgetful_nets" does not exist).']);
+    expect(blockOf(running)).toHaveLength(5);
+    SAVE_LAB.enabled = false;
+    expect(blockOf(empty)).toEqual(["Experiment: not saved is built and switched off."]);
+    // The start day stays once it is off again, and so do its reads.
+    expect(blockOf(running).slice(-2)).toEqual([
+      "Played on a later day within 7 days: 4.0% (6 of 150) control, 17.5% (28 of 160) treatment, difference +13.5 points (95% interval +6.8 to +20.2). Keep at +8 with 120 an arm, on January records.",
+      "It is switched off now (SAVE_LAB.enabled in server/game/arm.ts).",
+    ]);
+    expect(blockOf(withArms(2))).toEqual([TITLE, "Since 12-15 on 2 flagged networks: no records yet.", "It is switched off now (SAVE_LAB.enabled in server/game/arm.ts)."]);
   });
 });
 

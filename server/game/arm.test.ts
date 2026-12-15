@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NEVER_EMPTY, armOf } from "./arm.ts";
+import { NEVER_EMPTY, SAVE_LAB, armOf } from "./arm.ts";
 
 /** A public id whose hex digit at 0-based index 30 is `d`, every other digit `rest`. */
 const idWith = (d: string, rest = "0") => {
@@ -10,6 +10,21 @@ const idWith = (d: string, rest = "0") => {
 describe("armOf", () => {
   it("ships switched on, on the digit at index 30", () => {
     expect(NEVER_EMPTY).toEqual({ enabled: true, digit: 30 });
+  });
+
+  it("not saved ships switched on, on the digit at index 28, a different one from never empty-handed's", () => {
+    expect(SAVE_LAB).toEqual({ enabled: true, digit: 28 });
+    expect(SAVE_LAB.digit).not.toBe(NEVER_EMPTY.digit);
+  });
+
+  it("the digit at index 28 is the fifth of the last group, read on its own", () => {
+    const fifth = "00000000-0000-4000-8000-000010000000";
+    expect(fifth.charAt(SAVE_LAB.digit)).toBe("1");
+    expect(armOf(fifth, SAVE_LAB.digit)).toBe("treatment");
+    expect(armOf(fifth, NEVER_EMPTY.digit)).toBe("control");
+    expect(armOf(idWith("1"), SAVE_LAB.digit)).toBe("control"); // odd at index 30 only
+    const arms = [..."0123456789abcdef"].map((d) => armOf(fifth.slice(0, 28) + d + fifth.slice(29), SAVE_LAB.digit));
+    expect(arms).toEqual(Array.from({ length: 16 }, (_, i) => (i % 2 ? "treatment" : "control")));
   });
 
   it("is treatment exactly when the hex digit at the index is odd", () => {
@@ -38,5 +53,16 @@ describe("armOf", () => {
     const treated = ids.filter((id) => armOf(id, NEVER_EMPTY.digit) === "treatment").length;
     expect(treated).toBeGreaterThan(1_800); // 2,000 expected, SD 32
     expect(treated).toBeLessThan(2_200);
+  });
+
+  it("splits not saved about evenly too, and apart from never empty-handed", () => {
+    const ids = Array.from({ length: 4_000 }, () => crypto.randomUUID());
+    const saved = ids.filter((id) => armOf(id, SAVE_LAB.digit) === "treatment");
+    expect(saved.length).toBeGreaterThan(1_800); // 2,000 expected, SD 32
+    expect(saved.length).toBeLessThan(2_200);
+    // Half of one experiment's treatment arm is in the other's: neither can pass for the other.
+    const both = saved.filter((id) => armOf(id, NEVER_EMPTY.digit) === "treatment").length;
+    expect(both).toBeGreaterThan(850); // 1,000 expected, SD 27
+    expect(both).toBeLessThan(1_150);
   });
 });

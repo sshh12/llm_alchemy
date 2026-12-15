@@ -20,14 +20,26 @@ type EventName =
   | "onboarding"
   // First tile placed on the workbench this session: via = tap | drag.
   | "first_tile"
-  // A sheet opened: sheet = challenges | stats | settings | about | customSort | school.
+  // A sheet opened: sheet = challenges | stats | settings | about | customSort | school | saveLab.
   | "sheet_open"
   // The lab key was used: action = show (the player's own four words came up) | redeem (typed
   // words opened a lab on this browser). Never the words.
   | "lab_key"
   // "Your school today": action = open (the top-bar chip was tapped). The chip shows only on
   // school networks, so this counts players who looked at their school's wall.
-  | "school";
+  | "school"
+  // "Not saved" (lib/saveLab.ts), names only, no params, and never the lab key. All five come
+  // only from the treatment arm on a computer that forgets its player.
+  // The welcome sheet showed its notice and its two buttons.
+  | "save_door"
+  // The Save card was opened (from the pill or a goal tip).
+  | "save_card"
+  // The four words were shown in the Save card.
+  | "save_words"
+  // The child typed the four words back correctly: the lab counts as saved on this browser.
+  | "save_checked"
+  // The typed words were not the four shown.
+  | "save_wrong";
 
 export type EventParams = Record<string, string | number | boolean>;
 

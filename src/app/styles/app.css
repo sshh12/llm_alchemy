@@ -1592,8 +1592,9 @@
     border-radius: 10px;
     box-shadow: 0 0 0 1.5px var(--gold-2);
   }
-  /* A library goal reached. The 50 goal's "See my key" wraps under the text when the row is
-     too narrow, so the goal line is not cut short on a 360px phone. */
+  /* A library goal reached. A goal's button ("See my key" at 50, "Save my lab" on a computer
+     that forgets its player) wraps under the text when the row is too narrow, so the goal line
+     is not cut short on a 360px phone. */
   .toast[data-kind="milestone"] {
     flex-wrap: wrap;
     row-gap: 2px;
@@ -1939,6 +1940,29 @@
       animation: fade-in 0.2s ease-out;
     }
     .lab-key-dialog[data-state="closed"] {
+      animation: fade-out 0.16s ease-in forwards;
+    }
+    /* The Save card on its "Now type them" step (SaveLab.tsx; `typing` in Sheet.tsx) holds the
+       same boxes, so it sits at the top too: as a bottom sheet (phones) or a centred one
+       (tablets) its boxes and "Save my lab" would be under the keyboard. It is centred with
+       margins, not a transform: the phone sheet's swipe-down sets a transform of its own. */
+    .sheet[data-typing] {
+      top: max(12px, env(safe-area-inset-top));
+      bottom: auto;
+      left: 0;
+      right: 0;
+      width: min(calc(100vw - 32px), 480px);
+      max-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - 12px);
+      margin-inline: auto;
+      padding-bottom: 0;
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      transform: none;
+    }
+    .sheet[data-typing][data-state="open"] {
+      animation: fade-in 0.2s ease-out;
+    }
+    .sheet[data-typing][data-state="closed"] {
       animation: fade-out 0.16s ease-in forwards;
     }
   }

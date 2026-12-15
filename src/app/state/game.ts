@@ -1,5 +1,6 @@
 // Server-backed game state: the element catalog this client knows about, the player's
-// library, stats, today's challenge, history and the "fresh from the lab" feed.
+// library, stats, today's challenge, history, the "fresh from the lab" feed, and where "Not
+// saved" stands for this player and browser (lib/saveLab.ts).
 // Elements are normalized by id so art updates touch exactly one record.
 import { create } from "zustand";
 import { identify, track } from "../lib/analytics.ts";
@@ -24,6 +25,7 @@ import { localDay } from "../../shared/dates.ts";
 import { ApiFailure, bootstrap, newBootTrace, refreshBootstrap, type FailureCode } from "../lib/api.ts";
 import { markLegacyImported, readLegacy, type LegacyState } from "../lib/legacy.ts";
 import { WIDE_QUERY } from "../lib/hooks.ts";
+import { markLabSaved, NO_SAVE_LAB, saveLabActive, saveLabAtBoot, saveLabAtRefresh, type SaveLabState } from "../lib/saveLab.ts";
 import { KEYS, readJSON } from "../lib/storage.ts";
 
 export interface Owned {
@@ -56,6 +58,12 @@ export interface GameState {
    * (from bootstrap, then from each wall the sheet loads). `players` = alchemists mixing there.
    */
   school: { players: number } | null;
+  /**
+   * "Not saved" (lib/saveLab.ts): this player's arm from the latest bootstrap response, whether
+   * this browser was told its computer forgets the player, whether the lab on screen is saved
+   * here, and whether a lab key has just opened it. The save surfaces show only while saveActive.
+   */
+  saveLab: SaveLabState;
 }
 
 const EMPTY_STATS: Stats = { known: 0, mine: 0, firsts: 0, challengesCompleted: 0, streak: { current: 0, best: 0 } };
@@ -74,6 +82,7 @@ export const useGame = create<GameState>(() => ({
   day: localDay(),
   legacyWelcome: null,
   school: null,
+  saveLab: NO_SAVE_LAB,
 }));
 
 const ART_RANK: Record<ElementDTO["art"], number> = { missing: 0, blocked: 1, ready: 2 };
@@ -294,6 +303,7 @@ function applyBootstrap(res: BootstrapResponse, legacy: LegacyState | null, day:
     day,
     legacyWelcome,
     school: res.school ?? null,
+    saveLab: saveLabAtBoot(res),
   });
   identify(res.player.id, { legacy: res.player.legacy });
   return legacyWelcome;
@@ -342,6 +352,7 @@ export async function refreshIfNewDay(): Promise<void> {
         recent: res.recent.map((e) => e.id),
         day,
         school: res.school ?? null,
+        saveLab: saveLabAtRefresh(cur.saveLab, res),
       };
     });
   } catch {
@@ -458,4 +469,29 @@ export function applySchoolWall(wall: SchoolWall | null): void {
   if (!wall) return useGame.setState({ school: null });
   const list = wall.elements.map(({ owned: _owned, ...el }) => el); // the mark is not part of the catalog
   useGame.setState((s) => ({ elements: withElements(s.elements, list), school: { players: wall.players } }));
+}
+
+// ------------------------------------------------------------------ "Not saved" (lib/saveLab.ts)
+
+/** Whether the save surfaces (door, pill, goal tip, Save card, welcome back) show on this page. */
+export const saveActive = (s: GameState): boolean => saveLabActive(s.saveLab);
+
+/** The type-back check passed (features/sheets/SaveLab.tsx): the lab on screen is saved on this browser. */
+export function labSavedHere(): void {
+  const s = useGame.getState();
+  if (!s.player) return;
+  markLabSaved(s.player.id);
+  useGame.setState({ saveLab: { ...s.saveLab, saved: true } });
+}
+
+/**
+ * The welcome-back toast after a lab key opened this lab here: the library size to name, or null
+ * when there is none to show (no key entry on this load, or the feature is not active). Once:
+ * the first call takes it.
+ */
+export function takeKeyWelcome(): number | null {
+  const s = useGame.getState();
+  if (!s.saveLab.entered) return null;
+  useGame.setState({ saveLab: { ...s.saveLab, entered: false } });
+  return saveActive(s) ? s.stats.mine : null;
 }

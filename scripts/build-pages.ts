@@ -294,7 +294,7 @@ function teachers(steam: { water: PageArt; fire: PageArt; steam: PageArt }): str
       <p>Expect everyday grown-up things as plain nouns (a sword, wine), friendly monsters from classic tales, and famous people, places and brands. If you spot an element that shouldn't be in the game, long-press or right-click it in the game and choose <strong>Report this element</strong>. You can also tell us in a <a href="${issues}">GitHub issue</a> with the element's name (and nothing about your students).</p>
 
       <h2>Privacy</h2>
-      <p>There are no accounts, and the game never asks for a name, email or age. Progress is tied to an anonymous player kept in a cookie, and the site uses Google Analytics with a random id to see how the game is played. Students can write down a four-word lab key, shown in the game's Stats, to open their lab on another computer. The <a href="/privacy">privacy page</a> lists everything that is collected.</p>
+      <p>There are no accounts, and the game never asks for a name, email or age. Progress is tied to an anonymous player kept in a cookie, and the site uses Google Analytics with a random id to see how the game is played. Students can write down a four-word lab key, shown in the game's Stats, to open their lab on another computer; on school computers that forget the player when a student signs out, the game tells some students so and offers the key as "Save my lab". The <a href="/privacy">privacy page</a> lists everything that is collected.</p>
 
       <h2>For school IT</h2>
       <ul>
@@ -307,7 +307,7 @@ function teachers(steam: { water: PageArt; fire: PageArt; steam: PageArt }): str
 }
 
 /** Shown on /privacy. Update it whenever the page's text changes. */
-const PRIVACY_UPDATED = "December 1, 2026";
+const PRIVACY_UPDATED = "December 15, 2026";
 
 function privacy(): string {
   const issues = "https://github.com/sshh12/llm_alchemy/issues";
@@ -328,6 +328,7 @@ function privacy(): string {
       <p>The server also keeps anonymous daily counts with nothing that says who they came from, such as how many anti-bot checks were started and finished.</p>
       <p>New elements you create join the shared world and can show up in other players' list of recent discoveries, with nothing that says who made them. Game data is stored in a CockroachDB database, and the site runs on Netlify.</p>
       <p>On weekdays, when at least five players on Chromebooks, or at least five on iPads or Macs, have played on the same network that day, the game treats that network as a school. Players there see "Your school today": how many players are playing on that network today and which elements were discovered there today. It never shows who is playing or who discovered an element. An element shown there can be reported like any other: tap or click it and choose <strong>Report this element</strong>.</p>
+      <p>When many players have started on one network and almost none of them was ever seen again, the game treats the computers there as ones that forget your player when you sign out. It then tells some players there so, and offers the lab key as a way to save the lab. To see whether that helps, the game keeps the scrambled address of such a network together with the day; that record holds nothing about any player.</p>
 
       <h2>Google Analytics</h2>
       <p>On alchemy.sshh.io the game uses Google Analytics 4 to understand how it's played: page views and game events such as a combination, a discovery or a completed challenge, tied to your player's random analytics id. Events never include element names or anything you type. Google also receives the usual details a browser sends, like the browser and device type, and works out an approximate location. Blocking Google Analytics, for example with an ad blocker, doesn't affect the game.</p>

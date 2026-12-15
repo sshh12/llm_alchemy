@@ -75,4 +75,14 @@ export const KEYS = {
   wfSeen: "ia:wfSeen",
   /** "1" once the 50-element goal toast has carried the lab key tip (shown once per browser). */
   labKeyTip: "ia:labKeyTip",
+  /**
+   * "Not saved" (lib/saveLab.ts): "1" once a bootstrap response said this computer forgets the
+   * player when the child signs out. Never cleared by the game: on such a computer the storage
+   * goes with the cookie, so it lasts for the sitting.
+   */
+  saveForgets: "ia:saveForgets",
+  /** "Not saved": the public ids of the players whose lab is saved on this browser (never a lab key). */
+  saveLabs: "ia:saveLabs",
+  /** sessionStorage, "Not saved": "1" from a lab key opening a lab here until the reload that follows has loaded it. Written only while saveForgets is set. */
+  saveEntry: "ia:saveEntry",
 } as const;

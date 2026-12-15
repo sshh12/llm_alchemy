@@ -31,17 +31,22 @@
 //   Lab key        "redeemed" counts uses, not labs or children: "95 redeemed into 25 labs" is
 //                  25 labs opened 95 times. The labs are a floor: the database keeps only a
 //                  lab's last use, so a lab opened again after the 7 days is not among them.
-// Last, the "never empty-handed" experiment: one line while it is off, and its reads by arm once
-// NEVER_EMPTY_FROM below is set.
+// Last, the experiments. "Never empty-handed": one line while it is off, and its reads by arm
+// once NEVER_EMPTY_FROM below is set. "Not saved" (SAVE_LAB_FROM below): the activated new
+// records created on a flagged network-day, by arm: how many hold a lab key, how many a key
+// opened again, and how many played on a later day within 7 days, with the difference and its
+// 95% interval. It reads "not yet readable" while its query fails (the table forgetful_nets
+// comes with migration 0014) and "no records yet" until it has one.
 // --json also writes what the page is built from: every week, cohorts by day, referrer class and
 // device, daily activity, budgets, the server's stat counters and world-firsts painted within an
 // hour (row 8 until 2026-12-02; under a fixed image cap it can only fall as players grow).
 // --weeks shows more reference weeks; marks always compare with the last four.
 //
 // Read-only: one database session with default_transaction_read_only = on, plus GA4's Data API.
-// Aggregates only: no player id, public id or IP hash is ever output (inside SQL, the IP hash
-// groups players by network and one digit of the public id splits them into the experiment's
-// arms). Player metrics exclude crawlers (acq_ua_class = 'bot'), throwaway
+// Aggregates only: no player id, public id, IP hash or lab key is ever output (inside SQL, the
+// IP hash groups players by network and finds those created on a flagged network-day, and one
+// digit of the public id per experiment splits them into its arms; of a lab key only whether a
+// player has one is read). Player metrics exclude crawlers (acq_ua_class = 'bot'), throwaway
 // players left empty through a transfer code or lab key (switched_away_at) and internal players:
 // ANALYTICS_INTERNAL_PLAYERS in .env, a comma-separated list of players.public_id values. New
 // players also exclude the legacy backfill. The image cap printed for a day is what the server's
@@ -53,7 +58,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import type pg from "pg";
 import { IMAGE_DAILY_FLOOR, IMAGE_USD, LLM_CALL_USD, env } from "../../server/env.ts";
-import { NEVER_EMPTY } from "../../server/game/arm.ts";
+import { NEVER_EMPTY, SAVE_LAB } from "../../server/game/arm.ts";
 import { imageCapFor } from "../../server/ratelimit.ts";
 import { isMain, runMain } from "../lib/cli.ts";
 import { createPool, resolveSchema } from "../lib/db.ts";
@@ -87,8 +92,52 @@ const UNCOUNTED_CALLS = ["llm:hedged", "llm:retried", "llm:third", "llm:correcte
 export const NEVER_EMPTY_FROM: string | null = "2026-12-07";
 /** Its stop dates: the first read, then the decision. */
 const NEVER_EMPTY_STOPS = ["2026-12-18", "2027-02-26"] as const;
-/** The arm of a players row `p`, as armOf gives it (server/game/arm.ts): an odd hex digit is treatment. */
-const NEVER_EMPTY_ARM = `CASE WHEN substr(p.public_id::STRING, ${NEVER_EMPTY.digit + 1}, 1) IN ('1', '3', '5', '7', '9', 'b', 'd', 'f') THEN 'treatment' ELSE 'control' END`;
+/**
+ * The arm of a players row `p` in the experiment that splits on the hex digit at 0-based index
+ * `digit` of the public id, as armOf gives it (server/game/arm.ts): an odd digit is treatment.
+ */
+const armSql = (digit: number): string => `CASE WHEN substr(p.public_id::STRING, ${digit + 1}, 1) IN ('1', '3', '5', '7', '9', 'b', 'd', 'f') THEN 'treatment' ELSE 'control' END`;
+const NEVER_EMPTY_ARM = armSql(NEVER_EMPTY.digit);
+
+/**
+ * The "not saved" experiment (server/game/forgetful.ts; SAVE_LAB in server/game/arm.ts): the
+ * first local day that begins with it switched on, set here when SAVE_LAB.enabled is. Null while
+ * it has never run: its query is then skipped. It stays set once the experiment is off again.
+ */
+export const SAVE_LAB_FROM: string | null = "2026-12-15";
+/**
+ * Its record. One metric: of the activated new records created on a flagged network-day, the
+ * share with a combining day after day 0 within 7 days, treatment minus control. Decided on the
+ * records created `decidedFrom` to `decidedTo`, read on `read`: keep it on those networks at
+ * `keepPoints` points or more with `minRecords` or more records in each arm; below that, remove
+ * it (the flag, the door, the pill, the card, the rule, the table and this block, in one
+ * change); with fewer records in an arm, run on to `hardStop`. The first week reads only the
+ * mechanism, on `keyRead`: the share of treatment records that hold a lab key, against
+ * `keyBarPct` (about 10% was expected in control).
+ *
+ * Two notes for whoever reads it:
+ * (a) The decision of `read` (Sat 01-30) is read only on the networks that have a
+ *     forgetful_nets row dated 2026-12-15 to 2026-12-18. Those were flagged on data from before
+ *     the experiment and before the winter break. After a 16-day break an ordinary school that
+ *     started in the last school week can pass the rule until its children come back, so a
+ *     network first flagged in January says less. The query below has neither that filter nor
+ *     the `decidedFrom` to `decidedTo` window (01-04 to 01-22): both are to be added to it
+ *     before that read.
+ * (b) The cohort is every activated record created on a flagged network and UTC day. That
+ *     includes a few records created earlier that day than the first flagged creation there:
+ *     they were never told that the computer forgets.
+ */
+const SAVE_LAB_PLAN = {
+  keyRead: "2026-12-19",
+  keyBarPct: 30,
+  decidedFrom: "2027-01-04",
+  decidedTo: "2027-01-22",
+  read: "2027-01-30",
+  keepPoints: 8,
+  minRecords: 120,
+  hardStop: "2027-02-26",
+} as const;
+const SAVE_LAB_ARM = armSql(SAVE_LAB.digit);
 
 /**
  * Normal ranges; a value outside its range gets a "!". Rates are percentages. From the weeks of
@@ -365,6 +414,29 @@ export function armDifference(control: ArmYield | null, treatment: ArmYield | nu
   return { diff, low: diff - half, high: diff + half };
 }
 
+/**
+ * One arm of "not saved": its activated new records created on a flagged network-day, and how
+ * many of them hold a lab key, how many a key opened again on another browser, and how many
+ * combined on a day after day 0, within 7 days of it.
+ */
+export interface SaveLabArm {
+  arm: string;
+  records: number;
+  keyed: number;
+  opened: number;
+  later: number;
+}
+
+/**
+ * `y` of an arm's `n` records as armDifference reads an arm: a record counts 100 or 0, so the
+ * mean is the share in percent and the spread is what stddev gives for such values.
+ */
+export function shareOfArm(arm: string, y: number, n: number): ArmYield {
+  if (n === 0) return { arm, players: 0, mean: null, sd: null };
+  const p = y / n;
+  return { arm, players: n, mean: 100 * p, sd: n < 2 ? null : 100 * Math.sqrt((p * (1 - p) * n) / (n - 1)) };
+}
+
 /** School days after `through`, up to and including `stop`. */
 export function schoolDaysLeft(through: string, stop: string): number {
   let n = 0;
@@ -405,6 +477,13 @@ export interface Raw {
   keyLabs: { day: string; n: number }[];
   /** Never empty-handed by arm, over the complete local days since `from`; null while NEVER_EMPTY_FROM is. */
   neverEmpty: { from: string; yield: ArmYield[]; day0: ArmDay0[] } | null;
+  /**
+   * "Not saved" by arm: the records whose day 0 is a complete local day since `from`, and the
+   * networks with a flagged day since `from`. With `error` instead when its query failed (the
+   * table forgetful_nets is missing until migration 0014). Null while SAVE_LAB_FROM is; absent
+   * in older fixtures.
+   */
+  saveLab?: { from: string; networks: number; arms: SaveLabArm[] } | { from: string; error: string } | null;
   /** Data checks (dataChecksSql), or why they could not be read; absent in older fixtures. */
   dataChecks?: DataChecks | DataChecksUnread | null;
   ga: GaDay[] | null;
@@ -602,6 +681,15 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const yields = { control: ofArm(raw.neverEmpty?.yield, "control"), treatment: ofArm(raw.neverEmpty?.yield, "treatment") };
   const nextStop = NEVER_EMPTY_STOPS.find((stop) => stop > through) ?? null;
 
+  // Not saved. An arm with no row has no records.
+  const saveLab = raw.saveLab && !("error" in raw.saveLab) ? raw.saveLab : null;
+  const saveArm = (arm: string) => {
+    const a = ofArm(saveLab?.arms, arm) ?? { arm, records: 0, keyed: 0, opened: 0, later: 0 };
+    return { records: a.records, keyed: a.keyed, keyed_pct: pct(a.keyed, a.records), opened: a.opened, later: a.later, later_pct: pct(a.later, a.records) };
+  };
+  const saveArms = saveLab ? { control: saveArm("control"), treatment: saveArm("treatment") } : null;
+  const laterGap = saveArms && armDifference(shareOfArm("control", saveArms.control.later, saveArms.control.records), shareOfArm("treatment", saveArms.treatment.later, saveArms.treatment.records));
+
   // Function calls the database can count: bootstraps, answered combines, fizzled, failed and
   // refused calls, and art requests that started or were deferred. Polls for art in progress,
   // image files, /daily and sorting are not counted, yet on 2026-12-05 the count for the billing
@@ -756,6 +844,32 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
         kept: neh("kept"),
         not_asked: Math.max(0, neh("converted") + neh("kept") - neh("reask")),
       },
+    },
+    /**
+     * "Not saved" (server/game/forgetful.ts; SAVE_LAB in server/game/arm.ts): the activated new
+     * records (real new players who combined on day 0) created on a flagged network-day, whose
+     * day 0 is a complete local day since `from` (SAVE_LAB_FROM), by arm. `keyed`: they hold a
+     * lab key. `opened`: a key opened them again on another browser. `later`: they combined on a
+     * day after day 0, within 7 days of it. A record has those 7 days to gain one, so the share
+     * of recent records is still rising, in both arms alike. `networks`: networks with a flagged
+     * day since `from`. `unread`: why the records could not be read (the table forgetful_nets is
+     * missing until migration 0014); the numbers are then null, as they are while `from` is.
+     */
+    save_lab: {
+      enabled: SAVE_LAB.enabled,
+      from: raw.saveLab?.from ?? null,
+      unread: raw.saveLab && "error" in raw.saveLab ? raw.saveLab.error : null,
+      networks: saveLab?.networks ?? null,
+      control: saveArms?.control ?? null,
+      treatment: saveArms?.treatment ?? null,
+      /**
+       * Treatment minus control of later_pct, in points, with its 95% interval. Null until both
+       * arms have two records and one of them a share between 0 and 100%: before that the
+       * normal approximation gives an interval of no width.
+       */
+      later_difference: laterGap && laterGap.high > laterGap.low ? laterGap : null,
+      /** The experiment's record: the first week's read of the mechanism, then the decision. */
+      plan: SAVE_LAB_PLAN,
     },
     notes,
     cohorts_by_day: cohortTable(cells, through, (c) => ({ day0: c.day0 })),
@@ -914,6 +1028,50 @@ function neverEmptyLines(c: Checkin): string[] {
   ];
 }
 
+/** A share in percent to one decimal; "-" for an arm with no records. */
+const share = (v: number | null): string => (v === null ? "-" : pc1(v));
+/** A difference in percentage points to one decimal, always with its sign. */
+function points(v: number): string {
+  const text = Math.abs(v).toFixed(1);
+  return `${v < 0 && text !== "0.0" ? "-" : "+"}${text}`;
+}
+
+/**
+ * Not saved: one line until its records can be read, then a block. With no record yet the block
+ * is its title and the flagged networks; with records, their reads by arm.
+ */
+function saveLabLines(c: Checkin): string[] {
+  const e = c.save_lab;
+  if (e.from === null) {
+    return [
+      e.enabled
+        ? "Experiment: not saved is switched on, but SAVE_LAB_FROM in scripts/analytics/checkin.ts is not set."
+        : "Experiment: not saved is built and switched off.",
+    ];
+  }
+  if (e.control === null || e.treatment === null) return [`Experiment: not saved is not yet readable${e.unread === null ? "" : ` (${e.unread})`}.`];
+  const plan = e.plan;
+  const [a, b] = [e.control, e.treatment];
+  const title = `Experiment: not saved (computers that forget the player; decided on records of ${md(plan.decidedFrom)} to ${md(plan.decidedTo)}, read ${named(plan.read)}; hard stop ${plan.hardStop})`;
+  const since = `  Since ${md(e.from)} on ${count(e.networks ?? 0, "flagged network")}:`;
+  const off = e.enabled ? [] : ["  It is switched off now (SAVE_LAB.enabled in server/game/arm.ts)."];
+  if (a.records + b.records === 0) return [title, `${since} no records yet.`, ...off];
+  // The bar is for the read of the first week, the Saturday `keyRead`.
+  const bar = c.local_days_through <= plan.keyRead ? `this week's bar: ${plan.keyBarPct}% in treatment` : `the first week's bar was ${plan.keyBarPct}% in treatment`;
+  const gap = e.later_difference;
+  const later = (x: typeof a) => `${share(x.later_pct)} (${int(x.later)} of ${int(x.records)})`;
+  return [
+    title,
+    `${since} ${int(a.records)} control and ${int(b.records)} treatment activated new records.`,
+    `  Holding a lab key: ${share(a.keyed_pct)} control, ${share(b.keyed_pct)} treatment (${bar}).`,
+    `  Opened again by key: ${int(a.opened)} control, ${int(b.opened)} treatment.`,
+    `  Played on a later day within 7 days: ${later(a)} control, ${later(b)} treatment` +
+      `${gap ? `, difference ${points(gap.diff)} points (95% interval ${points(gap.low)} to ${points(gap.high)})` : ""}. ` +
+      `Keep at +${plan.keepPoints} with ${plan.minRecords} an arm, on January records.`,
+    ...off,
+  ];
+}
+
 /** The page, as plain text. */
 export function render(c: Checkin): string {
   const out = [
@@ -994,9 +1152,14 @@ export function render(c: Checkin): string {
   out.push(
     `Your school today, last 7 days: ${school ? `${count(school.shown, "load")} showed the chip, ${count(school.opened, "wall open")} (${num1(school.opens_per_100_loads)} per 100 loads)` : "none yet"}.`,
   );
-  // The experiment's reads are a block of their own; while it has not run, its one line joins the list.
-  const experiment = neverEmptyLines(c);
-  out.push(...(experiment.length > 1 ? ["", ...experiment] : experiment));
+  // An experiment's reads are a block of their own, after a blank line. While an experiment has
+  // one line, that line joins the list above, or stands alone after another experiment's block.
+  let afterBlock = false;
+  for (const experiment of [neverEmptyLines(c), saveLabLines(c)]) {
+    const block = experiment.length > 1;
+    out.push(...(block || afterBlock ? ["", ...experiment] : experiment));
+    afterBlock = block;
+  }
   if (c.notes.length > 0) out.push("", ...c.notes.map((n) => `Note: ${n}`));
   return out.join("\n");
 }
@@ -1079,8 +1242,9 @@ export function dataChecksLine(d: DataChecks | DataChecksUnread): string {
 }
 
 /**
- * `through`: the last complete local day (lastLocalDay), the end of the never empty-handed reads.
- * `neverEmptyFrom`: their first day; null skips those two queries.
+ * `through`: the last complete local day (lastLocalDay), the end of the experiments' reads.
+ * `neverEmptyFrom`: the first day of never empty-handed; null skips its two queries.
+ * `saveLabFrom`: the first day of not saved; null skips its query.
  */
 export async function collect(
   db: pg.PoolClient,
@@ -1088,6 +1252,7 @@ export async function collect(
   internal: string[],
   through: string,
   neverEmptyFrom: string | null = NEVER_EMPTY_FROM,
+  saveLabFrom: string | null = SAVE_LAB_FROM,
 ): Promise<Omit<Raw, "ga" | "gaNote">> {
   const query = async <T extends pg.QueryResultRow>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   const real = "coalesce(p.acq_ua_class, '') <> 'bot' AND p.switched_away_at IS NULL AND NOT (p.public_id::STRING = ANY($1::STRING[]))";
@@ -1255,7 +1420,52 @@ export async function collect(
     );
     neverEmpty = { from: neverEmptyFrom, yield: yields, day0 };
   }
-  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, switches, keyLabs, neverEmpty, dataChecks };
+
+  let saveLab: Raw["saveLab"] = null;
+  if (saveLabFrom !== null) {
+    // Not saved, in one statement. The real new players (the cohort rule above) created on a
+    // flagged network-day: forgetful_nets holds the network and the UTC day, as the server
+    // noted them when it told a new player there that the computer forgets (migration 0014).
+    // Those whose day 0 is in the span and who combined on it are the records, counted by arm
+    // (`a`). `later` is a day after day 0 with a combine, within 7 days. `n` counts the
+    // networks flagged since the first day in a SELECT of its own, and the arms hang on its
+    // one row, so the networks are read before there is a record: the arm is then NULL.
+    // The table is missing until its migration is applied, and this must not take the page with
+    // it: the block then says it is not yet readable, with the error.
+    // Before the read of Sat 01-30 this statement needs two more conditions, and its cohort
+    // holds a few records that were never told: both notes are on SAVE_LAB_PLAN.
+    try {
+      const rows = await query<{ networks: number; arm: string | null; records: number | null; keyed: number | null; opened: number | null; later: number | null }>(
+        `WITH c AS (
+           SELECT p.id, ${SAVE_LAB_ARM} AS arm, p.lab_key IS NOT NULL AS keyed, p.lab_key_used_at IS NOT NULL AS opened, min(d.day) AS day0
+             FROM ${s}.forgetful_nets f
+             JOIN ${s}.players p ON p.created_ip_hash IS NOT NULL AND p.created_ip_hash = f.net AND (p.created_at AT TIME ZONE 'UTC')::DATE = f.day
+             JOIN ${s}.player_days d ON d.player_id = p.id
+            WHERE p.legacy_user_id IS NULL AND ${real}
+            GROUP BY p.id, p.public_id, p.created_at, p.lab_key, p.lab_key_used_at
+           HAVING min(d.day) >= $2::DATE AND min(d.day) <= $3::DATE AND p.created_at >= min(d.day)::TIMESTAMPTZ - INTERVAL '2 days'
+         ), k AS (
+           SELECT c.arm, c.keyed, c.opened,
+                  EXISTS (SELECT 1 FROM ${s}.player_days x WHERE x.player_id = c.id AND x.combines > 0 AND x.day > c.day0 AND x.day <= c.day0 + 7) AS later
+             FROM c JOIN ${s}.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0
+            WHERE d0.combines > 0
+         ), a AS (
+           SELECT arm, count(*) AS records, count(*) FILTER (WHERE keyed) AS keyed, count(*) FILTER (WHERE opened) AS opened, count(*) FILTER (WHERE later) AS later
+             FROM k GROUP BY 1
+         ), n AS (
+           SELECT count(DISTINCT net) AS networks FROM ${s}.forgetful_nets WHERE day >= $2::DATE
+         )
+         SELECT n.networks::INT4 AS networks, a.arm, a.records::INT4 AS records, a.keyed::INT4 AS keyed, a.opened::INT4 AS opened, a.later::INT4 AS later
+           FROM n LEFT JOIN a ON true ORDER BY 2`,
+        [internal, saveLabFrom, through],
+      );
+      const arms = rows.flatMap((r) => (r.arm === null ? [] : [{ arm: r.arm, records: Number(r.records ?? 0), keyed: Number(r.keyed ?? 0), opened: Number(r.opened ?? 0), later: Number(r.later ?? 0) }]));
+      saveLab = { from: saveLabFrom, networks: Number(rows[0]?.networks ?? 0), arms };
+    } catch (e) {
+      saveLab = { from: saveLabFrom, error: (e as Error).message.replace(/\s+/g, " ").trim() };
+    }
+  }
+  return { cohort, activity, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, switches, keyLabs, neverEmpty, saveLab, dataChecks };
 }
 
 /** GA4, one request of three reports per day: combining users, users with a real error, users by limit. */

@@ -1,0 +1,61 @@
+/* ==========================================================================
+   "Not saved" (lib/saveLab.ts): the pill in the top bar and the door's notice on the welcome
+   sheet. Plain rules outside the cascade layers of app.css, like school.css, so they also win
+   over the pill's own colours. Colours come from the tokens in app.css (light and dark): amber
+   is --hard on a wash of --gold-1, green is --success. Nothing here animates on its own.
+   ========================================================================== */
+
+/* The pill: a key and "Not saved" or "Saved", in the same pill as its neighbours. From 1024px
+   only: TopBar.tsx does not render it below that, and this keeps it out of a narrower bar for
+   the moment before React follows a window that is being resized. */
+.save-pill {
+  display: none;
+}
+@media (min-width: 1024px) {
+  .save-pill {
+    display: inline-flex;
+  }
+}
+.save-pill .pill {
+  gap: 5px;
+  color: var(--hard);
+  border-color: color-mix(in oklab, var(--hard) 50%, var(--border));
+  background: color-mix(in oklab, var(--gold-1) 18%, var(--surface));
+}
+.save-pill[data-saved] .pill {
+  color: var(--success);
+  border-color: color-mix(in oklab, var(--success) 50%, var(--border));
+  background: var(--surface);
+}
+.save-pill svg {
+  flex: none;
+}
+@media (hover: hover) {
+  .save-pill:hover .pill {
+    border-color: var(--hard);
+  }
+  .save-pill[data-saved]:hover .pill {
+    border-color: var(--success);
+  }
+}
+
+/* The door's notice: the same amber, with the sentence in ink so it reads at any zoom. No fixed
+   height: at 200% zoom, or in a 320px sheet, the sentence wraps and the box grows. */
+.save-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in oklab, var(--hard) 50%, var(--border));
+  background: color-mix(in oklab, var(--gold-1) 18%, var(--surface));
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.save-notice svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--hard);
+}

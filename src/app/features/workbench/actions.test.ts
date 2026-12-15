@@ -1,9 +1,11 @@
 // What a combine answer does on this screen once mergeTiles has it: the challenge ticks and
-// their card, the gold seal, the world-first celebration and the events. Each test loads fresh
-// modules over memory Web Storage, a fake transport that answers POST /api/combine, and fake timers.
+// their card, the gold seal, the world-first celebration, the goal toasts with their one tip
+// line, and the events. Each test loads fresh modules over memory Web Storage, a fake transport
+// that answers POST /api/combine, and fake timers.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CombineResponse, DailyChallengeDTO, ElementDTO, Tier } from "../../../shared/api.ts";
 import { localDay } from "../../../shared/dates.ts";
+import type { SaveLabState } from "../../lib/saveLab.ts";
 
 type Mods = {
   game: typeof import("../../state/game.ts");
@@ -188,5 +190,112 @@ describe("a combine answer and the gold seal", () => {
     expect(m.game.useGame.getState().owned[GEYSER.id]).toMatchObject({ first: true });
     expect(celebrations()).toMatchObject([{ kind: "first", elementId: GEYSER.id }]);
     expect(events("first_discovery")).toHaveLength(1);
+  });
+});
+
+describe("a goal toast and its one tip line", () => {
+  const SAVE_TIP = "This computer may forget your lab when you sign out.";
+  const LAB_KEY_TIP = "Tip: a lab key opens this lab on any computer.";
+  const LAB_KEY_TIP_SEEN = "ia:labKeyTip";
+  const NOT_FLAGGED: SaveLabState = { arm: null, forgets: false, saved: false, entered: false };
+  const UNSAVED: SaveLabState = { arm: "treatment", forgets: true, saved: false, entered: false };
+  const SAVED: SaveLabState = { ...UNSAVED, saved: true };
+  /** Every way the save surfaces are off: the control arm, a computer never flagged, a server that sends no arm. */
+  const NOT_ACTIVE: [string, SaveLabState][] = [
+    ["the control arm", { ...UNSAVED, arm: "control" }],
+    ["a computer that was never flagged", { ...UNSAVED, forgets: false }],
+    ["a response without saveLab", NOT_FLAGGED],
+    ["a flagged computer whose server sends no arm", { ...UNSAVED, arm: null }],
+  ];
+
+  /** Reach the `rung` goal: a library one short of it, and a combine that finds a new element. */
+  async function reach(rung: number, saveLab: SaveLabState): Promise<void> {
+    boot(challenge());
+    m.game.useGame.setState((s) => ({ stats: { ...s.stats, mine: rung - 1 }, saveLab }));
+    answer = combineRes(GEYSER, { newForPlayer: true, entry: { ...GEYSER, discoveredAt: "2026-12-14T10:00:00.000Z", first: false } });
+    await merge(FIRE, WATER);
+    expect(m.game.useGame.getState().stats.mine).toBe(rung);
+  }
+  const goalToast = () => m.ui.useUi.getState().toasts.find((t) => t.kind === "milestone");
+  const spoken = () => m.ui.useUi.getState().live.polite;
+  const tipSeen = () => window.localStorage.getItem(LAB_KEY_TIP_SEEN);
+
+  /** Today's toast at 25 and 100: the goal alone. */
+  function expectPlain(rung: number, next: number): void {
+    const toast = goalToast()!;
+    expect(toast.milestone).toEqual({ rung, next, tip: undefined });
+    expect(toast.action).toBeUndefined();
+    expect(toast.duration).toBe(3_500);
+    expect(spoken()).toBe(`New: Geyser. Goal reached: ${rung} elements.`);
+  }
+
+  /** Today's toast at 50: the lab key tip and "See my key", which opens Stats. */
+  function expectSeeMyKey(): void {
+    const toast = goalToast()!;
+    expect(toast.milestone).toEqual({ rung: 50, next: 100, tip: LAB_KEY_TIP });
+    expect(toast.action?.label).toBe("See my key");
+    expect(toast.duration).toBe(9_000);
+    expect(spoken()).toBe(`New: Geyser. Goal reached: 50 elements. ${LAB_KEY_TIP} Your lab key is in Stats.`);
+    expect(tipSeen()).toBe("1");
+    toast.action!.run();
+    expect(m.ui.useUi.getState().sheet).toBe("stats");
+  }
+
+  for (const [rung, next] of [
+    [25, 50],
+    [50, 100],
+  ] as const) {
+    it(`active and not saved at ${rung}: the save tip and "Save my lab", which opens the Save card`, async () => {
+      await reach(rung, UNSAVED);
+      const toast = goalToast()!;
+      expect(toast.text).toBe(`Goal reached: ${rung} elements! Next goal: ${next}.`);
+      expect(toast.milestone).toEqual({ rung, next, tip: SAVE_TIP });
+      expect(toast.action?.label).toBe("Save my lab");
+      expect(spoken()).toBe(`New: Geyser. Goal reached: ${rung} elements. ${SAVE_TIP} Your lab key is in Stats.`);
+      // In place of the lab key tip, which is not used up.
+      expect(tipSeen()).toBeNull();
+      toast.action!.run();
+      expect(m.ui.useUi.getState().sheet).toBe("saveLab");
+    });
+  }
+
+  it("the save tip is a toast like today's tip: nine seconds, then gone on its own", async () => {
+    await reach(25, UNSAVED);
+    expect(goalToast()!.duration).toBe(9_000);
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(goalToast()).toBeUndefined();
+  });
+
+  it("active and not saved at 100: no tip", async () => {
+    await reach(100, UNSAVED);
+    expectPlain(100, 150);
+  });
+
+  it("active and saved at 25: today's toast, no tip", async () => {
+    await reach(25, SAVED);
+    expectPlain(25, 50);
+  });
+
+  it("active and saved at 50: today's See my key tip", async () => {
+    await reach(50, SAVED);
+    expectSeeMyKey();
+  });
+
+  for (const [name, saveLab] of NOT_ACTIVE) {
+    it(`${name} at 25: today's toast, no tip`, async () => {
+      await reach(25, saveLab);
+      expectPlain(25, 50);
+    });
+
+    it(`${name} at 50: today's See my key tip`, async () => {
+      await reach(50, saveLab);
+      expectSeeMyKey();
+    });
+  }
+
+  it("today's See my key tip still shows once per browser", async () => {
+    window.localStorage.setItem(LAB_KEY_TIP_SEEN, "1");
+    await reach(50, NOT_FLAGGED);
+    expectPlain(50, 100);
   });
 });
