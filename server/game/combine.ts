@@ -417,11 +417,22 @@ const REASK_MAX_FIRST_MS = 3_000;
 /**
  * The most rescue calls to the fallback model that a UTC day may start: the daily stats
  * "llm:hedged" and "llm:retried" together, which count one such call each. At about $0.0005 a
- * call that is about $3 a day at most. Past it a slow or failed call waits for the main model
- * alone, as it did before the fallback existed. The stats are bumped after each combine, so the
- * ceiling can be passed by the calls in flight when it is reached: a few dozen at most.
+ * call that is about $6 on the worst day. The OpenAI budget pays for them: the image cap counts
+ * each as five model calls (server/ratelimit.ts imageCapToday, FALLBACK_CALL_WEIGHT), so what a
+ * day spends here is taken out of the art budget of the 7 days after it. With 12,000 of them on
+ * a day of 70,000 calls that cap is about 660 images, still above the floor of 500. Past the
+ * ceiling a slow or failed call waits for the main model alone, as it did before the fallback
+ * existed. The stats are bumped after each combine, so the ceiling can be passed by the calls in
+ * flight when it is reached: a few dozen at most.
+ *
+ * It was 6,000 (about $3, outside the budget arithmetic) through 2026-12-17, a day when the main
+ * model was slow all morning and 6,000 was too low: of 57,932 first asks 8,262 had their first
+ * answer later than 5 s, the fallback call started 6,000 times and won 4,994 of them (83%), the
+ * ceiling was reached at about 18:00 UTC and 655 combines then timed out (373 of them in the
+ * 18:00 UTC hour); 1.3% of the day's calls failed. The fallback worked and its ceiling was what
+ * ran out.
  */
-export const FALLBACK_DAILY_MAX = 6_000;
+export const FALLBACK_DAILY_MAX = 12_000;
 
 /**
  * The gate of the model call's fallback (proposeElement's `mayFallback`): whether today's (UTC)

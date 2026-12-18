@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { HEDGE_AFTER_MS } from "../../server/ai/llm.ts";
+import { LLM_CALL_USD } from "../../server/env.ts";
 import { NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf } from "../../server/game/arm.ts";
 import { FALLBACK_DAILY_MAX as SERVER_FALLBACK_DAILY_MAX } from "../../server/game/combine.ts";
+import { FALLBACK_CALL_WEIGHT as SERVER_FALLBACK_CALL_WEIGHT, FALLBACK_COUNTED_FROM, imageCapToday } from "../../server/ratelimit.ts";
 import {
   addDays,
   type ArmDay0,
@@ -14,9 +16,12 @@ import {
   cohortStats,
   collect,
   FALLBACK_AFTER_S,
+  FALLBACK_BUDGETED_FROM,
   FALLBACK_CALL_USD,
+  FALLBACK_CALL_WEIGHT,
   FALLBACK_DAILY_MAX,
   FALLBACK_FROM,
+  fallbackMaxOn,
   gaDay,
   isSchoolDay,
   jarArms,
@@ -43,6 +48,16 @@ import {
   shareOfArm,
   weekOf,
 } from "./checkin.ts";
+
+/** The rows of the table counters that the server's own image cap read finds (imageCapToday); the one test that asks it sets them. */
+const serverDb = vi.hoisted(() => ({ counters: [] as { key: string; count: string }[] }));
+// The server's `q` answers that one statement from those rows: the rows of the keys it names.
+// The check-in reads through a client it is handed, and the tests hand it a fake one, so
+// nothing in this file reaches a database.
+vi.mock("../../server/db.ts", async (orig) => ({
+  ...(await orig<typeof import("../../server/db.ts")>()),
+  q: async (_sql: string, params: unknown[] = []) => serverDb.counters.filter((row) => (params[0] as string[]).includes(row.key)),
+}));
 
 const DAY = 86_400_000;
 const at = (iso: string) => Date.parse(iso);
@@ -371,7 +386,7 @@ describe("the page", () => {
       "Model hedging, 12-03 to 12-08: 2.0% of calls hedged, the hedge won 50% of those, 1.0% answered after 5 s.",
       "Server denials, 12-02 to 12-08 (users from GA, added up over the days): llm.player 40 events, 6 users; llm.player.day 90 events, 1 user. Art rules are in row 8.",
       "Element reports, last 7 days: 3, 2 marked inappropriate: Mud Pie.",
-      "Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring. Not counted in that: 800 extra model calls (fallback calls from 12-16, corrective retries from 12-15, hedges before), about $0.08.",
+      "Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring. Extra model calls: 800 (fallback calls from 12-16, which the image cap counts from 12-18; corrective retries from 12-15; hedges before), about $0.08.",
       "Function calls (database count): 69,330 this billing period (11-26 to 12-25) through 12-08, on course for about 0.14 million (7% of 2,000,000).",
       "Lab key, last 7 days: none yet.",
       "Your school today, last 7 days: none yet.",
@@ -398,8 +413,9 @@ describe("the page", () => {
       return page.slice(row8 + 1, row8 + 3);
     };
     const costLine = (page: string[]) => page.find((l) => l.startsWith("Cost, "))!;
-    const NOT_COUNTED = "(fallback calls from 12-16, corrective retries from 12-15, hedges before)";
-    const plain = `Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring. Not counted in that: 800 extra model calls ${NOT_COUNTED}, about $0.08.`;
+    /** What the extra model calls are, as the cost line says it. */
+    const EXTRA = "(fallback calls from 12-16, which the image cap counts from 12-18; corrective retries from 12-15; hedges before)";
+    const plain = `Cost, 12-02 to 12-08: 9,500 images at $0.0053 and 50,000 model calls at about $0.0001 come to $55.35, about $237 per 30 days, excluding sort scoring. Extra model calls: 800 ${EXTRA}, about $0.08.`;
 
     it("shows each day's cap once model calls have lowered one, and says so on the cost line", () => {
       // 75,000 model calls on 12-03 leave 1,698 images a day from 12-04. On 12-07, 90,000 charged
@@ -439,7 +455,7 @@ describe("the page", () => {
       expect(c.cost.image_cap_lowered).toEqual({ day: "2026-12-08", image_cap: 1_226 });
       const page = lines(render(c));
       expect(artLines(page)).toEqual(["images used 2,000 2,000 1,698 1,698 1,200", "of the day's image cap 2,000 2,000 1,698 1,698 1,226 above 500"]);
-      expect(costLine(page)).toMatch(/ excluding sort scoring\. Not counted in that: [^.]+, about \$0\.08\. OpenAI budget \$16\.50 a day: model calls come first, so the image cap was 1,226 on 12-08\.$/);
+      expect(costLine(page)).toMatch(/ excluding sort scoring\. Extra model calls: 800 \([^.]+\), about \$0\.08\. OpenAI budget \$16\.50 a day: model calls come first, so the image cap was 1,226 on 12-08\.$/);
     });
 
     it("marks a day whose cap is at the floor", () => {
@@ -494,16 +510,18 @@ describe("the page", () => {
       expect(lines(render(small))).toContain("images used of 1,000 2,000 2,000 2,000 2,000 1,500");
     });
 
-    it("says how many extra model calls the cost and the cap leave out", () => {
+    it("says how many extra model calls there were beside the total, and what they add", () => {
       // 800 hedge calls are in the page's data; with 150 third calls and 16,682 corrective retries
       // the seven days hold 17,632. A day before them and today are not counted. These days are
       // all before the fallback model, so every call is priced as a main call.
       const more = [stat("llm:third", "2026-12-08", 150), stat("llm:corrected", "2026-12-07", 16_682), stat("llm:third", "2026-12-01", 999), stat("llm:corrected", "2026-12-09", 77)];
       const c = build({ ...raw, counters: [...raw.counters, ...more] }, now, opts);
       expect(c.cost).toMatchObject({ uncounted_calls: 17_632, fallback_calls: 0, uncounted_usd: 1.76 });
-      expect(costLine(lines(render(c)))).toBe(plain.replace(`800 extra model calls ${NOT_COUNTED}, about $0.08.`, `17,632 extra model calls ${NOT_COUNTED}, about $1.76.`));
-      // They change neither the cost nor any day's image cap: 100,000 of them on 12-07 would
-      // lower the cap of 12-08 if they counted as model calls.
+      expect(costLine(lines(render(c)))).toBe(plain.replace(`Extra model calls: 800 ${EXTRA}, about $0.08.`, `Extra model calls: 17,632 ${EXTRA}, about $1.76.`));
+      // The clause no longer says what the budget leaves out: fallback calls are in it.
+      expect(costLine(lines(render(c)))).not.toMatch(/not counted/i);
+      // Hedges and corrective retries change neither the cost nor any day's image cap: 100,000
+      // of them on 12-07 would lower the cap of 12-08 if they counted as model calls.
       expect(c.cost).toMatchObject({ model_calls: 50_000, total_usd: 55.35, per_30_days_usd: 237, image_cap_lowered: null });
       const many = build({ ...raw, counters: [...raw.counters, stat("llm:corrected", "2026-12-07", 100_000)] }, now, opts);
       expect(many.image_cap_by_day).toEqual(checkin.image_cap_by_day);
@@ -512,7 +530,7 @@ describe("the page", () => {
       const hedges = (n: number) => build({ ...raw, counters: [...raw.counters.filter((x) => !x.key.startsWith("stat:llm:hedged:")), ...(n > 0 ? [stat("llm:hedged", "2026-12-08", n)] : [])] }, now, opts);
       expect(hedges(0).cost).toMatchObject({ uncounted_calls: 0, uncounted_usd: 0 });
       expect(costLine(lines(render(hedges(0))))).toMatch(/, excluding sort scoring\.$/);
-      expect(costLine(lines(render(hedges(1))))).toMatch(/ excluding sort scoring\. Not counted in that: 1 extra model call \(fallback calls from 12-16, corrective retries from 12-15, hedges before\), about \$0\.00\.$/);
+      expect(costLine(lines(render(hedges(1))))).toMatch(/ excluding sort scoring\. Extra model calls: 1 \(fallback calls from 12-16, which the image cap counts from 12-18; corrective retries from 12-15; hedges before\), about \$0\.00\.$/);
     });
 
     it("prices a hedged or retried call as a fallback call from 12-16, and every other extra call as a main call", () => {
@@ -541,13 +559,17 @@ describe("the page", () => {
       // 12-15 and 9,800 corrective retries) at $0.0001 are $1.17. At one price all 12,252 would read $1.23.
       expect(c.cost).toMatchObject({ from: "2026-12-11", to: "2026-12-17", uncounted_calls: 12_252, fallback_calls: 600, fallback_call_usd: 0.0005, uncounted_usd: 1.47 });
       expect(costLine(lines(render(c)))).toBe(
-        `Cost, 12-11 to 12-17: 0 images at $0.0053 and 50,000 model calls at about $0.0001 come to $5.00, about $21 per 30 days, excluding sort scoring. Not counted in that: 12,252 extra model calls ${NOT_COUNTED}, about $1.47.`,
+        `Cost, 12-11 to 12-17: 0 images at $0.0053 and 50,000 model calls at about $0.0001 come to $5.00, about $21 per 30 days, excluding sort scoring. Extra model calls: 12,252 ${EXTRA}, about $1.47.`,
       );
-      // The model calls, the total and the image cap are as without them: no budget counts a fallback call.
+      // The model calls and the total are as without them: the line gives them beside its total.
       const bare = build({ ...empty, counters: calls }, friday, opts);
       expect(c.cost).toMatchObject({ model_calls: 50_000, model_call_usd: 0.0001, total_usd: 5, per_30_days_usd: 21, image_cap_lowered: null });
-      expect(c.image_cap_by_day).toEqual(bare.image_cap_by_day);
-      expect(bare.cost).toMatchObject({ uncounted_calls: 0, fallback_calls: 0, uncounted_usd: 0 });
+      expect(bare.cost).toMatchObject({ model_calls: 50_000, total_usd: 5, uncounted_calls: 0, fallback_calls: 0, uncounted_usd: 0 });
+      // The image caps through 12-17 are as without them too. Today's, 12-18, counts the fallback
+      // calls: 12-16 is its busiest day, 20,000 calls and 5 for each of 420 fallback calls.
+      expect(c.image_cap_by_day.slice(0, -1)).toEqual(bare.image_cap_by_day.slice(0, -1));
+      expect(bare.image_cap_by_day.at(-1)).toEqual({ day: "2026-12-18", busiest_model_calls: 20_000, image_cap: 2_000 });
+      expect(c.image_cap_by_day.at(-1)).toEqual({ day: "2026-12-18", busiest_model_calls: 22_100, image_cap: 2_000 });
       // One stat on one day at a time, 1,000 calls each: the day and the stat decide the price.
       const usd = (name: string, day: string) => build({ ...empty, counters: [...calls, stat(name, day, 1_000)] }, friday, opts).cost;
       expect(usd("llm:hedged", "2026-12-15")).toMatchObject({ uncounted_calls: 1_000, fallback_calls: 0, uncounted_usd: 0.1 });
@@ -560,6 +582,118 @@ describe("the page", () => {
       // Counters that count no call are not among them.
       expect(usd("llm:hedge_won", "2026-12-17")).toMatchObject({ uncounted_calls: 0, uncounted_usd: 0 });
       expect(usd("llm:late", "2026-12-17")).toMatchObject({ uncounted_calls: 0, uncounted_usd: 0 });
+    });
+
+    describe("fallback calls, which the budget pays for", () => {
+      // Saturday 12-19: the shown school days are 12-14 to 12-18, and today's cap is already fixed.
+      const saturday = at("2026-12-19T15:00:00Z");
+      const slow = [
+        // 12-15, the last day of the identical second call: its 9,000 hedges went to the main model.
+        budget("llm", "2026-12-15", 50_000),
+        stat("llm:hedged", "2026-12-15", 9_000),
+        // 12-16, the first day of the fallback model: 1,150 fallback calls.
+        budget("llm", "2026-12-16", 58_000),
+        stat("llm:hedged", "2026-12-16", 1_000),
+        stat("llm:retried", "2026-12-16", 150),
+        // 12-17, a slow morning: 60,000 model calls, 2,000 of them second asks, and 6,050 fallback calls.
+        budget("llm", "2026-12-17", 58_000),
+        stat("neh:reask", "2026-12-17", 2_000),
+        stat("llm:hedged", "2026-12-17", 5_900),
+        stat("llm:retried", "2026-12-17", 150),
+        // Neither is a fallback call: a win counts no call, and no cap counts a corrective retry.
+        stat("llm:hedge_won", "2026-12-17", 4_994),
+        stat("llm:corrected", "2026-12-17", 11_000),
+      ];
+      const capsBy = (c: ReturnType<typeof build>) => c.image_cap_by_day.map((x) => [x.day.slice(5), x.busiest_model_calls, x.image_cap]);
+
+      it("counts with the server's numbers", () => {
+        // The check-in keeps its own copies. Its FALLBACK_FROM is the server's first counted day:
+        // the first full day of the fallback model.
+        expect(FALLBACK_CALL_WEIGHT).toBe(SERVER_FALLBACK_CALL_WEIGHT);
+        expect(FALLBACK_FROM).toBe(FALLBACK_COUNTED_FROM);
+        // The header comment and docs/ARCHITECTURE.md say 5, 12-16 and 12-18.
+        expect([FALLBACK_CALL_WEIGHT, FALLBACK_FROM, FALLBACK_BUDGETED_FROM]).toEqual([5, "2026-12-16", "2026-12-18"]);
+        // The weight is what the cost line's price of a fallback call comes to in main calls.
+        expect(FALLBACK_CALL_WEIGHT * LLM_CALL_USD).toBeCloseTo(FALLBACK_CALL_USD, 10);
+      });
+
+      it("lowers the cap of the seven days after a slow morning, from 12-18", () => {
+        // 12-17 counts as 60,000 + 5 × 6,050 = 90,250 calls: (16.50 − 9.025) / 0.0053 leaves 1,410
+        // images a day from 12-18 through 12-24. The 9,000 hedges of 12-15 would make that day
+        // 95,000 if they counted, and the corrective retries of 12-17 would add 11,000.
+        const c = build({ ...empty, counters: slow }, at("2026-12-26T15:00:00Z"), opts);
+        expect(capsBy(c)).toEqual([
+          ["12-15", 0, 2_000],
+          ["12-16", 50_000, 2_000],
+          ["12-17", 58_000, 2_000],
+          ["12-18", 90_250, 1_410],
+          ["12-19", 90_250, 1_410],
+          ["12-20", 90_250, 1_410],
+          ["12-21", 90_250, 1_410],
+          ["12-22", 90_250, 1_410],
+          ["12-23", 90_250, 1_410],
+          ["12-24", 90_250, 1_410],
+          ["12-25", 0, 2_000], // 12-17 is more than 7 days back
+          ["12-26", 0, 2_000],
+        ]);
+      });
+
+      it("keeps the cap that applied on a day before 12-18", () => {
+        // 12-17 was served before the rule: its cap goes by the 58,000 calls of 12-16. With that
+        // day's 1,150 fallback calls it would be 63,750 calls and 1,910 images.
+        const c = build({ ...empty, counters: slow }, saturday, opts);
+        expect(capsBy(c).slice(0, 3)).toEqual([["12-15", 0, 2_000], ["12-16", 50_000, 2_000], ["12-17", 58_000, 2_000]]);
+        // Through 12-17 the caps are those of the same days with no fallback stat at all.
+        const none = build({ ...empty, counters: slow.filter((x) => !/^stat:llm:(hedged|retried):/.test(x.key)) }, saturday, opts);
+        expect(capsBy(none)).toEqual([["12-15", 0, 2_000], ["12-16", 50_000, 2_000], ["12-17", 58_000, 2_000], ["12-18", 60_000, 1_981], ["12-19", 60_000, 1_981]]);
+        expect(capsBy(c).slice(3)).toEqual([["12-18", 90_250, 1_410], ["12-19", 90_250, 1_410]]);
+      });
+
+      it("gives each day from 12-18 the cap the server gives it for the same counters", async () => {
+        // The server's own read (imageCapToday), asked once on each of those days. It reads the cap
+        // and the budget from the environment, and importing the check-in loads the repo's .env:
+        // this test is about the rule, so it runs on the defaults whatever .env holds.
+        const kept = { cap: process.env.IMAGE_DAILY_CAP, usd: process.env.OPENAI_DAILY_USD };
+        delete process.env.IMAGE_DAILY_CAP;
+        delete process.env.OPENAI_DAILY_USD;
+        onTestFinished(() => {
+          if (kept.cap !== undefined) process.env.IMAGE_DAILY_CAP = kept.cap;
+          if (kept.usd !== undefined) process.env.OPENAI_DAILY_USD = kept.usd;
+        });
+        serverDb.counters = slow.map((x) => ({ key: x.key, count: String(x.count) }));
+        const mirrored = build({ ...empty, counters: slow }, at("2026-12-26T15:00:00Z"), opts).image_cap_by_day.filter((x) => x.day >= FALLBACK_BUDGETED_FROM);
+        const served: number[] = [];
+        for (const x of mirrored) served.push(await imageCapToday(at(`${x.day}T09:00:00Z`)));
+        expect(served).toEqual([1_410, 1_410, 1_410, 1_410, 1_410, 1_410, 1_410, 2_000, 2_000]);
+        expect(mirrored.map((x) => x.image_cap)).toEqual(served);
+      });
+
+      it("shows the lowered cap on the page, and the calls on the cost line", () => {
+        const c = build({ ...empty, counters: [...slow, budget("image", "2026-12-17", 1_990), budget("image", "2026-12-18", 1_400)] }, saturday, opts);
+        expect(c.days.map((d) => [d.day.slice(5), d.images_used, d.image_cap])).toEqual([
+          ["12-14", null, 2_000],
+          ["12-15", null, 2_000],
+          ["12-16", null, 2_000],
+          ["12-17", 1_990, 2_000],
+          ["12-18", 1_400, 1_410],
+        ]);
+        expect(c.cost).toMatchObject({ model_calls: 168_000, total_usd: 34.77, uncounted_calls: 27_200, fallback_calls: 7_200, uncounted_usd: 5.6, image_cap_lowered: { day: "2026-12-18", image_cap: 1_410 } });
+        const page = lines(render(c));
+        expect(artLines(page)).toEqual(["images used - - - 1,990 1,400", "of the day's image cap 2,000 2,000 2,000 2,000 1,410 above 500"]);
+        // 7,200 fallback calls at $0.0005 and 20,000 other calls (the hedges of 12-15, the corrective retries) at $0.0001.
+        expect(costLine(page)).toBe(
+          `Cost, 12-12 to 12-18: 3,390 images at $0.0053 and 168,000 model calls at about $0.0001 come to $34.77, about $149 per 30 days, excluding sort scoring. Extra model calls: 27,200 ${EXTRA}, about $5.60. OpenAI budget $16.50 a day: model calls come first, so the image cap was 1,410 on 12-18.`,
+        );
+      });
+
+      it("stays above the floor after a day at the fallback ceiling", () => {
+        // 12-18 with 70,000 model calls and 12,000 fallback calls counts as 130,000: (16.50 − 13.00) / 0.0053 leaves 660 images.
+        const atCeiling = (calls: number) => build({ ...empty, counters: [budget("llm", "2026-12-18", calls), stat("llm:hedged", "2026-12-18", 11_000), stat("llm:retried", "2026-12-18", 1_000)] }, saturday, opts);
+        expect(FALLBACK_CALL_WEIGHT * FALLBACK_DAILY_MAX).toBe(60_000);
+        expect(atCeiling(70_000).image_cap_by_day.at(-1)).toEqual({ day: "2026-12-19", busiest_model_calls: 130_000, image_cap: 660 });
+        // The floor still holds for a busier day: 80,000 calls would leave 471.
+        expect(atCeiling(80_000).image_cap_by_day.at(-1)).toEqual({ day: "2026-12-19", busiest_model_calls: 140_000, image_cap: 500 });
+      });
     });
   });
 
@@ -615,7 +749,22 @@ describe("the page", () => {
       it("is the server's number", () => {
         // The check-in keeps its own copy, so that the script does not load the game server.
         expect(FALLBACK_DAILY_MAX).toBe(SERVER_FALLBACK_DAILY_MAX);
-        expect(FALLBACK_DAILY_MAX).toBe(6_000); // the header comment and docs/ARCHITECTURE.md say 6,000
+        expect(FALLBACK_DAILY_MAX).toBe(12_000); // the header comment and docs/ARCHITECTURE.md say 12,000
+        // It was 6,000 on the fallback's first two days: a day is read against the ceiling it had.
+        expect(["2026-12-16", "2026-12-17", "2026-12-18", "2027-01-04"].map(fallbackMaxOn)).toEqual([6_000, 6_000, 12_000, 12_000]);
+      });
+
+      it("reads a day from 12-18 against 12,000, with a sentence for each ceiling reached", () => {
+        // Fri 12-18 with 9,000 hedged calls: 2,999 retried make 11,999, under its ceiling and well above the 6,000 of the days before.
+        const friday = (retried: number) => withStats(...llm("2026-12-18", 60_000, 9_000, 7_000, 9_500), stat("llm:retried", "2026-12-18", retried));
+        expect(friday(2_999).hedging!.ceiling_days).toEqual([]);
+        expect(hedgingLine(friday(2_999))).toMatch(/^Model fallback, 12-16 to 12-18: .* answered after 5 s\.$/);
+        expect(friday(3_000).hedging!.ceiling_days).toEqual(["2026-12-18"]);
+        expect(hedgingLine(friday(3_000))).toMatch(/ answered after 5 s\. The fallback ceiling of 12,000 a day was reached ! on 12-18\.$/);
+        // With 12-17 at the 6,000 it had (170 hedged and 5,860 retried): the line names both ceilings.
+        const both = withStats(stat("llm:retried", "2026-12-17", 5_860), ...llm("2026-12-18", 60_000, 9_000, 7_000, 9_500), stat("llm:retried", "2026-12-18", 3_000));
+        expect(both.hedging!.ceiling_days).toEqual(["2026-12-17", "2026-12-18"]);
+        expect(hedgingLine(both)).toMatch(/ answered after 5 s\. The fallback ceiling of 6,000 a day was reached ! on 12-17\. The fallback ceiling of 12,000 a day was reached ! on 12-18\.$/);
       });
 
       it("leaves the line as it is for a day under the ceiling", () => {

@@ -225,16 +225,19 @@ or that has failed, is rescued by one call to another model (`ask` in `server/ai
   answers in about 1.5 s. A failure of that one call is the combine's failure.
 - **At most four calls per combine**: the first, its fallback, the corrective retry, its
   fallback. A second ask (below) adds its own question.
-- **The daily ceiling on fallback calls.** A UTC day starts at most 6,000 of them
+- **The daily ceiling on fallback calls.** A UTC day starts at most 12,000 of them
   (`FALLBACK_DAILY_MAX` in `server/game/combine.ts`): the calls that the daily stats
   `llm:hedged` and `llm:retried` count, one each (below). At about $0.0005 a call that is
-  about $3 a day at most. The game hands the model call a gate (`mayFallback`, a
+  about $6 on the worst day, and the OpenAI budget pays for it: the image cap counts each of
+  these calls as five model calls (`FALLBACK_CALL_WEIGHT`), so what a day spends on them is
+  taken out of the art of the 7 days after it (see "Images"). The game hands the model call
+  a gate (`mayFallback`, a
   `FallbackGate` in `server/ai/llm.ts`; the game's is `fallbackUnderMax`), and `ask` asks it
   once for a question, at the moment its fallback call is due and never before. The gate is
   one read of today's two counters in the table `counters`, and a combine that answers in
   time makes none. The first call runs on while the gate is asked, and its answer in that
   time is used at once. Yes: the fallback call starts, so at most 300 ms after it was due.
-  No (the two stats together stand at 6,000 or more): that question has no fallback call and
+  No (the two stats together stand at 12,000 or more): that question has no fallback call and
   waits for the main model alone, and a first call that has failed fails the question. The
   child comes first: a read that fails (logged as `[combine] fallback ceiling read failed`),
   or a gate with no answer after 300 ms (`GATE_MS`; logged as `[llm] fallback gate`), counts
@@ -243,9 +246,16 @@ or that has failed, is rescued by one call to another model (`ask` in `server/ai
   that goes straight to the fallback model (after an answer of that model) is not asked
   about: it stands in for a main-model call, one for one, and `llm:corrected` counts it. And
   the fallback call of a second ask (below) passes the same gate, so it stops with the
-  others, but it is in neither stat and adds nothing to the 6,000. The mock AI makes no
+  others, but it is in neither stat and adds nothing to the 12,000. The mock AI makes no
   fallback call and never asks. The check-in marks a day that reached the ceiling (see
   "Analytics").
+  **Why 12,000.** Until the deploy of 2026-12-18 UTC the ceiling was 6,000, about $3 a day
+  that the budget arithmetic left out. On Thu 2026-12-17 the main model was slow all morning:
+  of 57,932 first asks, 8,262 had their first answer later than 5 s. The fallback call
+  started 6,000 times and won 4,994 of them (83%). The ceiling was reached at about 18:00
+  UTC, and 655 combines then timed out, 373 of them in the 18:00 UTC hour; 1.3% of the day's
+  calls failed. The fallback worked: its ceiling was too low for such a day, and its $3 was
+  spent outside the budget. So the ceiling is twice as high, and the budget counts the calls.
 - A provider failure, or no time left, is 503 `ai_unavailable`; nothing is saved.
 - **Why another model, and not the same call again.** Until 2026-12-15 the rescue was an
   identical call to the main model after 3 s (the hedge), and on 12-15 itself one more after
@@ -313,12 +323,14 @@ more than 5 s), `corrected` (a corrective retry was sent; once per combine) and 
 `hedge_won` and `retried` can each be counted twice for one combine. An ordinary fast answer
 counts nothing: the denominator is the day's `budget.llm` counter, charged once per new-recipe
 request before the model is asked and not again for a fallback call or a corrective retry. So
-`hedged` and `retried` each count one more model call that no budget counts, a call to the
-fallback model at about five times the price of a main call, and `corrected` one more, to the
-model that answered the first question: the OpenAI budget and the day's image cap (see
-"Images") go by `budget.llm` and `neh:reask` alone. What holds `hedged` and `retried` is the
-daily ceiling above: together at most 6,000 a UTC day (`FALLBACK_DAILY_MAX`), and a few dozen
-in flight. The check-in's cost line gives these calls and what they add beside its total (see
+`hedged` and `retried` each count one more model call that `budget.llm` does not, a call to
+the fallback model at about five times the price of a main call, and `corrected` one more, to
+the model that answered the first question. The OpenAI budget pays for the fallback calls:
+the day's image cap (see "Images") goes by `budget.llm`, `neh:reask` and, from UTC day
+2026-12-16, five model calls for each `hedged` or `retried` call (`FALLBACK_CALL_WEIGHT`).
+It does not count `corrected`. What holds `hedged` and `retried` is the daily ceiling above:
+together at most 12,000 a UTC day (`FALLBACK_DAILY_MAX`), and a few dozen in flight. The
+check-in's cost line gives all of these calls and what they add beside its total (see
 "Analytics"). The names `hedged` and `hedge_won` are older than the fallback model: through
 UTC day 2026-12-15 they counted the identical second call of that time, so the check-in reads
 them as fallback calls from 2026-12-16 (`FALLBACK_FROM`). The stats `third` and `third_won`
@@ -506,24 +518,35 @@ exist for 2026-12-15 alone, and nothing writes them, or `uncached`, any more.
    `calls` is the most model calls of any of the 7 complete UTC days before it (`imageCapFor`
    in `server/ratelimit.ts`; see "Images"): 2,000 images up to 59,000 calls, 1,698 at 75,000,
    1,226 at 100,000, and the floor of 500 from about 138,500 calls, where a day can cost up to
-   $2.65 more than the budget. The limit is graceful: art thins out, tiles keep their emoji,
-   and no combine is refused for it. It follows the days before, so a day busier than any of
-   those 7 costs more than the budget that day and the cap is lower from the next.
-   **Fallback calls have a ceiling of their own**: `FALLBACK_DAILY_MAX`, 6,000 a UTC day, about
-   $3 at $0.0005 a call (a constant in `server/game/combine.ts`, not a setting; see "The model
-   call"). It counts the calls to the fallback model that rescue a late or failed call (the
-   daily stats `llm:hedged` + `llm:retried`), which neither `LLM_DAILY_CAP` nor
-   `OPENAI_DAILY_USD` counts. It is checked only when such a call is about to start, by one
-   read of the two counters. Past it nothing is refused: a slow or failed call waits for the
-   main model alone. A read that fails, or takes more than 300 ms, allows the call, and the
-   calls in flight when the ceiling is reached still go (a few dozen). So the most the model
-   can cost in a day is two calls to the main model per combination (the first and the
-   corrective retry: about $40 at `LLM_DAILY_CAP`) plus those 6,000 fallback calls. Without
-   the ceiling it could be ten to twelve times the $20 (two main and two fallback calls for
-   every combination). Two things are outside the count: a corrective retry that follows an
-   answer of the fallback model goes to that model in place of the main one (at most one for
-   each rescued combination), and a second ask of never empty-handed makes its own calls, a
-   fallback call among them while the day is under the ceiling.
+   $2.65 more than the budget. A day's calls are its new recipes (`budget.llm`), its second
+   asks (`neh:reask`) and, from UTC day 2026-12-16, its fallback calls for a late or failed
+   call (`llm:hedged` + `llm:retried`) at five calls each (`FALLBACK_CALL_WEIGHT`), because
+   one costs about five main calls. So the budget pays for the fallback: after a slow morning
+   the image cap of the 7 days after it is lower by what those calls cost. Corrective retries
+   are the model calls it does not count (one at most per combination). The limit is
+   graceful: art thins out, tiles keep their emoji, and no combine is refused for it. It
+   follows the days before, so a day busier than any of those 7 costs more than the budget
+   that day and the cap is lower from the next.
+   **Fallback calls have a ceiling of their own**: `FALLBACK_DAILY_MAX`, 12,000 a UTC day,
+   about $6 at $0.0005 a call (a constant in `server/game/combine.ts`, not a setting; see "The
+   model call"). It counts the calls to the fallback model that rescue a late or failed call
+   (the daily stats `llm:hedged` + `llm:retried`), which `LLM_DAILY_CAP` does not count and
+   `OPENAI_DAILY_USD` pays for, as above: a day at the ceiling with 70,000 model calls counts
+   as 130,000 and leaves about 660 images a day, above the floor of 500. The ceiling was
+   6,000 (about $3, outside the budget arithmetic) until the deploy of 2026-12-18 UTC: on
+   12-17 a morning of slow model calls reached it at about 18:00 UTC and 655 combines then
+   timed out ("The model call" has that day's numbers). It is checked only when such a call
+   is about to start, by one read of the two counters. Past it nothing is refused: a slow or
+   failed call waits for the main model alone. A read that fails, or takes more than 300 ms,
+   allows the call, and the calls in flight when the ceiling is reached still go (a few
+   dozen). So the most the model can cost in a day is two calls to the main model per
+   combination (the first and the corrective retry: about $40 at `LLM_DAILY_CAP`) plus those
+   12,000 fallback calls. Without the ceiling it could be ten to twelve times the $20 (two
+   main and two fallback calls for every combination). Two things are outside the ceiling's
+   count: a corrective retry that follows an answer of the fallback model goes to that model
+   in place of the main one (at most one for each rescued combination), and a second ask of
+   never empty-handed makes its own calls, a fallback call among them while the day is under
+   the ceiling. The image cap counts neither that retry nor that fallback call.
    Budgets are charged only after the per-player/per-IP limits pass (and, for new players,
    after the PoW salt is spent), and a budget denial refunds every counter of that request
    (budgets and per-player/per-IP alike), so rejected requests never consume them. Budget rows
@@ -597,21 +620,43 @@ paid first and images get what is left:
 
 with `LLM_CALL_USD` 0.0001, `IMAGE_USD` 0.0053 and `IMAGE_DAILY_FLOOR` 500 (constants in
 `server/env.ts`, which the check-in shares). `calls` is the largest daily model-call count of
-the 7 complete UTC days before the day, a day's count being its `budget.llm` counter plus its
-`neh:reask` stat (a second ask is a model call that `budget.llm` does not count). Fallback
-calls and corrective retries are model calls too, and nothing adds them to `calls` (daily
-stats `llm:hedged`, `llm:retried`, `llm:corrected`). Over 2026-12-08..14, when the extra call
-was still an identical hedge after 3 s at the price of a main call, there were 17,632 of
-them, about $1.76 beside the $37.57 of the 375,693 calls that were counted. A fallback call
-costs about $0.0005, five times as much, and on an ordinary school day far fewer calls get
-one: on the school days of that week 6.4% of calls were hedged after 3 s and 1.0% were
-answered after 5 s, which is where the fallback call starts now. On a slow day more do: on
-2026-12-15, 7.6% of the calls up to 18:30 UTC were answered after 5 s (2,620 of 34,444).
-What the budget does not count is bounded all the same: a day starts at most 6,000 fallback
-calls for a late or failed call (`FALLBACK_DAILY_MAX`, the daily ceiling in "The model
-call"), about $3 beside the budget, and a combination has one corrective retry at most. The
-check-in's cost line gives their number and what they add, and its fallback line marks a day
-that reached the ceiling (see "Analytics"). So, by the counted calls, the cap is
+the 7 complete UTC days before the day. A day's count is the sum of:
+
+- its `budget.llm` counter, one for each new recipe asked of the model;
+- its `neh:reask` stat (a second ask is a model call that `budget.llm` does not count);
+- for a UTC day from 2026-12-16 (`FALLBACK_COUNTED_FROM`, the first full day of the fallback
+  model), `FALLBACK_CALL_WEIGHT` (5) times its fallback calls for a late or failed call, the
+  daily stats `llm:hedged` + `llm:retried`. A fallback call costs about $0.0005, five times
+  a main call, and the formula prices every call at `LLM_CALL_USD`. On earlier days the two
+  stats counted identical calls to the main model, which the count never held: those days
+  stay as they were.
+
+So fallback calls are model calls that the budget pays for: after a slow morning the image
+cap of the 7 days after it is lower by what the fallback cost, and spend stays on the line
+of $16.50 a day. The budget counts them since the deploy of 2026-12-18 UTC (the cap of that
+day is the first with them, for 12-16 and 12-17). Before it nothing added them to
+`calls`, and a ceiling of 6,000 a day held them to about $3 beside the budget. Then, on Thu
+2026-12-17, the main model was slow all morning: of 57,932 first asks 8,262 had their first
+answer later than 5 s, the fallback call started 6,000 times and won 4,994 of them (83%),
+the ceiling was reached at about 18:00 UTC and 655 combines then timed out. The fallback
+worked: its ceiling was too low for such a day, and its $3 was spent outside this
+arithmetic. So the ceiling is 12,000 now (`FALLBACK_DAILY_MAX`, the daily ceiling in "The
+model call"), about $6 on the worst day, and that money is inside the budget: 12,000
+fallback calls on a day of 70,000 calls count as 130,000 and leave about 660 images a day,
+above the floor. 12-17 itself counts as 98,053 calls (57,932 new recipes, 10,121 second asks
+and 5 times 6,000 fallback calls), which leaves 1,263 images a day from 12-18; by its new
+recipes and second asks alone 12-18 would have had 1,768, after the 71,295 calls of 12-11.
+An ordinary school day has far fewer fallback calls: on the school days of 2026-12-08..14
+1.0% of calls were answered after 5 s, which is where the fallback call starts; on
+2026-12-15, a slow day, 7.6% of the calls up to 18:30 UTC were (2,620 of 34,444).
+
+The budget still does not count three kinds of model call: a corrective retry
+(`llm:corrected`, one at most per combination), the fallback call of a second ask (no stat
+counts it), and the hedges of the days before the fallback model (over 2026-12-08..14 there
+were 17,632 of those identical calls, about $1.76 beside the $37.57 of the 375,693 calls
+that were counted). The check-in's cost line gives the extra calls and what they add, and
+its fallback line marks a day that reached the ceiling (see "Analytics"). So, by the counted
+calls, the cap is
 2,000 up to 59,000 calls (the busiest day so far, 2026-12-02, had 57,492: nothing changed when
 this shipped), 1,698 at 75,000, 1,226 at 100,000, and the floor of 500 from about 138,500. The
 floor keeps every player's first image possible, at up to 500 × $0.0053 = $2.65 a day over
@@ -623,8 +668,10 @@ budget that day (75,000 calls after a busiest day of 57,492: $7.50 + $10.60 = $1
 the cap is lower from the next day. Model calls themselves are never limited by this budget:
 above 165,000 a day they alone cost more than $16.50, and `LLM_DAILY_CAP` stays their only
 stop.
-`/api/image` gets the cap just before it charges. One statement reads the 14 counter rows
-(`SELECT key, count … WHERE key = ANY($1)`) and the answer is kept in memory for the rest of
+`/api/image` gets the cap just before it charges. One statement reads the counter rows of
+those 7 days (`SELECT key, count … WHERE key = ANY($1)`): the `budget.llm` and `neh:reask`
+rows of each, and the `llm:hedged` and `llm:retried` rows of each day from 2026-12-16, so
+28 keys at most. The answer is kept in memory for the rest of
 the UTC day, so a warm function instance reads once a day and other requests pay no round
 trip. A failed read never fails the request: it logs a warning and uses the instance's last
 answer, or `IMAGE_DAILY_CAP` when it has none, and the next request reads again. The cap is
@@ -1426,11 +1473,13 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   those, Z% answered after 5 s." X is `llm:hedged` of the calls, Y `llm:hedge_won` of
   `llm:hedged` and Z `llm:late` of the calls; `llm:retried`, a fallback call after a
   failure, is not in those shares. Under either wording the line ends "The fallback ceiling
-  of 6,000 a day was reached ! on <days>." when a shown UTC day from 2026-12-16 on has
-  `llm:hedged` plus `llm:retried` at or above 6,000 (`FALLBACK_DAILY_MAX`, the check-in's
+  of 12,000 a day was reached ! on <days>." when a shown UTC day from 2026-12-18 on has
+  `llm:hedged` plus `llm:retried` at or above 12,000 (`FALLBACK_DAILY_MAX`, the check-in's
   copy of the server's number, which a test keeps equal; see "The model call"): for the rest
   of such a day a slow or failed call got no fallback call, so its late and failed calls are
-  not those of a day with the fallback. The five shown school days all fall on or after
+  not those of a day with the fallback. 2026-12-16 and 12-17 are read against the ceiling
+  they had (`fallbackMaxOn`), in a sentence of their own: "The fallback ceiling of 6,000 a
+  day was reached ! on 12-17." The five shown school days all fall on or after
   12-16 from the check-in of Wed 2027-01-06, the winter break lying between; until then the
   fallback's own days are in `llm_by_day` of `--json`), server denials, element reports, cost, function
   calls (the database count
@@ -1534,11 +1583,13 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   every first day since `NIGHT_JAR_FROM`; the cohort the decision is on is in `--json` only
   (see `night_jar` below). The cost line counts second asks as model calls, since
   `budget.llm` does not. Fallback calls, corrective retries and the hedges of earlier days
-  are in neither its model calls nor its total, as they are in neither the OpenAI budget nor
-  the image cap: when the 7 days have any (`llm:hedged` + `llm:retried` + `llm:third` +
-  `llm:corrected`; a stat that does not exist reads as 0, and `llm:third` exists for
-  2026-12-15 alone) the line adds "Not counted in that: N extra model calls (fallback calls
-  from 12-16, corrective retries from 12-15, hedges before), about $X." X prices
+  are in neither its model calls nor its total: when the 7 days have any (`llm:hedged` +
+  `llm:retried` + `llm:third` + `llm:corrected`; a stat that does not exist reads as 0, and
+  `llm:third` exists for 2026-12-15 alone) the line adds "Extra model calls: N (fallback
+  calls from 12-16, which the image cap counts from 12-18; corrective retries from 12-15;
+  hedges before), about $X." The clause began "Not counted in that" while no budget counted
+  any of them; the OpenAI budget pays for the fallback calls now (see "Images"), and still
+  counts no corrective retry and none of the earlier hedges. X prices
   `llm:hedged` and `llm:retried` of the UTC days from 2026-12-16 (`FALLBACK_FROM`) as calls
   to the fallback model, at `FALLBACK_CALL_USD` ($0.0005), and every other call at the price
   of a main call ($0.0001): the same two stats of earlier days, which counted identical
@@ -1546,7 +1597,15 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   that follows an answer of the fallback model goes to that model, and no counter tells it
   from one that goes to the main model, so X reads a little low by those. Under row 8 of
   the school days the page gives the images used of
-  each day's cap (see "Images"; the same `imageCapFor`, over the counters it already loads):
+  each day's cap (see "Images"; the same `imageCapFor`, over the counters it already loads).
+  It prints the cap that applied on each day, so it follows the server's rule by date: the
+  cap of a UTC day from 2026-12-18 (`FALLBACK_BUDGETED_FROM`, the deploy that put fallback
+  calls into the arithmetic) counts, for each of its 7 days from 2026-12-16
+  (`FALLBACK_FROM`), `FALLBACK_CALL_WEIGHT` (5) times `llm:hedged` + `llm:retried`, and the
+  cap of an earlier day is worked out without them. The weight and the first counted day
+  are the check-in's copies of `FALLBACK_CALL_WEIGHT` and `FALLBACK_COUNTED_FROM` in
+  `server/ratelimit.ts`: tests keep them equal, and compare the caps from 12-18 with
+  `imageCapToday` over the same counters. The images used are
   one line, "images used of 2,000", while no shown day's cap is below `IMAGE_DAILY_CAP`.
   Once model calls have lowered one, the caps get a line of their own ("of the day's image
   cap"), with "!" on a day at the floor of 500, and the cost line ends "OpenAI budget $16.50 a
@@ -1556,11 +1615,13 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   `per_school_day`, `per_other_day`, `projected` and `projected_pct`, in place of the old
   calendar-month and 30-day fields; `lab_key.labs`, `lab_key.failed`, `lab_key.moves`,
   `school_today`, the image cap as `days[].image_cap`, `image_cap_by_day`
-  for every UTC day through today and `cost.image_cap_lowered`, `cost.uncounted_calls`,
+  for every UTC day through today (its `busiest_model_calls` holds 5 for each fallback call
+  in a cap from 2026-12-18) and `cost.image_cap_lowered`, `cost.uncounted_calls` (the extra
+  model calls: in neither `cost.model_calls` nor `cost.total_usd`),
   `cost.fallback_calls` (those of them priced at `cost.fallback_call_usd`) and
   `cost.uncounted_usd`, `hedging.fallback` (the window starts on or after `FALLBACK_FROM`),
   `hedging.ceiling_days` (the shown days from `FALLBACK_FROM` that reached the fallback
-  ceiling),
+  ceiling they had),
   the day's `corrected` in `llm_by_day` (the fields for the third call and for uncached
   answers are gone from `hedging` and from the day; the counters of 2026-12-15 are still
   under `stats.llm`), `data_checks`, which
@@ -1794,5 +1855,5 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
 | `DB_SCHEMA` | `alchemy` (default) or `alchemy_e2e`. |
 | `AI_MODE` | `live` (default) or `mock` (forbidden in production). |
 | `LLM_DAILY_CAP`, `IMAGE_DAILY_CAP`, `PLAYER_DAILY_CAP`, `JEV_DAILY_CAP`, `POW_BITS` | Optional overrides. Defaults (`server/env.ts`): 200,000, 2,000, 20,000, 2,500,000 and 16. |
-| `OPENAI_DAILY_USD` | Optional override, default 16.5: OpenAI dollars per UTC day for model calls and images together. Model calls come first and the day's image cap is what they leave, between 500 and `IMAGE_DAILY_CAP` (see "Images"). A value that is not a positive number is ignored. The check-in reads it from `.env`, so keep that equal to the Netlify setting. |
+| `OPENAI_DAILY_USD` | Optional override, default 16.5: OpenAI dollars per UTC day for model calls and images together. Model calls come first, a fallback call counting as five, and the day's image cap is what they leave, between 500 and `IMAGE_DAILY_CAP` (see "Images"). A value that is not a positive number is ignored. The check-in reads it from `.env`, so keep that equal to the Netlify setting. |
 | `SCHOOL_MIN_FLEET` | Tests only (`env.schoolTestFleet`); **honoured only when `DB_SCHEMA` is exactly `alchemy_e2e`**, and never when `CONTEXT=production`. When set there, a network counts as a school once that many players have combined on it today, whatever the weekday and their devices, and the school lookups are not cached. The E2E env sets `1`; unset, or any other schema, is the real rule (see "Your school today"). |

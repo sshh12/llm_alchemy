@@ -631,7 +631,7 @@ describe("a new recipe's stats", () => {
       const gate = await gateOf();
       expect(gate).toEqual(expect.any(Function));
       expect(m.db.mock.calls.filter(([sql]) => /counters/.test(sql as string))).toEqual([]);
-      expect(FALLBACK_DAILY_MAX).toBe(6_000);
+      expect(FALLBACK_DAILY_MAX).toBe(12_000);
     });
 
     it("reads today's hedged and retried counts in one statement", async () => {
@@ -657,16 +657,21 @@ describe("a new recipe's stats", () => {
       }
     });
 
-    it("allows while the two together are under 6,000, and refuses from 6,000", async () => {
+    it("allows while the two together are under 12,000, and refuses from 12,000", async () => {
       const gate = await gateOf();
       const cases: [counts: number[], allowed: boolean][] = [
         [[], true], // no row yet today
         [[5_999], true],
-        [[6_000], false],
-        [[5_000, 999], true],
-        [[5_000, 1_000], false],
-        [[0, 5_999], true],
-        [[1, 5_999], false],
+        [[6_000], true], // the ceiling through 2026-12-17: no longer a stop
+        [[6_655], true],
+        [[11_999], true],
+        [[12_000], false],
+        [[11_000, 999], true],
+        [[11_000, 1_000], false],
+        [[0, 11_999], true],
+        [[1, 11_999], false],
+        [[5_999, 5_999], true],
+        [[6_000, 6_000], false],
         [[40_000, 3], false],
       ];
       for (const [counts, allowed] of cases) {

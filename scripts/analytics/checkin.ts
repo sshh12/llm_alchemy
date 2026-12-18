@@ -18,23 +18,34 @@
 // images used of the day's cap, the caps on a line of their own once the OpenAI budget has
 // lowered one, with "!" on a day at the floor), and one line each for the model fallback,
 // server denials, element reports, cost (it says so when that budget lowered a shown day's
-// image cap), function calls, data checks, the lab key and "Your school today". To read four
+// image cap), function calls, data checks, the lab key and "Your school today". To read five
 // of them:
+//   Image cap      a UTC day's cap is what the model calls of the busiest of the 7 days before
+//                  it leave of the OpenAI budget. A day's model calls are its first asks and
+//                  second asks, plus 5 for each of its fallback calls (FALLBACK_CALL_WEIGHT:
+//                  one costs about five main calls). The fallback calls are in the cap of
+//                  every day from 2026-12-18 (FALLBACK_BUDGETED_FROM, the deploy of that
+//                  rule), for the days from 12-16 (FALLBACK_FROM) among its 7. The cap of an
+//                  earlier day is printed as the server set it, without them.
 //   Model fallback a model call still unanswered after 5 s gets one call to the fallback model
-//                  (server/ai/llm.ts). The line gives, as shares of the model calls the budget
-//                  counts: the calls that got one, how often its answer was the one used, and
-//                  the calls answered after 5 s. Before UTC day 2026-12-16 (FALLBACK_FROM) the
-//                  second call was an identical one at 3 s, a hedge: a window that holds such
-//                  a day reads "Model hedging" and "hedged", with the same arithmetic.
-//                  "The fallback ceiling of 6,000 a day was reached ! on <days>": on a shown
-//                  day from 12-16, llm:hedged plus llm:retried came to FALLBACK_DAILY_MAX, and
-//                  the slow or failed calls of the rest of that day got no fallback call.
-//   Cost           model calls are first asks and second asks, which is also all that the
-//                  OpenAI budget and the image cap count. Fallback calls, corrective retries
-//                  and the hedges of earlier days are in neither: "Not counted in that" gives
-//                  how many there were and what they add. A fallback call (llm:hedged and
-//                  llm:retried from FALLBACK_FROM) is priced at FALLBACK_CALL_USD, about five
-//                  times a main call; every other one at the price of a main call.
+//                  (server/ai/llm.ts). The line gives, as shares of the day's first asks (the
+//                  budget.llm counter): the calls that got one, how often its answer was the
+//                  one used, and the calls answered after 5 s. Before UTC day 2026-12-16
+//                  (FALLBACK_FROM) the second call was an identical one at 3 s, a hedge: a
+//                  window that holds such a day reads "Model hedging" and "hedged", with the
+//                  same arithmetic.
+//                  "The fallback ceiling of 12,000 a day was reached ! on <days>": on a shown
+//                  day from 12-18, llm:hedged plus llm:retried came to FALLBACK_DAILY_MAX, and
+//                  the slow or failed calls of the rest of that day got no fallback call. On
+//                  12-16 and 12-17 the ceiling was 6,000: for those days the line says 6,000.
+//   Cost           the total is the images and the model calls that are first asks and second
+//                  asks. "Extra model calls" come on top of it: fallback calls, corrective
+//                  retries and the hedges of earlier days, how many there were and what they
+//                  add. A fallback call (llm:hedged and llm:retried from FALLBACK_FROM) is
+//                  priced at FALLBACK_CALL_USD, about five times a main call; every other one
+//                  at the price of a main call. The OpenAI budget pays for the fallback calls
+//                  among them, through the image cap of the days after (see Image cap). It
+//                  counts no corrective retry and none of the earlier hedges.
 //   Data checks    every count must be 0. "could not be read !" means the query failed: it
 //                  says nothing about the data, and the rest of the page is still good.
 //   Lab key        "redeemed" counts uses, not labs or children: "95 redeemed into 25 labs" is
@@ -71,9 +82,9 @@
 // crawlers (acq_ua_class = 'bot'), throwaway players left empty through a transfer code or lab
 // key (switched_away_at) and internal players: ANALYTICS_INTERNAL_PLAYERS in .env, a
 // comma-separated list of players.public_id values. New players also exclude the legacy
-// backfill. The image cap printed for a day is what the server's rule gives for it
-// (server/ratelimit.ts imageCapFor), with IMAGE_DAILY_CAP and OPENAI_DAILY_USD from .env
-// (defaults 2,000 and 16.5): keep them equal to the Netlify settings.
+// backfill. The image cap printed for a day is what the server's rule of that day gives for it
+// (server/ratelimit.ts imageCapFor; "Image cap" above), with IMAGE_DAILY_CAP and
+// OPENAI_DAILY_USD from .env (defaults 2,000 and 16.5): keep them equal to the Netlify settings.
 import "../lib/env.ts";
 import fs from "node:fs";
 import path from "node:path";
@@ -103,14 +114,17 @@ const LAST_DAYS = 5;
  * combination, and a fallback call (llm:hedged when the first call was still unanswered,
  * llm:retried when it had failed) and a corrective retry (llm:corrected) are each one more call
  * to a model. Before FALLBACK_FROM hedged and retried counted an identical second call to the
- * main model, and llm:third a third one: that stat exists for 2026-12-15 alone. So the cost
- * line's model calls, the OpenAI budget and the image cap (modelCallsOn) leave them out.
+ * main model, and llm:third a third one: that stat exists for 2026-12-15 alone. The cost line's
+ * model calls and total (modelCallsOn) leave them out and the line gives them beside its total,
+ * as "Extra model calls". The image cap counts the fallback calls among them (capCallsOn) and
+ * none of the others.
  */
 const UNCOUNTED_CALLS = ["llm:hedged", "llm:retried", "llm:third", "llm:corrected"] as const;
 /**
  * The first full UTC day with the fallback model (FALLBACK_MODEL in server/ai/llm.ts): from this
  * day on llm:hedged and llm:retried each count one call to that model. On earlier days they
- * counted an identical call to the main model.
+ * counted an identical call to the main model. So it is also the first day whose two stats the
+ * image cap counts (FALLBACK_COUNTED_FROM in server/ratelimit.ts; a test keeps the two equal).
  */
 export const FALLBACK_FROM = "2026-12-16";
 /**
@@ -121,17 +135,39 @@ export const FALLBACK_AFTER_S = 5;
 /** Of UNCOUNTED_CALLS, the stats that count a call to the fallback model from FALLBACK_FROM. */
 const FALLBACK_CALLS: readonly string[] = ["llm:hedged", "llm:retried"];
 /**
+ * How many model calls one fallback call counts as in the image cap's arithmetic: it costs
+ * about five times a main call (FALLBACK_CALL_WEIGHT in server/ratelimit.ts; a test keeps the
+ * two equal).
+ */
+export const FALLBACK_CALL_WEIGHT = 5;
+/**
+ * The UTC day of the deploy that made the OpenAI budget pay for fallback calls and raised their
+ * ceiling. The image cap of a day from this one counts the fallback calls of the 7 days before
+ * it (those from FALLBACK_FROM), and the ceiling of a day from this one is FALLBACK_DAILY_MAX.
+ * An earlier day keeps what applied on it: a cap without fallback calls, and the ceiling
+ * FALLBACK_DAILY_MAX_BEFORE. The server has no such day: it follows the rule from its deploy.
+ */
+export const FALLBACK_BUDGETED_FROM = "2026-12-18";
+/**
  * The most fallback calls a UTC day starts for a late or failed call, FALLBACK_CALLS together
  * (FALLBACK_DAILY_MAX in server/game/combine.ts; a test keeps the two equal, because importing
  * that module would load the whole game server into this script). The fallback line marks a
- * shown day from FALLBACK_FROM that reached it. The server lets the calls in flight at that
- * moment go, so such a day reads a few dozen above it.
+ * shown day that reached its ceiling (fallbackMaxOn). The server lets the calls in flight at
+ * that moment go, so such a day reads a few dozen above it.
  */
-export const FALLBACK_DAILY_MAX = 6_000;
+export const FALLBACK_DAILY_MAX = 12_000;
+/**
+ * The ceiling of the two days before FALLBACK_BUDGETED_FROM. 2026-12-17, a morning of slow
+ * model calls, reached it at about 18:00 UTC, which is why it was raised.
+ */
+const FALLBACK_DAILY_MAX_BEFORE = 6_000;
+/** The fallback ceiling that held on a UTC day. */
+export const fallbackMaxOn = (day: string): number => (day < FALLBACK_BUDGETED_FROM ? FALLBACK_DAILY_MAX_BEFORE : FALLBACK_DAILY_MAX);
 /**
  * About what one call to the fallback model costs: four to five times a main call (LLM_CALL_USD
  * in server/env.ts), measured on 2026-12-15 (FALLBACK_MODEL has the numbers). Only the cost
- * line's "Not counted in that" clause uses it: no budget counts these calls. A corrective retry
+ * line's "Extra model calls" clause uses it: the image cap counts a fallback call as
+ * FALLBACK_CALL_WEIGHT model calls, which comes to the same price. A corrective retry
  * is priced as a main call. One that follows an answer of the fallback model goes to that model
  * instead, and no counter tells the two apart, so that part of the clause reads a little low.
  */
@@ -760,9 +796,16 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const llmOn = new Map(llm.map((x) => [x.day, x]));
   // A second ask of never empty-handed is a model call that budget.llm does not count.
   const modelCallsOn = (day: string): number => (budgets.get(day)?.llm ?? 0) + (stats.get(day)?.get("neh:reask") ?? 0);
+  // A day's calls to the fallback model: none before FALLBACK_FROM, when the two stats counted
+  // identical calls to the main model.
+  const fallbackCallsOn = (day: string): number => (day < FALLBACK_FROM ? 0 : sum(FALLBACK_CALLS.map((name) => stats.get(day)?.get(name) ?? 0)));
+  // What `day` counts for in the image cap of `capDay`, as the server counted it then
+  // (server/ratelimit.ts imageCapToday): its model calls and, in a cap from
+  // FALLBACK_BUDGETED_FROM, FALLBACK_CALL_WEIGHT for each of its fallback calls.
+  const capCallsOn = (day: string, capDay: string): number => modelCallsOn(day) + (capDay < FALLBACK_BUDGETED_FROM ? 0 : FALLBACK_CALL_WEIGHT * fallbackCallsOn(day));
   // A UTC day's image cap, as the server set it (server/ratelimit.ts imageCapFor): what the
   // busiest of the 7 days before it leaves of the OpenAI budget. A day with no row counts as 0.
-  const busiestBefore = (day: string): number => Math.max(...[1, 2, 3, 4, 5, 6, 7].map((i) => modelCallsOn(addDays(day, -i))));
+  const busiestBefore = (day: string): number => Math.max(...[1, 2, 3, 4, 5, 6, 7].map((i) => capCallsOn(addDays(day, -i), day)));
   const imageCapOn = (day: string): number => imageCapFor(busiestBefore(day), opts.imageCap, opts.openaiDailyUsd);
   const art = raw.worldFirsts.map((x) => ({ day: x.day, world_firsts: x.n, painted_1h: x.painted, painted_1h_pct: pct(x.painted, x.n) }));
   const artOn = new Map(art.map((x) => [x.day, x]));
@@ -853,11 +896,10 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
           late_pct: pct(sum(hedgeDays.map((x) => x.late)), hedgeCalls),
           /**
            * The days of the window, from FALLBACK_FROM, whose fallback calls (FALLBACK_CALLS)
-           * reached FALLBACK_DAILY_MAX: for the rest of such a day a slow or failed call got none.
+           * reached the ceiling of that day (fallbackMaxOn): for the rest of such a day a slow
+           * or failed call got none.
            */
-          ceiling_days: hedgeDays
-            .map((x) => x.day)
-            .filter((day) => day >= FALLBACK_FROM && sum(FALLBACK_CALLS.map((name) => stats.get(day)?.get(name) ?? 0)) >= FALLBACK_DAILY_MAX),
+          ceiling_days: hedgeDays.map((x) => x.day).filter((day) => fallbackCallsOn(day) >= fallbackMaxOn(day)),
         };
 
   // Denials on the same school days, art rules aside (row 8 covers art). The counters count
@@ -1015,10 +1057,11 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       per_30_days_usd: Math.round((usd * 30) / 7),
       /**
        * Fallback calls, corrective retries and the hedges of earlier days, over the same days
-       * (UNCOUNTED_CALLS), and what they add: in neither model_calls nor total_usd, as the OpenAI
-       * budget and the image cap do not count them either. `fallback_calls` of them (llm:hedged
-       * and llm:retried from FALLBACK_FROM) are priced at fallback_call_usd, the rest at
-       * model_call_usd.
+       * (UNCOUNTED_CALLS), and what they add: in neither model_calls nor total_usd.
+       * `fallback_calls` of them (llm:hedged and llm:retried from FALLBACK_FROM) are priced at
+       * fallback_call_usd, the rest at model_call_usd. The OpenAI budget pays for those
+       * fallback calls through the image cap of the days after (image_cap_by_day), and counts
+       * none of the rest.
        */
       uncounted_calls: uncountedCalls,
       fallback_calls: fallbackCalls,
@@ -1194,7 +1237,8 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     budgets_by_day: [...budgets].sort(byKey).map(([day, used]) => ({ day, ...used })),
     /**
      * The image cap of each UTC day through today (server/ratelimit.ts imageCapFor), with the
-     * model calls it comes from: the most of any of the 7 days before it.
+     * model calls it comes from: the most of any of the 7 days before it. For a cap from
+     * FALLBACK_BUDGETED_FROM that number holds FALLBACK_CALL_WEIGHT for each fallback call.
      */
     image_cap_by_day: capDays,
     /** The server's stat counters by family (the name's first part): denied, fizzle, art, pow, llm. */
@@ -1464,7 +1508,11 @@ export function render(c: Checkin): string {
   // call is there (FALLBACK_AFTER_S), a window that holds an earlier day keeps "hedged".
   const shares = h && [pc1(h.hedged_pct ?? 0), pc0(h.hedge_won_pct ?? 0), pc1(h.late_pct ?? 0)];
   // Marked: a shown day that reached the ceiling had slow and failed calls with no fallback call.
-  const ceiling = h && h.ceiling_days.length > 0 ? ` The fallback ceiling of ${int(FALLBACK_DAILY_MAX)} a day was reached ! on ${h.ceiling_days.map(md).join(", ")}.` : "";
+  // One sentence for each ceiling that held on such a day: 6,000 through 12-17, 12,000 since.
+  const reached = h?.ceiling_days ?? [];
+  const ceiling = [...new Set(reached.map(fallbackMaxOn))]
+    .map((max) => ` The fallback ceiling of ${int(max)} a day was reached ! on ${reached.filter((day) => fallbackMaxOn(day) === max).map(md).join(", ")}.`)
+    .join("");
   out.push(
     h && shares
       ? (h.fallback
@@ -1487,7 +1535,7 @@ export function render(c: Checkin): string {
   out.push(
     `Cost, ${md(k.from)} to ${md(k.to)}: ${int(k.images)} images at $${k.image_usd} and ${int(k.model_calls)} model calls at about $${k.model_call_usd} come to $${k.total_usd.toFixed(2)}, about $${int(k.per_30_days_usd)} per 30 days, excluding sort scoring.` +
       (k.uncounted_calls > 0
-        ? ` Not counted in that: ${count(k.uncounted_calls, "extra model call")} (fallback calls from ${md(FALLBACK_FROM)}, corrective retries from 12-15, hedges before), about $${k.uncounted_usd.toFixed(2)}.`
+        ? ` Extra model calls: ${int(k.uncounted_calls)} (fallback calls from ${md(FALLBACK_FROM)}, which the image cap counts from ${md(FALLBACK_BUDGETED_FROM)}; corrective retries from 12-15; hedges before), about $${k.uncounted_usd.toFixed(2)}.`
         : "") +
       (low ? ` OpenAI budget $${k.openai_daily_usd.toFixed(2)} a day: model calls come first, so the image cap was ${int(low.image_cap)} on ${md(low.day)}.` : ""),
   );

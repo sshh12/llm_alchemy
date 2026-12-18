@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BUDGETS,
+  FALLBACK_CALL_WEIGHT,
+  FALLBACK_COUNTED_FROM,
   LIMITS,
   allowedAt,
   bumpStat,
@@ -18,16 +20,27 @@ import {
 
 // An in-memory counters table behind the statements hit() and bumpStat() send: the multi-row
 // upsert (keys, costs, expiries), the refund UPDATE (keys, costs) and the single-row stat upsert.
+// It also answers the one read imageCapToday() sends (keys), with the rows that exist.
 const db = vi.hoisted(() => ({
   counts: new Map<string, number>(),
   expires: new Map<string, string>(),
   /** Keys of each charging upsert, in order. */
   statements: [] as string[][],
   refunds: [] as string[][],
+  /** Keys of each image cap read, in order. */
+  reads: [] as string[][],
+  /** While set, an image cap read fails with this message. */
+  readError: null as string | null,
 }));
 vi.mock("./db.ts", () => ({
   t: (name: string) => `test.${name}`,
   q: async (sql: string, params: unknown[]) => {
+    if (/^SELECT key, count FROM /.test(sql)) {
+      const [keys] = params as [string[]];
+      db.reads.push(keys);
+      if (db.readError) throw new Error(db.readError);
+      return keys.filter((key) => db.counts.has(key)).map((key) => ({ key, count: String(db.counts.get(key)) }));
+    }
     if (/^\s*UPDATE/.test(sql)) {
       const [keys, costs] = params as [string[], number[]];
       db.refunds.push(keys);
@@ -65,6 +78,8 @@ beforeEach(() => {
   db.expires.clear();
   db.statements.length = 0;
   db.refunds.length = 0;
+  db.reads.length = 0;
+  db.readError = null;
   delete process.env.IMAGE_DAILY_CAP;
   delete process.env.OPENAI_DAILY_USD;
 });
@@ -369,6 +384,155 @@ describe("the day's image cap", () => {
     // A caller with its own settings (the check-in) passes them.
     expect(imageCapFor(12_000, 2_000, 8)).toBe(1_283);
     expect(imageCapFor(12_000, 1_000, 8)).toBe(1_000);
+  });
+});
+
+describe("the day's image cap pays for fallback calls", () => {
+  // Thursday 2026-12-24: the 7 days before it, 12-17 to 12-23, all count their fallback calls.
+  const NOW = Date.parse("2026-12-24T09:00:00Z");
+  /** A moment in the UTC day `ymd`. */
+  const on = (ymd: string) => Date.parse(`${ymd}T15:00:00Z`);
+  /** Set rows of one UTC day: charged calls (budget.llm), second asks and the two fallback stats. */
+  const day = (ymd: string, rows: { llm?: number; reask?: number; hedged?: number; retried?: number }) => {
+    if (rows.llm !== undefined) db.counts.set(counterKey(BUDGETS.llm, "all", on(ymd)), rows.llm);
+    if (rows.reask !== undefined) db.counts.set(statKey("neh:reask", on(ymd)), rows.reask);
+    if (rows.hedged !== undefined) db.counts.set(statKey("llm:hedged", on(ymd)), rows.hedged);
+    if (rows.retried !== undefined) db.counts.set(statKey("llm:retried", on(ymd)), rows.retried);
+  };
+  /** A cold instance: the module evaluated again, with no cap read yet. */
+  const cold = async () => {
+    vi.resetModules();
+    return import("./ratelimit.ts");
+  };
+  /** The cap of the day of `nowMs` as a cold instance works it out from the table. */
+  const capAt = async (nowMs = NOW) => (await cold()).imageCapToday(nowMs);
+
+  it("is lower by what a prior day's fallback calls cost", async () => {
+    day("2026-12-23", { llm: 70_000 });
+    expect(await capAt()).toBe(1_792); // no fallback calls: $7.00 of calls leave $9.50
+    // The ceiling's 12,000 fallback calls on that day are 60,000 more calls: $13.00 leave $3.50.
+    day("2026-12-23", { hedged: 8_000, retried: 4_000 });
+    expect(await capAt()).toBe(660);
+    expect(imageCapFor(70_000 + 5 * 12_000)).toBe(660); // still above the floor of 500
+    // The same day with its fallback calls gone again is back at the first cap.
+    day("2026-12-23", { hedged: 0, retried: 0 });
+    expect(await capAt()).toBe(1_792);
+  });
+
+  it("counts a fallback call as five model calls, hedged and retried alike", async () => {
+    expect(FALLBACK_CALL_WEIGHT).toBe(5);
+    // 50,000 calls and 5,000 fallback calls are 75,000 (at 4 each: 1,792 images; at 6 each: 1,603).
+    for (const fallback of [{ hedged: 5_000 }, { retried: 5_000 }, { hedged: 2_000, retried: 3_000 }]) {
+      db.counts.clear();
+      day("2026-12-20", { llm: 50_000, ...fallback });
+      expect(await capAt(), JSON.stringify(fallback)).toBe(1_698);
+    }
+    // To the image: one image is 53 main calls, and 1,999 images are left up to 59,053 calls.
+    db.counts.clear();
+    day("2026-12-20", { llm: 59_048, hedged: 1 });
+    expect(await capAt()).toBe(1_999); // 59,048 + 5
+    day("2026-12-20", { llm: 59_049 });
+    expect(await capAt()).toBe(1_998); // 59,049 + 5
+    day("2026-12-20", { llm: 59_043, hedged: 1, retried: 1 });
+    expect(await capAt()).toBe(1_999); // 59,043 + 10
+    day("2026-12-20", { llm: 59_044 });
+    expect(await capAt()).toBe(1_998);
+  });
+
+  it("adds them to the day's charged calls and second asks", async () => {
+    day("2026-12-19", { llm: 60_000, reask: 5_000, hedged: 1_500, retried: 500 });
+    expect(await capAt()).toBe(1_698); // 60,000 + 5,000 + 5 × 2,000 = 75,000
+  });
+
+  it("reads a row that does not exist as 0", async () => {
+    expect(await capAt()).toBe(2_000); // no rows at all
+    day("2026-12-19", { llm: 75_000 }); // a day with no stat rows
+    expect(await capAt()).toBe(1_698);
+    db.counts.clear();
+    day("2026-12-19", { llm: 60_000, hedged: 3_000 }); // no second asks, nothing retried
+    expect(await capAt()).toBe(1_698);
+    db.counts.clear();
+    day("2026-12-19", { retried: 20_000 }); // fallback calls and no other row: 100,000 calls
+    expect(await capAt()).toBe(1_226);
+  });
+
+  it("takes the busiest day after the fallback calls are weighted", async () => {
+    day("2026-12-18", { llm: 80_000 });
+    day("2026-12-21", { llm: 60_000, reask: 2_000, hedged: 5_000, retried: 600 });
+    // By the calls counted one for one 12-18 is the busiest day (80,000: 1,603 images). With
+    // its fallback calls 12-21 is: 62,000 + 5 × 5,600 = 90,000.
+    expect(await capAt()).toBe(1_415);
+    // With fewer of them 12-21 comes to 62,000 + 5 × 2,600 = 75,000 and 12-18 is the busiest
+    // again: days are not added up.
+    day("2026-12-21", { hedged: 2_000 });
+    expect(await capAt()).toBe(1_603);
+  });
+
+  it("adds nothing for a day before 2026-12-16, whatever its hedged and retried stats", async () => {
+    expect(FALLBACK_COUNTED_FROM).toBe("2026-12-16");
+    // Thursday 2026-12-17: of the 7 days before it only 12-16 counts its fallback calls.
+    const thursday = Date.parse("2026-12-17T09:00:00Z");
+    day("2026-12-15", { llm: 60_000, hedged: 6_000, retried: 2_000 }); // identical main-model calls then
+    day("2026-12-10", { llm: 40_000, retried: 30_000 });
+    expect(await capAt(thursday)).toBe(1_981); // 60,000 calls, as before this arithmetic
+    day("2026-12-16", { llm: 50_000, hedged: 2_500, retried: 500 });
+    expect(await capAt(thursday)).toBe(1_886); // 50,000 + 5 × 3,000 = 65,000
+    // The two stats of the earlier days are not even read.
+    expect(db.reads.at(-1)!.filter((key) => key.startsWith("stat:llm:"))).toEqual([
+      statKey("llm:hedged", on("2026-12-16")),
+      statKey("llm:retried", on("2026-12-16")),
+    ]);
+  });
+
+  it("starts with 2026-12-16 at 00:00 UTC", async () => {
+    day("2026-12-15", { llm: 50_000, hedged: 5_000 });
+    // In the last millisecond of 12-16 yesterday is 12-15, which is not counted.
+    expect(await capAt(Date.parse("2026-12-16T23:59:59.999Z"))).toBe(2_000);
+    // A week of days before 12-16 is read as it always was: 7 counters and 7 second-ask stats.
+    const index = Math.floor(Date.parse("2026-12-16T00:00:00Z") / DAY);
+    expect(db.reads).toEqual([[1, 2, 3, 4, 5, 6, 7].flatMap((ago) => [`rl:budget.llm:all:${index - ago}`, `stat:neh:reask:${index - ago}`])]);
+    // From 00:00 UTC of 12-17 yesterday is 12-16, the first day that is.
+    day("2026-12-16", { llm: 50_000, hedged: 5_000 });
+    expect(await capAt(Date.parse("2026-12-17T00:00:00.000Z"))).toBe(1_698);
+  });
+
+  it("reads the four rows of each prior day in one statement, once a UTC day", async () => {
+    const { imageCapToday } = await cold();
+    day("2026-12-23", { llm: 60_000, hedged: 3_000 });
+    expect(await imageCapToday(NOW)).toBe(1_698);
+    const index = Math.floor(NOW / DAY);
+    const rows = ["rl:budget.llm:all", "stat:neh:reask", "stat:llm:hedged", "stat:llm:retried"];
+    expect(db.reads).toEqual([[1, 2, 3, 4, 5, 6, 7].flatMap((ago) => rows.map((row) => `${row}:${index - ago}`))]);
+    // Fallback calls counted later for that day are not seen until the next UTC day's read.
+    day("2026-12-23", { hedged: 8_000 });
+    expect(await imageCapToday(NOW + HOUR)).toBe(1_698);
+    expect(db.reads).toHaveLength(1);
+    // The next day reads again: its 7 days end with the one that just finished, and its own rows are not read.
+    day("2026-12-24", { llm: 70_000, retried: 12_000 });
+    day("2026-12-25", { llm: 150_000, hedged: 12_000 });
+    expect(await imageCapToday(NOW + DAY)).toBe(660);
+    expect(db.reads).toHaveLength(2);
+    expect(db.reads[1]).toHaveLength(28);
+    expect(db.reads[1]!.slice(0, 4)).toEqual(rows.map((row) => `${row}:${index}`));
+    expect(db.reads[1]).not.toContain(statKey("llm:hedged", NOW + DAY));
+  });
+
+  it("answers from the last read, fallback calls included, when a read fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { imageCapToday } = await cold();
+      db.readError = "statement timeout";
+      expect(await imageCapToday(NOW)).toBe(2_000); // nothing read yet: IMAGE_DAILY_CAP
+      db.readError = null;
+      day("2026-12-23", { llm: 70_000, hedged: 12_000 });
+      expect(await imageCapToday(NOW)).toBe(660); // a failure is not kept
+      db.readError = "statement timeout";
+      expect(await imageCapToday(NOW + DAY)).toBe(660);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenLastCalledWith("[ratelimit] image cap read failed", "statement timeout");
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

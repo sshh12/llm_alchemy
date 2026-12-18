@@ -67,7 +67,7 @@
 // call each; more when late or failed calls get their fallback: one combination can make up to
 // four model calls (the first, its fallback, the corrective retry, its fallback) and a fallback
 // call costs four to five times a main one. The fallback calls for a late or failed call are
-// held to FALLBACK_DAILY_MAX a UTC day (6,000, about $3; server/game/combine.ts), so the worst
+// held to FALLBACK_DAILY_MAX a UTC day (12,000, about $6; server/game/combine.ts), so the worst
 // case is two main calls per combination (the first and the corrective retry) plus at most
 // that many fallback calls a day; see server/env.ts), images IMAGE_DAILY_CAP at most
 // (2,000/UTC day ≈ $10.60; see server/env.ts), new players PLAYER_DAILY_CAP (20,000/UTC day),
@@ -78,7 +78,13 @@
 // Model calls and images share one OpenAI budget, OPENAI_DAILY_USD ($16.50 a UTC day). Model
 // calls come first and are never held back for it; a day's image cap is what they leave
 // (imageCapFor, read once a day per instance by imageCapToday), between IMAGE_DAILY_FLOOR (500)
-// and IMAGE_DAILY_CAP.
+// and IMAGE_DAILY_CAP. For this budget a day's model calls are its new recipes (budget.llm), its
+// second asks ("neh:reask") and its fallback calls for a late or failed call ("llm:hedged" and
+// "llm:retried"). A fallback call counts as FALLBACK_CALL_WEIGHT (5) calls, because it costs
+// about five main calls. So what a slow morning spends on the fallback model is taken out of
+// the art of the 7 days after it. Fallback calls are counted from UTC day 2026-12-16
+// (FALLBACK_COUNTED_FROM). The budget does not count a corrective retry ("llm:corrected", one at
+// most per combination) or the fallback call of a second ask (no stat counts that one).
 //
 // The image budget is PACED (imageBudget): its allowance rises through the UTC day with the
 // hours players discover things in, so the day's art is not spent by mid-morning. Fresh art may
@@ -179,6 +185,21 @@ export const BUDGETS = {
 
 /** A day's image cap looks at the model calls of this many complete UTC days before it. */
 const IMAGE_CAP_DAYS = 7;
+/**
+ * How many model calls one fallback call is in a day's count (imageCapToday). A call to the
+ * fallback model costs about $0.0005, five times LLM_CALL_USD (FALLBACK_MODEL in
+ * server/ai/llm.ts has the measurement), and imageCapFor prices every call at LLM_CALL_USD. The
+ * check-in keeps its own copy (scripts/analytics/checkin.ts).
+ */
+export const FALLBACK_CALL_WEIGHT = 5;
+/**
+ * The first UTC day whose fallback calls are in its count: the first full day of the fallback
+ * model. On earlier days "llm:hedged" and "llm:retried" counted identical calls to the main
+ * model, which the count never held, and those days stay as they were.
+ */
+export const FALLBACK_COUNTED_FROM = "2026-12-16";
+/** 00:00 UTC of FALLBACK_COUNTED_FROM. */
+const FALLBACK_COUNTED_FROM_MS = Date.parse(`${FALLBACK_COUNTED_FROM}T00:00:00Z`);
 
 /**
  * The image cap of a UTC day under the OpenAI budget (server/env.ts openaiDailyUsd). Model calls
@@ -204,25 +225,36 @@ export function imageCapFor(maxCallsOfPrior7Days: number, cap = env.imageDailyCa
 let capRead: { day: number; calls: number } | null = null;
 
 /**
- * Today's image cap (imageCapFor). A day's model calls are its budget.llm counter plus its
- * "neh:reask" stat (a second ask is a model call that budget.llm does not count). The rows of
- * the 7 days before today are read in one statement and the result is kept in memory for the
- * rest of the UTC day, so a warm instance reads once a day. Never throws: a failed read logs a
- * warning and answers from the last read, or with IMAGE_DAILY_CAP when there is none, and the
- * next call reads again.
+ * Today's image cap (imageCapFor). A day's model calls are its budget.llm counter, plus its
+ * "neh:reask" stat (a second ask is a model call that budget.llm does not count), plus
+ * FALLBACK_CALL_WEIGHT times its "llm:hedged" and "llm:retried" stats (each counts one call to
+ * the fallback model, which budget.llm does not count either). The fallback calls are model
+ * calls the budget pays for: a slow morning's are taken out of the art of the 7 days after it.
+ * Only days from FALLBACK_COUNTED_FROM have them added, and the two stats of an earlier day are
+ * not read. A corrective retry ("llm:corrected") and the fallback call of a second ask are in no
+ * day's count. A row that does not exist reads as 0. The rows of the 7 days before today are
+ * read in one statement and the result is kept in memory for the rest of the UTC day, so a warm
+ * instance reads once a day. Never throws: a failed read logs a warning and answers from the
+ * last read, or with IMAGE_DAILY_CAP when there is none, and the next call reads again.
  */
 export async function imageCapToday(nowMs = Date.now()): Promise<number> {
   const day = windowOf(nowMs, DAY).index;
   if (capRead?.day === day) return imageCapFor(capRead.calls);
   try {
     const llm = BUDGETS.llm;
-    const keys = Array.from({ length: IMAGE_CAP_DAYS }, (_, i) => {
+    // A day's keys: the calls counted one for one, and the fallback calls of a day that counts them.
+    const days = Array.from({ length: IMAGE_CAP_DAYS }, (_, i) => {
       const at = nowMs - (i + 1) * DAY;
-      return [counterKey(llm, "all", at), statKey("neh:reask", at)] as const;
+      return {
+        main: [counterKey(llm, "all", at), statKey("neh:reask", at)],
+        fallback: at >= FALLBACK_COUNTED_FROM_MS ? [statKey("llm:hedged", at), statKey("llm:retried", at)] : [],
+      };
     });
-    const rows = await q<{ key: string; count: string }>(`SELECT key, count FROM ${t("counters")} WHERE key = ANY($1::STRING[])`, [keys.flat()]);
+    const keys = days.flatMap((d) => [...d.main, ...d.fallback]);
+    const rows = await q<{ key: string; count: string }>(`SELECT key, count FROM ${t("counters")} WHERE key = ANY($1::STRING[])`, [keys]);
     const counts = new Map(rows.map((r) => [r.key, Number(r.count)]));
-    const calls = Math.max(...keys.map(([charged, reasks]) => (counts.get(charged) ?? 0) + (counts.get(reasks) ?? 0)));
+    const sum = (of: string[]) => of.reduce((n, key) => n + (counts.get(key) ?? 0), 0);
+    const calls = Math.max(...days.map((d) => sum(d.main) + FALLBACK_CALL_WEIGHT * sum(d.fallback)));
     capRead = { day, calls };
     return imageCapFor(calls);
   } catch (e) {

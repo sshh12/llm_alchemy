@@ -68,13 +68,14 @@ export const env = {
    * empty-handed adds its own. A call to the main model is ≈ $0.0001 and a fallback call about
    * four to five times that (FALLBACK_MODEL in server/ai/llm.ts). So the cap costs about $20 a
    * day at one call each, and more on slow mornings when late or failed calls get their fallback.
-   * Those fallback calls have a ceiling of their own, FALLBACK_DAILY_MAX a UTC day (6,000, about
-   * $3; server/game/combine.ts), so the worst case is two main calls per combination (the first
-   * and the corrective retry: about $40 at the cap) plus at most that many fallback calls a day.
-   * The ceiling does not count a corrective retry that follows an answer of the fallback model
-   * (it goes to that model in place of the main one) or the fallback call of a second ask. The
-   * busiest school day so far made 57,492 (2026-12-02), and reaching the cap stops every new
-   * combination until 00:00 UTC.
+   * Those fallback calls have a ceiling of their own, FALLBACK_DAILY_MAX a UTC day (12,000,
+   * about $6; server/game/combine.ts), so the worst case is two main calls per combination (the
+   * first and the corrective retry: about $40 at the cap) plus at most that many fallback calls
+   * a day. The OpenAI budget below pays for those: each is five model calls in the image cap of
+   * the 7 days after. The ceiling does not count a corrective retry that follows an answer of
+   * the fallback model (it goes to that model in place of the main one) or the fallback call of
+   * a second ask. The busiest school day so far made 57,492 (2026-12-02), and reaching the cap
+   * stops every new combination until 00:00 UTC.
    */
   get llmDailyCap() {
     return int("LLM_DAILY_CAP", 200_000);
@@ -102,7 +103,13 @@ export const env = {
    *   clamp(floor((OPENAI_DAILY_USD − calls × LLM_CALL_USD) / IMAGE_USD), IMAGE_DAILY_FLOOR, IMAGE_DAILY_CAP)
    * where `calls` is the most model calls of any of the 7 complete UTC days before it: 2,000
    * images up to 59,000 calls, 1,698 at 75,000, 1,226 at 100,000, and the floor of 500 from
-   * about 138,500.
+   * about 138,500. A day's calls are its new combinations, its second asks and, from 2026-12-16,
+   * its fallback calls for a late or failed call at five calls each, because one costs about
+   * five main calls (server/ratelimit.ts imageCapToday, FALLBACK_CALL_WEIGHT). So a slow morning
+   * lowers the image cap of the 7 days after it by what its fallback calls cost: 12,000 of them
+   * (FALLBACK_DAILY_MAX, about $6) on a day of 70,000 calls leave about 660 images. The budget
+   * does not count corrective retries (one at most per combination) or the fallback call of a
+   * second ask.
    */
   get openaiDailyUsd() {
     return positive("OPENAI_DAILY_USD", 16.5);

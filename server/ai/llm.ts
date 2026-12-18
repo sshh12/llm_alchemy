@@ -2,7 +2,8 @@
 // ~1.5 s p50 and ~$0.0001 per call (the long system prompt + few-shot turns are ~99% cached).
 // A call that is late or has failed is rescued by one call to gpt-5.6-luna (FALLBACK_MODEL), at
 // about $0.0005 a call. The caller can cap those calls with a gate (FallbackGate): the game
-// allows FALLBACK_DAILY_MAX of them a UTC day (server/game/combine.ts).
+// allows FALLBACK_DAILY_MAX of them a UTC day (server/game/combine.ts), and the OpenAI budget
+// pays for each as five main calls (server/ratelimit.ts imageCapToday).
 import OpenAI from "openai";
 import type { ResponseCreateParamsNonStreaming, ResponseInputItem } from "openai/resources/responses/responses";
 import { env } from "../env.ts";
