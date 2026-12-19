@@ -12,7 +12,7 @@ import { formatCount, milestoneReached, nextMilestone } from "../../lib/format.t
 import { findSpawn, type Pt } from "../../lib/geometry.ts";
 import { haptic } from "../../lib/haptics.ts";
 import { noteFresh } from "../../lib/images.ts";
-import { JAR_COPY, jarDrop, jarFailure, jarPopover, jarTap, jarView } from "../../lib/nightJar.ts";
+import { JAR_COPY, jarDrop, jarFailure, jarPlanted, jarPopover, jarTap, jarView } from "../../lib/nightJar.ts";
 import { recipeCache } from "../../lib/recipes.ts";
 import { SAVE_COPY } from "../../lib/saveLab.ts";
 import { playSound } from "../../lib/sound.ts";
@@ -593,6 +593,7 @@ export async function plantJar(elementId: ElementId): Promise<void> {
       return;
     }
     track("jar", { action: "set" });
+    jarPlanted();
     const goal = jarGave(res.granted, mineBefore);
     const text = JAR_COPY.planted(res.jar.planted.name);
     showToast({ kind: "info", text, duration: 7_000 });

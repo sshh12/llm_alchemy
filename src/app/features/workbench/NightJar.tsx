@@ -1,8 +1,9 @@
-// The Night Jar on the workbench (lib/nightJar.ts): a round jar at the top right, its caption
-// (from 640 px; a phone shows the jar alone) and the small popover a tap opens. Workbench.tsx
-// renders it only while the game has a jar and the library holds 25 elements, so on every other
-// page none of this exists. It is a real button: Tab reaches it, Enter and Space tap it, and its
-// spoken name says what is in it.
+// The Night Jar on the workbench (lib/nightJar.ts): a round jar at the top right, its two caption
+// lines under it (at every width: a phone has them too) and the small popover a tap opens.
+// Workbench.tsx renders it only while the game has a jar and the library holds 25 elements, so
+// on every other page none of this exists. It is a real button: Tab reaches it, Enter and Space
+// tap it, and its spoken name says what is in it. Its GA events by device (jar_shown here,
+// jar_planted in actions.ts) are in lib/nightJar.ts.
 //
 // It sits under the tile layer (styles/jar.css), so it never covers a tile, and its box is one
 // of the workbench's obstacles (Workbench.tsx), so no tile comes to rest on it. A tile released
@@ -14,8 +15,9 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { localDay } from "../../../shared/dates.ts";
 import { trackOncePerSession } from "../../lib/analytics.ts";
 import { useMediaQuery } from "../../lib/hooks.ts";
-import { JAR_COPY, jarCaption, jarLabel, jarPopover, jarView, pressClosesPopover } from "../../lib/nightJar.ts";
+import { JAR_COPY, jarCaption, jarLabel, jarPopover, jarShown, jarView, pressClosesPopover } from "../../lib/nightJar.ts";
 import { useGame } from "../../state/game.ts";
+import { useUi } from "../../state/ui.ts";
 import { ElementArt } from "../../components/ElementArt.tsx";
 import { MoonIcon, SparkleIcon } from "../../components/Icons.tsx";
 import { closeJarPopover, jarIsReady, tapJar, useJarUi } from "./actions.ts";
@@ -48,11 +50,20 @@ function useToday(): string {
   return today;
 }
 
+/**
+ * Whether the style sheet draws the jar: not on a phone on its side (display: none) and not
+ * while the phone's library sheet is open over it (visibility: hidden). styles/jar.css.
+ */
+function drawn(el: HTMLElement): boolean {
+  return el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+}
+
 export function NightJar() {
   const jar = useGame((s) => s.jar);
   const busy = useJarUi((s) => s.busy);
   const offered = useJarUi((s) => s.offered);
   const pop = useJarUi((s) => s.pop);
+  const shelf = useUi((s) => s.shelf);
   // The picture in the jar: the element a planting request carries, else the one growing. The
   // catalog's copy when there is one, so art that arrives later shows here too.
   const inside = useGame((s) => {
@@ -81,6 +92,18 @@ export function NightJar() {
   }, []);
 
   useEffect(() => trackOncePerSession("jar", { action: "shown" }), []);
+
+  // jar_shown, once per page load, when the jar is first drawn: now, or once the phone turns
+  // back (its box comes back) or its library sheet closes (`shelf`).
+  useEffect(() => {
+    const el = button.current;
+    if (!el) return;
+    const look = () => jarShown(drawn(el));
+    look();
+    const ro = new ResizeObserver(look);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [shelf]);
 
   // The ready toast, once for each planting (actions.ts keeps count by its day): a tab that
   // stays open for days says so again when the next jar is ready.

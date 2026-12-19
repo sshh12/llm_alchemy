@@ -1,6 +1,6 @@
 // jar.css (the Night Jar) must touch nothing but the jar, take its colours from the theme
-// tokens, sit under the tile layer, keep one box size whatever its caption says, stay
-// finger-sized, and hold still under reduced motion (the OS setting and the in-app switch).
+// tokens, sit under the tile layer, keep one box size whatever its caption says, show that
+// caption at every width (phones too), stay finger-sized, and hold still under reduced motion (the OS setting and the in-app switch).
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -77,16 +77,42 @@ describe("jar.css", () => {
 
   it("keeps one box size whatever the caption says (the workbench measures it once)", () => {
     expect(decls(".night-jar")).toMatch(/width: var\(--nj-wide\); height: var\(--nj-tall\);/);
-    const rail = blockAt(css, css.indexOf("@media (min-width: 640px)"));
-    expect(rail).toMatch(/--nj-wide: 124px;/);
-    expect(rail).toMatch(/--nj-tall: calc\(var\(--nj-size\) \+ 4px \+ 36px\);/);
-    const caption = blockAt(css, css.indexOf("@media (min-width: 640px)", css.indexOf(".nj-caption")));
-    expect(caption).toMatch(/\.nj-caption\s*\{[^}]*height: 36px;[^}]*white-space: nowrap;/);
+    // One box at every width: the jar, 4px and the caption's 36px, 124px wide.
+    const box = decls(".night-jar, .nj-pop");
+    expect(box).toMatch(/--nj-wide: 124px;/);
+    expect(box).toMatch(/--nj-tall: calc\(var\(--nj-size\) \+ 4px \+ 36px\);/);
+    expect(decls(".nj-caption")).toMatch(/width: 100%; height: 36px;.*white-space: nowrap;/);
+    // The wider layouts change the jar's size and place, never the box's rule.
+    for (const query of ["@media (min-width: 640px)", "@media (min-width: 1024px)"]) {
+      expect(blockAt(css, css.indexOf(query))).not.toMatch(/--nj-wide|--nj-tall/);
+    }
   });
 
-  it("shows the caption from 640px only: a phone has the jar alone", () => {
-    expect(decls(".nj-caption")).toBe("display: none;");
-    expect(css).toMatch(/@media \(min-width: 640px\)\s*\{\s*\.nj-caption\s*\{\s*display: flex;/);
+  it("shows the caption at every width: a phone has the same two lines as a computer", () => {
+    expect(decls(".nj-caption")).toMatch(/^display: flex;/);
+    expect(decls(".nj-title")).toMatch(/font-size: 12\.5px;/);
+    expect(decls(".nj-status")).toMatch(/font-size: 11\.5px;/);
+    // No rule hides it at any width (only the whole jar goes, on a phone on its side).
+    const hidden = rules(css).filter((r) => r.selectors.some((s) => /\.nj-(caption|title|status)/.test(s)) && /display: none|visibility: hidden/.test(r.decls));
+    expect(hidden).toEqual([]);
+  });
+
+  it("is a comfortable tap on a phone: the whole box is the button, well over 44px each way", () => {
+    // 124px wide and 56 + 4 + 36 = 96px tall on a phone (the box rules are pinned above), and a
+    // tap anywhere in it, the caption included, is the jar's own tap.
+    expect(decls(".night-jar, .nj-pop")).toMatch(/--nj-size: 56px; --nj-wide: 124px; --nj-tall: calc\(var\(--nj-size\) \+ 4px \+ 36px\);/);
+    expect(jar).toMatch(/<button[\s\S]*className="night-jar"[\s\S]*onClick=\{tapJar\}[\s\S]*className="nj-caption"[\s\S]*<\/button>/);
+  });
+
+  it("on a phone standing up, keeps the empty-workbench hint below the jar's box", () => {
+    const at = css.indexOf("@media (max-width: 639px) and (min-height: 420px)");
+    expect(at).toBeGreaterThan(-1);
+    const phone = blockAt(css, at);
+    // The jar's own top (its --nj-top with the 96px box and the 12px margin), then the box and 8px of air.
+    expect(decls(".night-jar, .nj-pop")).toMatch(/--nj-top: clamp\(12px, calc\(100% - var\(--nj-tall\) - 12px\), 80px\);/);
+    expect(phone).toMatch(/\.canvas\[data-jar\] \.empty-hint\s*\{\s*top: calc\(clamp\(12px, calc\(100% - 108px\), 80px\) \+ 104px\);/);
+    expect(96 + 12).toBe(108);
+    expect(96 + 8).toBe(104);
   });
 
   it("steps aside while the phone's library sheet is open, as the empty-workbench hint does", () => {
@@ -99,7 +125,7 @@ describe("jar.css", () => {
   });
 
   it("sits below the top toasts on a phone and never above the 12px margin", () => {
-    expect(decls(".night-jar, .nj-pop")).toMatch(/--nj-top: clamp\(12px, calc\(100% - 68px\), 80px\);/);
+    expect(decls(".night-jar, .nj-pop")).toMatch(/--nj-top: clamp\(12px, calc\(100% - var\(--nj-tall\) - 12px\), 80px\);/);
   });
 
   it("holds still under reduced motion: every animation it starts is stopped or not drawn", () => {

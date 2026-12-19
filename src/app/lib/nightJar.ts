@@ -22,10 +22,11 @@
 // with layoutEls.jar and jarOrb, the jar section and jarTip in actions.ts, `jar` in state/game.ts
 // (jarActive, applyJar, hideJar, refreshForJar, and the jar in refreshGame), `around`, clearUnder
 // and clearOfJar in state/canvas.ts with tidyLayout's `around`, jarSet and jarOpen in lib/api.ts,
-// the "jar" event in lib/analytics.ts, the jar modes of dev/fakeApi.ts, and e2e/night-jar.spec.ts
+// the "jar", "jar_shown" and "jar_planted" events in lib/analytics.ts, the jar modes of dev/fakeApi.ts, and e2e/night-jar.spec.ts
 // with its rows in e2e/README.md.
 import type { JarState } from "../../shared/api.ts";
 import { JAR_GROWS, JAR_MIN_LIBRARY, jarReady } from "../../shared/jar.ts";
+import { deviceClass, track } from "./analytics.ts";
 import { ApiFailure } from "./api.ts";
 import type { SaveLabState } from "./saveLab.ts";
 
@@ -157,6 +158,29 @@ export type JarDrop = "wait" | "plant" | "tell" | "ready";
 export function jarDrop(view: JarView, busy: boolean): JarDrop {
   if (busy) return "wait";
   return view === "empty" ? "plant" : view === "growing" ? "tell" : "ready";
+}
+
+// The GA events by device (lib/analytics.ts): phones and iPads plant far less often than
+// computers, and these say where the jar was seen and where it was used. They come with the
+// older "jar" event, which they do not replace.
+
+/** Whether jar_shown has gone out on this page load. */
+let shownThisLoad = false;
+
+/**
+ * jar_shown, once per page load: the first time the jar is drawn on the workbench (`drawn`).
+ * A jar that is on the page but not drawn (a phone on its side, the phone's library sheet open
+ * over it) waits until it is (features/workbench/NightJar.tsx asks again then).
+ */
+export function jarShown(drawn: boolean): void {
+  if (!drawn || shownThisLoad) return;
+  shownThisLoad = true;
+  track("jar_shown", { device: deviceClass() });
+}
+
+/** jar_planted: a planting succeeded (an element went in and one came out). */
+export function jarPlanted(): void {
+  track("jar_planted", { device: deviceClass() });
 }
 
 /** What a failed jar request means on screen. */

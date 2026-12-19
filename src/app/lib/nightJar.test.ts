@@ -1,7 +1,8 @@
 // The Night Jar's copy, exactly as the child reads it, and its pure decisions: whether the jar
 // shows (never on a computer that forgets a lab that is not saved), its state on a given local
-// day, what a tap, a dropped tile and a press on the popover do, and what a failed request says.
-import { describe, expect, it } from "vitest";
+// day, what a tap, a dropped tile and a press on the popover do, what a failed request says, and
+// its GA events by device.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ElementDTO, JarState } from "../../shared/api.ts";
 import { JAR_GROWS, JAR_MIN_LIBRARY } from "../../shared/jar.ts";
 import { ApiFailure } from "./api.ts";
@@ -218,5 +219,60 @@ describe("a jar request that failed", () => {
     for (const e of [fail("bad_request", 400), fail("rate_limited", 429), fail("network"), fail("server_error", 503), fail("unauthorized", 401)]) {
       expect(jarFailure(e, true).hide).toBe(false);
     }
+  });
+});
+
+describe("the GA events by device", () => {
+  const IPAD = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15";
+  const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Mobile/15E148 Safari/604.1";
+  let gtag: ReturnType<typeof vi.fn>;
+  /** A fresh copy of the module: a new page load. */
+  const load = async () => {
+    vi.resetModules();
+    return import("./nightJar.ts");
+  };
+  const sent = () => gtag.mock.calls.filter((c) => c[0] === "event").map((c) => [c[1], c[2]]);
+
+  beforeEach(() => {
+    gtag = vi.fn();
+    vi.stubGlobal("window", { gtag });
+    vi.stubGlobal("navigator", { userAgent: IPAD, maxTouchPoints: 5 });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("jar_shown goes once per page load, with the device, and only once the jar is drawn", async () => {
+    const jar = await load();
+    jar.jarShown(false); // on the page, not drawn (a phone on its side, the library sheet open)
+    expect(sent()).toEqual([]);
+    jar.jarShown(true);
+    jar.jarShown(true);
+    jar.jarShown(false);
+    expect(sent()).toEqual([["jar_shown", { device: "ipad" }]]);
+    // The next page load sends it again.
+    vi.stubGlobal("navigator", { userAgent: IPHONE, maxTouchPoints: 5 });
+    (await load()).jarShown(true);
+    expect(sent()).toEqual([
+      ["jar_shown", { device: "ipad" }],
+      ["jar_shown", { device: "ios" }],
+    ]);
+  });
+
+  it("jar_planted goes for each planting, with the device and nothing else", async () => {
+    const jar = await load();
+    jar.jarPlanted();
+    jar.jarPlanted();
+    expect(sent()).toEqual([
+      ["jar_planted", { device: "ipad" }],
+      ["jar_planted", { device: "ipad" }],
+    ]);
+  });
+
+  it("never affects the game: without GA nothing is sent and nothing throws", async () => {
+    vi.stubGlobal("window", {});
+    const jar = await load();
+    expect(() => {
+      jar.jarShown(true);
+      jar.jarPlanted();
+    }).not.toThrow();
   });
 });

@@ -247,14 +247,16 @@ describe("a tap on the empty jar", () => {
     expect(tilesOf(GEYSER)[0]!.fx).toBe("new");
   });
 
-  it("is no combine: one jar event, and no combine or discovery event", async () => {
+  it("is no combine: one jar event and its jar_planted with the device, and no combine or discovery event", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 7) Mobile Safari/537.36", maxTouchPoints: 5 });
     start(EMPTY);
     select(STEAM);
     player = set([GEYSER]);
     m.actions.tapJar();
     await settle(1_000);
     expect(events("jar")).toEqual([{ action: "set" }]);
-    expect(eventNames()).toEqual(["jar"]);
+    expect(events("jar_planted")).toEqual([{ device: "android" }]);
+    expect(eventNames()).toEqual(["jar", "jar_planted"]);
     expect(m.ui.useUi.getState().celebrations).toEqual([]);
     expect(m.game.useGame.getState().stats).toMatchObject({ firsts: 0, known: 100, challengesCompleted: 4 });
   });
@@ -270,6 +272,7 @@ describe("a tap on the empty jar", () => {
     expect(jar()).toEqual(EMPTY);
     expect(toasts().map((t) => [t.kind, t.text])).toEqual([["info", "Fire will not grow. Try another element."]]);
     expect(events("jar")).toEqual([{ action: "refused" }]);
+    expect(events("jar_planted")).toEqual([]); // nothing went in
     expect(mine()).toBe(30);
     expect(m.actions.useJarUi.getState()).toEqual({ busy: false, offered: null, pop: false });
     // Another element can be tried at once.

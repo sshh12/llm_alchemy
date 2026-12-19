@@ -1,6 +1,8 @@
 // Optional Google Analytics events (gtag is installed by the page head when configured).
 // Params stay compact and bounded: never element names or other generated text.
 // What each event counts: docs/ARCHITECTURE.md "Analytics".
+import { deviceClassOf, type DeviceClass } from "../../shared/ua.ts";
+
 type EventName =
   | "app_ready"
   | "load_failed"
@@ -52,7 +54,12 @@ type EventName =
   | "keep_card_shown"
   | "keep_card_ctrl_d"
   | "install_offer_shown"
-  | "install_offer_accepted";
+  | "install_offer_accepted"
+  // The Night Jar again, by device (device = deviceClass()), to read planting on phones and
+  // iPads: jar_shown once per page load, when the jar is drawn on the workbench; jar_planted when
+  // a planting succeeded (the same moment as "jar" set). Their one param is `device`.
+  | "jar_shown"
+  | "jar_planted";
 
 export type EventParams = Record<string, string | number | boolean>;
 
@@ -88,6 +95,20 @@ export function track(name: EventName, params?: EventParams): void {
     gtag()?.("event", name, safeParams(params));
   } catch {
     // Analytics must never affect gameplay.
+  }
+}
+
+/**
+ * The device class an event carries as `device`: the user-agent class with an iPad told from a
+ * Mac by its touch screen (src/shared/ua.ts deviceClassOf), the way the check-in reads a
+ * player's device from players.acq_ua_class and acq_touch. GA's own device category cannot do
+ * that: it files an iPad under "desktop". Never the User-Agent itself.
+ */
+export function deviceClass(): DeviceClass {
+  try {
+    return deviceClassOf(navigator.userAgent, navigator.maxTouchPoints > 1);
+  } catch {
+    return "unknown";
   }
 }
 

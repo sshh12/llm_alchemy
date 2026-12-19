@@ -47,8 +47,6 @@ const PLANT = "Time";
  * fourteen elements a 25-element lab made last (the jar's second look, server/game/jar.ts).
  */
 const BARREN = "Pottery";
-/** The jar shows its caption from this viewport width (styles/jar.css). */
-const CAPTION_FROM = 640;
 
 type Arm = "treatment" | "control";
 type JarAnswer = Extract<PlayerResponse, { action: "jar-set" | "jar-open" }>;
@@ -235,6 +233,18 @@ function jarEvents(ga: unknown[][]): string[] {
   return events.map((e) => String((e[2] as { action: string }).action));
 }
 
+/**
+ * The `device` of every `name` event so far (jar_shown, jar_planted): that one param, a device
+ * class (src/shared/ua.ts), and no name of an element.
+ */
+function deviceEvents(ga: unknown[][], name: "jar_shown" | "jar_planted"): string[] {
+  const events = ga.filter((c) => c[0] === "event" && c[1] === name);
+  for (const e of events) expect(Object.keys((e[2] ?? {}) as object), `${name} has one param`).toEqual(["device"]);
+  const devices = events.map((e) => String((e[2] as { device: string }).device));
+  for (const d of devices) expect(d).toMatch(/^(bot|chromeos|android|ios|windows|mac|linux|other|unknown|ipad)$/);
+  return devices;
+}
+
 const jarOf = (page: Page) => page.getByTestId("night-jar");
 
 /**
@@ -249,15 +259,14 @@ async function plantByTap(lab: Lab, name: string): Promise<void> {
   await tap(jarOf(lab.page), lab.game.device.touch);
 }
 
-/** The jar's state, its spoken name and (from 640 px) its caption. */
+/** The jar's state, its spoken name and its caption (at every width). */
 async function expectJar(page: Page, state: "empty" | "growing" | "ready", planted?: string): Promise<void> {
   const jar = jarOf(page);
   await expect(jar).toBeVisible();
   await expect(jar).toHaveAttribute("data-state", state);
   const caption = { empty: "Drop an element in", growing: "Ready tomorrow", ready: "Ready: tap to open" }[state];
   await expect(jar).toHaveAccessibleName(state === "growing" ? `Night Jar. ${planted} is growing. Ready tomorrow.` : `Night Jar. ${caption}.`);
-  const wide = page.viewportSize()!.width >= CAPTION_FROM;
-  await expect(page.getByTestId("night-jar-caption")).toBeVisible({ visible: wide });
+  await expect(page.getByTestId("night-jar-caption")).toBeVisible();
   await expect(page.getByTestId("night-jar-caption")).toHaveText(caption);
 }
 
@@ -411,6 +420,9 @@ test.describe("night jar", () => {
       await expectJarFits(page, "the jar appears");
       await snapshot(page, testInfo, "appears");
       await expect.poll(() => jarEvents(ga)).toEqual(["shown"]);
+      // And by device: once for this page load, when the jar was drawn.
+      await expect.poll(() => deviceEvents(ga, "jar_shown")).toHaveLength(1);
+      expect(deviceEvents(ga, "jar_planted")).toEqual([]);
 
       // A tap with nothing selected: the popover, which goes with Escape. No request.
       await game.clearCanvas();
@@ -465,6 +477,8 @@ test.describe("night jar", () => {
       await expectJarFits(page, "growing");
       await snapshot(page, testInfo, "growing");
       expect(jarEvents(ga)).toEqual(["shown", "refused", "set"]);
+      // The refused one is no planting: one jar_planted, from the same device as jar_shown.
+      expect(deviceEvents(ga, "jar_planted")).toEqual(deviceEvents(ga, "jar_shown"));
 
       // A reload keeps it, and a tap says when it will be ready.
       const again = await game.reload();
@@ -552,8 +566,8 @@ test.describe("night jar", () => {
 
       // The merge wins beside the jar. Earth rests just left of it; Water, held by its right
       // edge, is let go on Earth with the finger inside the jar's box (on a phone that is the
-      // round jar itself; where the jar has a caption, the margin beside the glass). The two are
-      // combined, and nothing is planted.
+      // margin beside the round glass, over the caption's width). The two are combined, and
+      // nothing is planted.
       await game.clearCanvas();
       const neighbour = await game.spawnByTap("Earth");
       const carried = await game.spawnByTap("Water");
@@ -569,7 +583,6 @@ test.describe("night jar", () => {
       const grip = size / 2 - 6; // how far right of its centre the tile is held
       const letGo: Point = { x: jarBox.x + 4, y: level };
       expect(letGo.x, "the finger comes down inside the jar's box").toBeGreaterThan(jarBox.x);
-      if (viewport!.width < CAPTION_FROM) expect(Math.hypot(letGo.x - (orbBox.x + orbBox.width / 2), 0), "on a phone, on the round jar itself").toBeLessThan(orbBox.width / 2);
       expect(Math.hypot(letGo.x - grip - rests.x, letGo.y - rests.y), "the tile's centre comes down on Earth").toBeLessThan(0.4 * size);
       await drag(page, { x: lifted.x + grip, y: lifted.y }, letGo, touch);
       await expect(game.canvasTile("Mud")).toHaveCount(1);
@@ -593,16 +606,14 @@ test.describe("night jar", () => {
       await expectJar(page, "empty");
       expect(calls).toEqual([]);
 
-      // The jar is its round glass: the caption under it (from 640 px) is no place to drop. A
+      // The jar is its round glass: the caption under it is no place to drop, on a phone too. A
       // tile let go there is placed clear of the jar, and nothing is planted.
-      if (viewport!.width >= CAPTION_FROM) {
-        await drag(page, await game.settledCenter(tile), await center(page.getByTestId("night-jar-caption")), touch);
-        await expectJarFits(page, "a tile released on the jar's caption");
-        await expect(jarOf(page)).not.toHaveAttribute("data-over", "");
-        await expectJar(page, "empty");
-        await expect(page.getByTestId("night-jar-popover")).toHaveCount(0);
-        expect(calls).toEqual([]);
-      }
+      await drag(page, await game.settledCenter(tile), await center(page.getByTestId("night-jar-caption")), touch);
+      await expectJarFits(page, "a tile released on the jar's caption");
+      await expect(jarOf(page)).not.toHaveAttribute("data-over", "");
+      await expectJar(page, "empty");
+      await expect(page.getByTestId("night-jar-popover")).toHaveCount(0);
+      expect(calls).toEqual([]);
 
       // Released over the jar: it springs back to where it was, and its element is planted.
       const from = await game.settledCenter(tile);
@@ -787,7 +798,8 @@ test.describe("night jar", () => {
   });
 });
 
-// (f) The layout guard with the jar showing, at a phone's width and on its side. The jar is put
+// (f) The layout guard with the jar showing, at a phone's width and on its side. A phone has the
+// jar's two caption lines as a computer does, and its whole box is the button. The jar is put
 // on the page by the bootstrap answer alone (a jar, and a library count of 30), so this runs on
 // real WebKit too and needs no player in the arm: nothing here asks the server about the jar.
 test("layout: the jar fits a 360px phone and its turned workbench, clear of the hint, the toolbar and every tile @layout", async ({ page, game, device, snap }) => {
@@ -802,14 +814,33 @@ test("layout: the jar fits a 360px phone and its turned workbench, clear of the 
   await page.setViewportSize({ width: 360, height: 740 });
   await game.startFresh();
 
-  // An empty workbench: the jar beside the hint, a real button with a spoken name and no caption.
+  // An empty workbench: the jar above the hint, a real button with a spoken name and its caption,
+  // "Night Jar" and "Drop an element in", whole and on the screen.
   const jar = jarOf(page);
   await expect(jar).toBeVisible();
   await expect(jar).toHaveAccessibleName("Night Jar. Drop an element in.");
   expect(await jar.evaluate((el) => el.tagName)).toBe("BUTTON");
-  await expect(page.getByTestId("night-jar-caption")).toBeHidden();
+  const caption = page.getByTestId("night-jar-caption");
+  await expect(caption).toBeVisible();
+  await expect(caption).toHaveText("Drop an element in");
+  await expect(jar.locator(".nj-title")).toHaveText("Night Jar");
+  await expect(jar.locator(".nj-caption")).toBeInViewport({ ratio: 1 });
+  for (const line of [jar.locator(".nj-title"), caption]) {
+    // Each line fits its box: nothing is cut off or runs past the jar.
+    const fits = await line.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const box = el.closest(".night-jar")!.getBoundingClientRect();
+      return r.left >= box.left - 0.5 && r.right <= box.right + 0.5;
+    });
+    expect(fits, `"${await line.textContent()}" fits the jar's box`).toBe(true);
+  }
+  // A comfortable tap: the whole box is the button, well over 44px each way.
+  const tapBox = (await jar.boundingBox())!;
+  expect(tapBox.width).toBeGreaterThanOrEqual(100);
+  expect(tapBox.height).toBeGreaterThanOrEqual(90);
   await expect(page.locator(".empty-zone")).toBeVisible();
   await expectJarFits(page, "360x740, empty");
+  await snap("caption");
   await tap(jar, device.touch);
   const popover = page.getByTestId("night-jar-popover");
   await expect(popover).toHaveText(ABOUT);
@@ -839,7 +870,7 @@ test("layout: the jar fits a 360px phone and its turned workbench, clear of the 
   await expect(game.canvasTiles()).toHaveCount(7);
   await snap("tidied");
 
-  // On its side: the rail layout, where the jar has its caption. Then back.
+  // On its side: the rail layout, where the jar has its caption too. Then back.
   await page.setViewportSize({ width: 740, height: 360 });
   await expectJarFits(page, "740x360");
   await expect(page.getByTestId("night-jar-caption")).toBeVisible();

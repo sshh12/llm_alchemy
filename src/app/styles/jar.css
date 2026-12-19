@@ -9,29 +9,29 @@
    a ready jar still glows, it just holds still.
    ========================================================================== */
 
-/* Where the jar sits and how big it is; the popover hangs under it.
-   Phones: the jar alone, 56px, on the right edge and below the top toasts, which cover the
-   first 76px of a phone's workbench when one is up (the goal toast that announces the jar among
-   them). On a workbench too short for that it moves up, never past the 12px margin. */
+/* Where the jar sits and how big it is; the popover hangs under it. At every width the jar has
+   its two caption lines under it ("Night Jar" and what to do), and the whole box is the button,
+   so a finger has 124px by 96px or more to tap. The box keeps one size whatever the caption
+   says, because the workbench measures it once to keep tiles out from under it.
+   Phones: a 56px jar on the right edge and below the top toasts, which cover the first 76px of a
+   phone's workbench when one is up (the goal toast that announces the jar among them). On a
+   workbench too short for that it moves up, never past the 12px margin. */
 .night-jar,
 .nj-pop {
   --nj-size: 56px;
-  --nj-top: clamp(12px, calc(100% - 68px), 80px);
+  --nj-wide: 124px;
+  --nj-tall: calc(var(--nj-size) + 4px + 36px);
+  --nj-top: clamp(12px, calc(100% - var(--nj-tall) - 12px), 80px);
   --nj-right: max(12px, env(safe-area-inset-right));
-  --nj-wide: var(--nj-size);
-  --nj-tall: var(--nj-size);
 }
 /* From 640px (the rail layout) the toasts are clear of the corner: the jar sits in it, a little
-   bigger, with its two caption lines under it. The box keeps one size whatever the caption
-   says, because the workbench measures it once to keep tiles out from under it. */
+   bigger. */
 @media (min-width: 640px) {
   .night-jar,
   .nj-pop {
     --nj-size: 64px;
     --nj-top: 16px;
     --nj-right: max(16px, env(safe-area-inset-right));
-    --nj-wide: 124px;
-    --nj-tall: calc(var(--nj-size) + 4px + 36px);
   }
 }
 @media (min-width: 1024px) {
@@ -62,7 +62,18 @@
   opacity: 0;
 }
 
-/* The empty-workbench hint is centred. On a short rail layout that is also narrow (a phone on
+/* The empty-workbench hint is centred. On a phone standing up it is as wide as the space between
+   the toolbars' margins (68px each side), which reaches under the jar's caption, so there it
+   starts below the jar instead: 104px is the jar's box (96px) and 8px of air, under the jar's
+   own top. A hint taller than the room left keeps its top and runs on under the library. */
+@media (max-width: 639px) and (min-height: 420px) {
+  .canvas[data-jar] .empty-hint {
+    top: calc(clamp(12px, calc(100% - 108px), 80px) + 104px);
+    align-items: safe center;
+  }
+}
+
+/* On a short rail layout that is also narrow (a phone on
    its side) its box would reach the jar's, so there it keeps to the left of the jar: 148px is
    the jar's box, its margin and 8px of air, and 632px is the width from which the centred hint
    (320px) clears it on its own. */
@@ -226,36 +237,31 @@
   color: var(--gold);
 }
 
-/* The caption: "Night Jar" and one line of state. Not on phones, where the popover says it. */
+/* The caption: "Night Jar" and one line of state, the same words at every width. */
 .nj-caption {
-  display: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 36px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--bg) 80%, transparent);
+  line-height: 1.25;
+  text-align: center;
+  white-space: nowrap;
 }
-@media (min-width: 640px) {
-  .nj-caption {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    height: 36px;
-    border-radius: 10px;
-    background: color-mix(in oklab, var(--bg) 80%, transparent);
-    line-height: 1.25;
-    text-align: center;
-    white-space: nowrap;
-  }
-  .nj-title {
-    font-size: 12.5px;
-    font-weight: 700;
-  }
-  .nj-status {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--ink-muted);
-  }
-  .night-jar[data-state="ready"] .nj-status {
-    color: var(--gold);
-  }
+.nj-title {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.nj-status {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.night-jar[data-state="ready"] .nj-status {
+  color: var(--gold);
 }
 
 /* The popover: a few words under the jar, above the tiles. */
