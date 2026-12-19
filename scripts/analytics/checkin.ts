@@ -103,7 +103,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import type pg from "pg";
 import { IMAGE_DAILY_FLOOR, IMAGE_USD, LLM_CALL_USD, env } from "../../server/env.ts";
-import { NEVER_EMPTY, NIGHT_JAR, SAVE_LAB } from "../../server/game/arm.ts";
+import { AVOID_DRAW, KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB } from "../../server/game/arm.ts";
 import { STEPS_MAX } from "../../server/game/dto.ts";
 import { imageCapFor } from "../../server/ratelimit.ts";
 import { JAR_MIN_LIBRARY } from "../../src/shared/jar.ts";
@@ -384,6 +384,41 @@ const NIGHT_JAR_ARM = armSql(NIGHT_JAR.digit);
  * of the not saved block, as a test. A player with no network (a legacy row) matches none.
  */
 const flaggedSql = (s: string): string => `EXISTS (SELECT 1 FROM ${s}.forgetful_nets f WHERE f.net = p.created_ip_hash AND f.day = (p.created_at AT TIME ZONE 'UTC')::DATE)`;
+
+/**
+ * "Keep" (server/game/keep.ts; KEEP_DOOR in server/game/arm.ts): the first local day that begins
+ * with it switched on, the day of the deploy that shipped it. Set to 2026-12-19 on the
+ * assumption that it lands then: if the deploy is later, move it to the deploy's local day.
+ * Null while it has never run: its query is then skipped.
+ */
+export const KEEP_DOOR_FROM: string | null = "2026-12-19";
+/**
+ * The first read only (the premise test of 2026-12-18): how many Chromebook new players reach the
+ * card's moment, the 15th discovery by combining on day 0, in each arm, and the keep:* counters.
+ * Ctrl + D presses per card are read after `cardsRead` cards: go at `ctrlDGoPct`%, stop under
+ * `ctrlDStopPct`%. Home devices: installs per 100 install offers by 01-03, go at `installGoPct`,
+ * stop under `installStopPct`. The later reads ('kept' entries as a share of the arm's return
+ * days, the outcome in the 02-27 slot) come later, with their own lines.
+ */
+const KEEP_PLAN = { cardFound: 15, cardsRead: 1000, ctrlDGoPct: 15, ctrlDStopPct: 5, installGoPct: 8, installStopPct: 3 } as const;
+const KEEP_ARM = armSql(KEEP_DOOR.digit);
+
+/**
+ * The avoid-list draw (AVOID_DRAW in server/game/arm.ts), drawn per model call: ship it to every
+ * call only if the corrective retries per first question fall by `shipDropPct`% or more,
+ * relative, in treatment (and the names read in the log are no worse). Its gate was that answers
+ * on the avoid list are `gatePct`% or more of llm:corrected on a break day: the subset_collision
+ * share of the latest UTC day is printed beside it.
+ */
+const AVOID_PLAN = { shipDropPct: 20, gatePct: 20 } as const;
+
+/**
+ * The proof-of-work draw (POW_DRAW in server/pow.ts), drawn per challenge: 12 against 16 bits,
+ * read on the share of challenges redeemed, by bits. Run `schoolDays` school days from `from`;
+ * kill if the upper limit of the gap (low bits minus high bits) is under `killHighPoints` points,
+ * or if new records per network rise in the low arm (read by hand).
+ */
+const POW_PLAN = { from: "2027-01-04", schoolDays: 15, killHighPoints: 1.5 } as const;
 /**
  * The Night Jar's covariates for a players row `p` (NIGHT_JAR_PLAN, the rule): fixed when the
  * player was created, before the jar can act. The device class from the user agent of the
@@ -1023,6 +1058,13 @@ export interface Raw {
   nightJar?: { from: string; mechanism: JarMechanism; cohort: JarCohortCell[]; day0: JarDay0[]; covariates?: JarCovariateCell[] } | { from: string; error: string } | null;
   /** Data checks (dataChecksSql), or why they could not be read; absent in older fixtures. */
   dataChecks?: DataChecks | DataChecksUnread | null;
+  /**
+   * "Keep" (collectKeep): the activated Chromebook new players whose day 0 is a complete local
+   * day since `from`, by arm, and `reached`, those of them with KEEP_PLAN.cardFound discoveries by
+   * combining on day 0. With `error` instead when its query failed. Null while KEEP_DOOR_FROM is;
+   * absent in older fixtures.
+   */
+  keep?: { from: string; arms: { arm: string; players: number; reached: number }[] } | { from: string; error: string } | null;
   ga: GaDay[] | null;
   /** Why `ga` is null. */
   gaNote: string | null;
@@ -1289,6 +1331,45 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const decidedOpened = jar ? pct(jar.mechanism.decidedLaterOpened ?? 0, jar.mechanism.decidedLater ?? 0) : null;
   const barsMet = decidedPlanted !== null && decidedPlanted >= NIGHT_JAR_PLAN.plantedGoPct && decidedOpened !== null && decidedOpened >= NIGHT_JAR_PLAN.openedBarPct;
   const oneDecimal = (v: number) => Math.round(10 * v) / 10;
+
+  // The avoid-list draw. Its counters are written only while it is on, so every day counts.
+  const avoidArm = (arm: string) => {
+    const [first, corrected, fizzle] = ["first", "corrected", "fizzle"].map((what) => statTotal(`llm:avoid:${what}:${arm}`)) as [number, number, number];
+    return { first, corrected, fizzle, corrected_pct: pct(corrected, first) };
+  };
+  const avoidArms = { control: avoidArm("control"), treatment: avoidArm("treatment") };
+  const [avoidC, avoidT] = [avoidArms.control.corrected_pct, avoidArms.treatment.corrected_pct];
+  // Why answers were corrected (llm:corrected:<kind>), on the latest complete UTC day that has them.
+  const kindDay = [...stats.keys()].filter((day) => day <= utcThrough && [...family(day, "llm:corrected:").keys()].length > 0).sort().at(-1) ?? null;
+  const kinds = kindDay === null ? [] : [...family(kindDay, "llm:corrected:")].map(([kind, n]) => ({ kind, n })).sort((a, b) => b.n - a.n || a.kind.localeCompare(b.kind));
+  const kindsTotal = sum(kinds.map((k) => k.n));
+
+  // The proof-of-work draw: pow:issued|redeemed:<bits>, browsers only, every day added up. The
+  // other kind of pow counter is by audience (browser | bot), so only names that are a number count.
+  const powBits = new Map<number, { bits: number; issued: number; redeemed: number }>();
+  let powFrom: string | null = null;
+  for (const [day, counters] of stats) {
+    for (const [name, n] of counters) {
+      const m = /^pow:(issued|redeemed):(\d+)$/.exec(name);
+      if (!m) continue;
+      const bits = Number(m[2]);
+      const row = powBits.get(bits) ?? powBits.set(bits, { bits, issued: 0, redeemed: 0 }).get(bits)!;
+      row[m[1] as "issued" | "redeemed"] += n;
+      if (powFrom === null || day < powFrom) powFrom = day;
+    }
+  }
+  const powRows = [...powBits.values()].sort((a, b) => a.bits - b.bits).map((r) => ({ ...r, redeemed_pct: pct(r.redeemed, r.issued) }));
+  // Treatment is the fewest bits, control the most (env.powBits); no gap while only one is counted.
+  const [powLow, powHigh] = [powRows[0], powRows.at(-1)];
+  const powGapRaw =
+    powLow && powHigh && powLow !== powHigh
+      ? armDifference(shareOfArm("control", Math.min(powHigh.redeemed, powHigh.issued), powHigh.issued), shareOfArm("treatment", Math.min(powLow.redeemed, powLow.issued), powLow.issued))
+      : null;
+  const powGap = powGapRaw && powGapRaw.high > powGapRaw.low ? powGapRaw : null;
+
+  // Keep: its first read, and its counters, which are written only while it is on.
+  const keepRaw = raw.keep && !("error" in raw.keep) ? raw.keep : null;
+  const keepStats = { card: statTotal("keep:card"), ctrl_d: statTotal("keep:ctrl_d"), offer: statTotal("keep:offer"), installed: statTotal("keep:installed"), kept: statTotal("keep:kept") };
 
   // Function calls the database can count: bootstraps, answered combines, fizzled, failed and
   // refused calls, and art requests that started or were deferred. Polls for art in progress,
@@ -1587,6 +1668,51 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
       /** The experiment's record: the first week's read of the mechanism, the futility read, then the decision. */
       plan: NIGHT_JAR_PLAN,
     },
+    /**
+     * The avoid-list draw (AVOID_DRAW in server/game/arm.ts), per model call. By arm, its daily
+     * stats llm:avoid:first|corrected|fizzle:<arm>, every day added up, and `corrected_pct`:
+     * corrective retries per 100 first questions. `corrected_change_pct`: treatment's rate
+     * against control's, in percent (negative is fewer retries); null until both have one.
+     * `kinds`: llm:corrected:<kind> of the latest complete UTC day that has them (`day`), with
+     * their total and the subset_collision share of it; null before the first such day.
+     */
+    avoid_draw: {
+      enabled: AVOID_DRAW.enabled,
+      ...avoidArms,
+      corrected_change_pct: avoidC !== null && avoidT !== null && avoidC > 0 ? Math.round((1000 * (avoidT - avoidC)) / avoidC) / 10 : null,
+      kinds:
+        kindDay === null
+          ? null
+          : { day: kindDay, corrected: kindsTotal, by_kind: kinds, subset_collision_pct: pct(kinds.find((k) => k.kind === "subset_collision")?.n ?? 0, kindsTotal) },
+      plan: AVOID_PLAN,
+    },
+    /**
+     * The proof-of-work draw (POW_DRAW in server/pow.ts), per challenge to a browser. `from`: the
+     * first UTC day with a pow:issued|redeemed:<bits> counter. `bits`: each difficulty's
+     * challenges issued and solutions redeemed since, and the share redeemed. `difference`: the
+     * fewest bits minus the most, of that share, in points with its 95% interval (a solution is
+     * read as one of its challenges, so a redeemed count above the issued one is capped); null
+     * while one difficulty is counted.
+     */
+    pow_draw: { from: powFrom, bits: powRows, difference: powGap, plan: POW_PLAN },
+    /**
+     * "Keep" (KEEP_DOOR in server/game/arm.ts). `arms`: the activated Chromebook new players whose
+     * day 0 is a complete local day since `from` (KEEP_DOOR_FROM), those created on a flagged
+     * network-day aside, by arm, with `reached`: those with plan.cardFound discoveries by
+     * combining on day 0, the card's moment. `counters`: the daily stats keep:*, every day added
+     * up. `unread`: why its query failed. Null while KEEP_DOOR_FROM is.
+     */
+    keep: raw.keep
+      ? {
+          enabled: KEEP_DOOR.enabled,
+          from: raw.keep.from,
+          unread: "error" in raw.keep ? raw.keep.error : null,
+          control: keepRaw && (ofArm(keepRaw.arms, "control") ?? { arm: "control", players: 0, reached: 0 }),
+          treatment: keepRaw && (ofArm(keepRaw.arms, "treatment") ?? { arm: "treatment", players: 0, reached: 0 }),
+          counters: { ...keepStats, ctrl_d_pct: pct(keepStats.ctrl_d, keepStats.card), installed_pct: pct(keepStats.installed, keepStats.offer) },
+          plan: KEEP_PLAN,
+        }
+      : null,
     notes,
     cohorts_by_day: cohortTable(cells, through, (c) => ({ day0: c.day0 })),
     cohorts_by_ref_class: cohortTable(cells, through, (c) => ({ week: weekOf(c.day0), ref: c.ref })),
@@ -1885,6 +2011,60 @@ function nightJarLines(c: Checkin): string[] {
   ];
 }
 
+/**
+ * The avoid-list draw: first questions and corrective retries by arm, and the change; then why
+ * answers were corrected on the latest UTC day that has the kinds. Nothing before either is counted.
+ */
+function avoidDrawLines(c: Checkin): string[] {
+  const e = c.avoid_draw;
+  const [a, b] = [e.control, e.treatment];
+  const k = e.kinds;
+  const kinds = k
+    ? [
+        `  Why answers were corrected, UTC ${md(k.day)}: ${k.by_kind.map((x) => `${x.kind} ${int(x.n)}`).join(", ")}, of ${int(k.corrected)}; ` +
+          `subset_collision ${share(k.subset_collision_pct)} (the draw's gate was ${e.plan.gatePct}%).`,
+      ]
+    : [];
+  if (a.first + b.first === 0) {
+    if (k === null) return [];
+    return [`Avoid-list draw (per model call): ${e.enabled ? "no first question counted yet" : "switched off (AVOID_DRAW.enabled in server/game/arm.ts)"}.`, ...kinds];
+  }
+  const change = e.corrected_change_pct === null ? "" : ` (treatment ${e.corrected_change_pct < 0 ? "" : "+"}${e.corrected_change_pct.toFixed(1)}% relative; ship at -${e.plan.shipDropPct}% or better, names no worse)`;
+  return [
+    `Avoid-list draw (per model call): first questions ${int(a.first)} control, ${int(b.first)} treatment; corrective retries ${num1(a.corrected_pct)} and ${num1(b.corrected_pct)} per 100${change}; ` +
+      `fizzles ${int(a.fizzle)} and ${int(b.fizzle)}.${e.enabled ? "" : " It is switched off now (AVOID_DRAW.enabled in server/game/arm.ts)."}`,
+    ...kinds,
+  ];
+}
+
+/** The proof-of-work draw: challenges and solutions by bits since its first day, the gap, and the rule; nothing before. */
+function powDrawLines(c: Checkin): string[] {
+  const e = c.pow_draw;
+  if (e.from === null) return [];
+  const p = e.plan;
+  const g = e.difference;
+  return [
+    `Proof-of-work draw since ${md(e.from)} (browsers): ${e.bits.map((x) => `${x.bits} bits ${int(x.issued)} issued, ${int(x.redeemed)} redeemed (${share(x.redeemed_pct)})`).join("; ")}` +
+      `${g ? `; fewest bits minus most ${points(g.diff)} points (95% interval ${points(g.low)} to ${points(g.high)})` : ""}.`,
+    `  Rule: ${p.schoolDays} school days from ${md(p.from)}; kill if the interval's upper end is under +${p.killHighPoints} points, or if new records per network rise in the low arm.`,
+  ];
+}
+
+/** Keep: its first read, the Chromebook players who reach the card's moment, and its counters. Nothing without a read. */
+function keepLines(c: Checkin): string[] {
+  const e = c.keep;
+  // Nothing while the data has no read of it (older fixtures, or a run without its query).
+  if (e === null) return KEEP_DOOR_FROM === null && KEEP_DOOR.enabled ? ["Experiment: keep is switched on, but KEEP_DOOR_FROM in scripts/analytics/checkin.ts is not set."] : [];
+  if (e.control === null || e.treatment === null) return [`Experiment: keep is not yet readable${e.unread === null ? "" : ` (${e.unread})`}.`];
+  const [a, b, n, p] = [e.control, e.treatment, e.counters, e.plan];
+  return [
+    `Experiment: keep (digit ${KEEP_DOOR.digit}), since ${md(e.from)}: Chromebook new players who reached ${p.cardFound} discoveries on day 0, ` +
+      `${int(a.reached)} of ${int(a.players)} control and ${int(b.reached)} of ${int(b.players)} treatment.${e.enabled ? "" : " It is switched off now (KEEP_DOOR.enabled in server/game/arm.ts)."}`,
+    `  Cards ${int(n.card)}, Ctrl + D on ${int(n.ctrl_d)} (${share(n.ctrl_d_pct)}; after ${int(p.cardsRead)} cards go at ${p.ctrlDGoPct}%, stop under ${p.ctrlDStopPct}%); ` +
+      `install offers ${int(n.offer)}, installed ${int(n.installed)} (${num1(n.installed_pct)} per 100; go at ${p.installGoPct}, stop under ${p.installStopPct}); 'kept' loads ${int(n.kept)}.`,
+  ];
+}
+
 /** The page, as plain text. */
 export function render(c: Checkin): string {
   const out = [
@@ -1988,7 +2168,7 @@ export function render(c: Checkin): string {
   // An experiment's reads are a block of their own, after a blank line. While an experiment has
   // one line, that line joins the list above, or stands alone after another experiment's block.
   let afterBlock = false;
-  for (const experiment of [neverEmptyLines(c), saveLabLines(c), nightJarLines(c)]) {
+  for (const experiment of [neverEmptyLines(c), saveLabLines(c), nightJarLines(c), keepLines(c), avoidDrawLines(c), powDrawLines(c)].filter((x) => x.length > 0)) {
     const block = experiment.length > 1;
     out.push(...(block || afterBlock ? ["", ...experiment] : experiment));
     afterBlock = block;
@@ -2516,6 +2696,43 @@ export async function collect(
   return { cohort, activity, mixing, schools, counters: counters.map((r) => ({ key: r.key, count: Number(r.count) })), recipes, worldFirsts, artPlayers, reports, switches, keyLabs, neverEmpty, saveLab, nightJar, dataChecks };
 }
 
+/**
+ * "Keep", in one statement of its own (Raw.keep): the real new players on a Chromebook (the
+ * cohort rule of collect) whose day 0 is in the span and who combined on it, those created on a
+ * flagged network-day aside (the server offers them nothing in either arm), by the arm of
+ * KEEP_DOOR's digit, with how many made KEEP_PLAN.cardFound discoveries by combining on day 0,
+ * counted as the jar's day-0 query counts them. Null while `from` is; when the statement fails
+ * (forgetful_nets missing, a timeout) the line says it is not yet readable, with the error.
+ */
+export async function collectKeep(db: pg.PoolClient, s: string, internal: string[], through: string, from: string | null = KEEP_DOOR_FROM): Promise<Raw["keep"]> {
+  if (from === null) return null;
+  const real = "coalesce(p.acq_ua_class, '') <> 'bot' AND p.switched_away_at IS NULL AND NOT (p.public_id::STRING = ANY($1::STRING[]))";
+  try {
+    const { rows } = await db.query<{ arm: string; players: number; reached: number }>(
+      `WITH c AS (
+         SELECT p.id, ${KEEP_ARM} AS arm, min(d.day) AS day0
+           FROM ${s}.players p JOIN ${s}.player_days d ON d.player_id = p.id
+          WHERE p.legacy_user_id IS NULL AND ${real} AND p.acq_ua_class = 'chromeos' AND NOT ${flaggedSql(s)}
+          GROUP BY p.id, p.public_id, p.created_at
+         HAVING min(d.day) >= $2::DATE AND min(d.day) <= $3::DATE AND p.created_at >= min(d.day)::TIMESTAMPTZ - INTERVAL '2 days'
+       ), a AS (
+         SELECT c.id, c.arm, count(v.element_id) AS found
+           FROM c JOIN ${s}.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0
+           LEFT JOIN ${s}.discoveries v ON v.player_id = c.id AND v.source = 'combine'
+                AND v.discovered_at >= d0.first_at - INTERVAL '2 minutes' AND v.discovered_at <= d0.last_at + INTERVAL '2 minutes'
+          WHERE d0.combines > 0 AND d0.first_at IS NOT NULL
+          GROUP BY c.id, c.arm
+       )
+       SELECT arm, count(*)::INT4 AS players, count(*) FILTER (WHERE found >= ${KEEP_PLAN.cardFound})::INT4 AS reached
+         FROM a GROUP BY 1 ORDER BY 1`,
+      [internal, from, through],
+    );
+    return { from, arms: rows.map((r) => ({ arm: r.arm, players: Number(r.players), reached: Number(r.reached) })) };
+  } catch (e) {
+    return { from, error: (e as Error).message.replace(/\s+/g, " ").trim() };
+  }
+}
+
 /** GA4, one request of three reports per day: combining users, users with a real error, users by limit. */
 async function gaDays(days: readonly string[]): Promise<GaDay[]> {
   const post = await googleClient();
@@ -2554,7 +2771,7 @@ async function main(): Promise<void> {
   try {
     await db.query("SET default_transaction_read_only = on");
     await db.query("SET TIME ZONE 'UTC'"); // created_at::DATE is then a UTC day, as the counters are
-    fromDb = await collect(db, s, internal, lastLocalDay(nowMs));
+    fromDb = { ...(await collect(db, s, internal, lastLocalDay(nowMs))), keep: await collectKeep(db, s, internal, lastLocalDay(nowMs)) };
     places = await placesReport(db, s, internal, lastLocalDay(nowMs), isSchoolDay); // scripts/analytics/places.ts
   } finally {
     db.release();

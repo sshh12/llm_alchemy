@@ -1767,7 +1767,10 @@ arm gets nothing.
   stored beyond the entry value.
 - **Reading it.** The outcome is a later combining day within 7 days of day 0, by arm of digit
   31, with the players created on flagged network-days left out of both arms; the check-in has
-  no block for it yet. The mechanism bars (`RESULTS.md` of 2026-12-18): Ctrl + D presses per
+  no read of it yet. Its keep line (from `KEEP_DOOR_FROM`, the deploy's local day) has the
+  first read: Chromebook new players in each arm who reached the card's moment (15
+  discoveries by combining on day 0), and the `keep:*` counters against the bars below. The
+  mechanism bars (`RESULTS.md` of 2026-12-18): Ctrl + D presses per
   card after about 1,000 shows (go at 15%, stop under 5%); `kept` entries as a share of the
   treatment arm's return days by day 10 (go at 10%, stop under 3% at day 14); icons per 100
   toasts by 01-03 (go at 8, stop under 3). Harm stop: -5 points on 300 an arm. What cannot be
@@ -2028,7 +2031,19 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   `weeks[].mixing_per_school_day`, `data_checks.steps_at_cap`, `never_empty.to` and
   `never_empty.reversal`, and `save_lab.keyed_difference` and `save_lab.by_jar` (both arms of
   not saved and the two differences within each arm of the jar)), and `places` (the place
-  lines).
+  lines). Also from 2026-12-19, three short reads after the experiment blocks, each printed
+  only once it has data: **Keep** (`keep`: from `KEEP_DOOR_FROM`, the Chromebook new players
+  off flagged network-days who reached 15 discoveries by combining on day 0, by arm of digit
+  31, from `collectKeep`, a statement of its own; and the daily stats `keep:*` added up, with
+  Ctrl + D per 100 cards and installs per 100 install offers against their bars; the later
+  reads, the 'kept' share of return days and the outcome, are to come), the **avoid-list
+  draw** (`avoid_draw`: `llm:avoid:first|corrected|fizzle:<arm>` added up, corrective retries
+  per 100 first questions by arm and treatment's change relative to control, against the ship
+  bar of -20%; and `llm:corrected:<kind>` of the latest complete UTC day, with the
+  subset_collision share against the draw's 20% gate) and the **proof-of-work draw**
+  (`pow_draw`: `pow:issued|redeemed:<bits>` added up since their first UTC day, the share
+  redeemed at each difficulty, the fewest bits minus the most with a 95% interval, and the kill
+  rule; new records per network in each arm are read by hand).
   After the page, the four place lines (see "The place ledger").
   `npm run analytics:pull` is the on-demand deep
   dive: GA4, Search Console and Bing into about a dozen JSON files under the gitignored
@@ -2083,7 +2098,7 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     `[combine] avoid-draw arm=<arm>` (ingredient names = result name) for the 200-name read.
     About calls, not players: nothing about who asked is recorded. The read: corrective
     retries per first ask, treatment against control, and the names of each arm. The
-    check-in line for them is to come; the rule is in `.analytics/CHECKIN.md`.
+    check-in's "Avoid-list draw" line reads them (see "Reading them").
 - **Google Analytics 4** (property `377917905`, stream `G-PYCZGBX322`, production host only,
   `src/app/lib/analytics.ts`). `user_id` = `players.public_id` (random UUID) and the user
   property `legacy_player`, both set right after bootstrap, so a GA export joins to the DB.

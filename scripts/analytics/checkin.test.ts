@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { HEDGE_AFTER_MS } from "../../server/ai/llm.ts";
 import { LLM_CALL_USD } from "../../server/env.ts";
-import { NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf } from "../../server/game/arm.ts";
+import { KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf } from "../../server/game/arm.ts";
 import { FALLBACK_DAILY_MAX as SERVER_FALLBACK_DAILY_MAX } from "../../server/game/combine.ts";
 import { FALLBACK_CALL_WEIGHT as SERVER_FALLBACK_CALL_WEIGHT, FALLBACK_COUNTED_FROM, imageCapToday } from "../../server/ratelimit.ts";
 import {
@@ -16,6 +16,7 @@ import {
   type CohortCell,
   cohortStats,
   collect,
+  collectKeep,
   FALLBACK_AFTER_S,
   FALLBACK_BUDGETED_FROM,
   FALLBACK_CALL_USD,
@@ -27,6 +28,7 @@ import {
   gaDay,
   isSchoolDay,
   jarArms,
+  KEEP_DOOR_FROM,
   type JarCohortCell,
   type JarCovariateCell,
   type JarDay0,
@@ -2404,5 +2406,136 @@ describe("dataChecksLine", () => {
   });
   it("says so, marked, when the checks could not be read", () => {
     expect(dataChecksLine({ error: 'relation "alchemy.challenges" does not exist' })).toBe('Data checks: could not be read ! (relation "alchemy.challenges" does not exist).');
+  });
+});
+
+describe("the avoid-list draw, the proof-of-work draw and keep", () => {
+  // Wednesday 2026-12-23, 15:00 UTC: UTC days are complete through Tuesday 12-22.
+  const now = at("2026-12-23T15:00:00Z");
+  const opts = { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 };
+  const index = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY;
+  const stat = (name: string, day: string, count: number) => ({ key: `stat:${name}:${index(day)}`, count });
+  const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], switches: [], keyLabs: [], neverEmpty: null, ga: null, gaNote: null };
+  const lineOf = (page: string, start: string) => page.split("\n").filter((l, i, all) => l.startsWith(start) || (i > 0 && all[i - 1]!.startsWith(start) && l.startsWith("  ")));
+
+  it("reads the avoid-list draw by arm, its relative change, and the correction kinds of the latest UTC day", () => {
+    const raw: Raw = {
+      ...empty,
+      counters: [
+        stat("llm:avoid:first:control", "2026-12-21", 1_000),
+        stat("llm:avoid:corrected:control", "2026-12-21", 400),
+        stat("llm:avoid:fizzle:control", "2026-12-21", 30),
+        stat("llm:avoid:first:treatment", "2026-12-21", 1_000),
+        stat("llm:avoid:corrected:treatment", "2026-12-21", 280),
+        stat("llm:avoid:fizzle:treatment", "2026-12-21", 25),
+        stat("llm:avoid:first:control", "2026-12-22", 1_000),
+        stat("llm:avoid:corrected:control", "2026-12-22", 400),
+        stat("llm:avoid:first:treatment", "2026-12-22", 1_000),
+        stat("llm:avoid:corrected:treatment", "2026-12-22", 320),
+        stat("llm:corrected", "2026-12-22", 1_000),
+        stat("llm:corrected:subset_collision", "2026-12-22", 300),
+        stat("llm:corrected:ingredient", "2026-12-22", 500),
+        stat("llm:corrected:pattern", "2026-12-22", 200),
+        // Today's UTC day is not over: its kinds are not the latest read yet.
+        stat("llm:corrected:other", "2026-12-23", 5),
+      ],
+    };
+    const c = build(raw, now, opts);
+    expect(c.avoid_draw).toMatchObject({
+      control: { first: 2_000, corrected: 800, fizzle: 30, corrected_pct: 40 },
+      treatment: { first: 2_000, corrected: 600, fizzle: 25, corrected_pct: 30 },
+      corrected_change_pct: -25,
+      kinds: { day: "2026-12-22", corrected: 1_000, subset_collision_pct: 30 },
+    });
+    expect(c.avoid_draw.kinds?.by_kind.map((k) => k.kind)).toEqual(["ingredient", "subset_collision", "pattern"]);
+    expect(lineOf(render(c), "Avoid-list draw")).toEqual([
+      "Avoid-list draw (per model call): first questions 2,000 control, 2,000 treatment; corrective retries 40 and 30 per 100 (treatment -25.0% relative; ship at -20% or better, names no worse); fizzles 30 and 25.",
+      "  Why answers were corrected, UTC 12-22: ingredient 500, subset_collision 300, pattern 200, of 1,000; subset_collision 30.0% (the draw's gate was 20%).",
+    ]);
+    // The kinds alone, before the draw has counted; nothing at all before either.
+    const kindsOnly = build({ ...raw, counters: raw.counters.filter((x) => !x.key.includes("avoid")) }, now, opts);
+    expect(lineOf(render(kindsOnly), "Avoid-list draw")[0]).toBe("Avoid-list draw (per model call): no first question counted yet.");
+    expect(render(build(empty, now, opts))).not.toContain("Avoid-list draw");
+  });
+
+  it("reads the proof-of-work draw by bits since its first day, apart from the counters by audience", () => {
+    const raw: Raw = {
+      ...empty,
+      counters: [
+        stat("pow:issued:browser", "2026-12-20", 900),
+        stat("pow:redeemed:browser", "2026-12-20", 820),
+        stat("pow:issued:12", "2026-12-21", 400),
+        stat("pow:redeemed:12", "2026-12-21", 380),
+        stat("pow:issued:16", "2026-12-21", 400),
+        stat("pow:redeemed:16", "2026-12-21", 360),
+        stat("pow:issued:12", "2026-12-22", 100),
+        stat("pow:redeemed:12", "2026-12-22", 95),
+        stat("pow:issued:16", "2026-12-22", 100),
+        stat("pow:redeemed:16", "2026-12-22", 90),
+      ],
+    };
+    const c = build(raw, now, opts);
+    expect(c.pow_draw.from).toBe("2026-12-21");
+    expect(c.pow_draw.bits).toEqual([
+      { bits: 12, issued: 500, redeemed: 475, redeemed_pct: 95 },
+      { bits: 16, issued: 500, redeemed: 450, redeemed_pct: 90 },
+    ]);
+    expect(c.pow_draw.difference?.diff).toBeCloseTo(5, 6);
+    const lines = lineOf(render(c), "Proof-of-work draw");
+    expect(lines[0]).toMatch(/^Proof-of-work draw since 12-21 \(browsers\): 12 bits 500 issued, 475 redeemed \(95\.0%\); 16 bits 500 issued, 450 redeemed \(90\.0%\); fewest bits minus most \+5\.0 points \(95% interval \+1\.\d to \+8\.\d\)\.$/);
+    expect(lines[1]).toBe("  Rule: 15 school days from 01-04; kill if the interval's upper end is under +1.5 points, or if new records per network rise in the low arm.");
+    // One difficulty alone (the draw switched off) has no gap; no counter by bits, no line.
+    const one = build({ ...raw, counters: raw.counters.filter((x) => !x.key.includes(":12:")) }, now, opts);
+    expect(one.pow_draw.difference).toBeNull();
+    expect(render(build({ ...raw, counters: raw.counters.slice(0, 2) }, now, opts))).not.toContain("Proof-of-work draw");
+  });
+
+  it("reads keep: Chromebook players at the card's moment by arm, and its counters", () => {
+    const raw: Raw = {
+      ...empty,
+      keep: {
+        from: "2026-12-19",
+        arms: [
+          { arm: "control", players: 120, reached: 90 },
+          { arm: "treatment", players: 110, reached: 85 },
+        ],
+      },
+      counters: [stat("keep:card", "2026-12-21", 80), stat("keep:ctrl_d", "2026-12-21", 9), stat("keep:offer", "2026-12-21", 40), stat("keep:installed", "2026-12-22", 3), stat("keep:kept", "2026-12-22", 2)],
+    };
+    const c = build(raw, now, opts);
+    expect(c.keep).toMatchObject({
+      from: "2026-12-19",
+      unread: null,
+      control: { players: 120, reached: 90 },
+      treatment: { players: 110, reached: 85 },
+      counters: { card: 80, ctrl_d: 9, offer: 40, installed: 3, kept: 2, ctrl_d_pct: 11.3, installed_pct: 7.5 },
+    });
+    expect(lineOf(render(c), "Experiment: keep")).toEqual([
+      "Experiment: keep (digit 31), since 12-19: Chromebook new players who reached 15 discoveries on day 0, 90 of 120 control and 85 of 110 treatment.",
+      "  Cards 80, Ctrl + D on 9 (11.3%; after 1,000 cards go at 15%, stop under 5%); install offers 40, installed 3 (7.5 per 100; go at 8, stop under 3); 'kept' loads 2.",
+    ]);
+    // An arm with no player yet reads 0 of 0; a failed query, one line; no read, no line.
+    expect(build({ ...raw, keep: { from: "2026-12-19", arms: [] } }, now, opts).keep?.control).toEqual({ arm: "control", players: 0, reached: 0 });
+    expect(render(build({ ...raw, keep: { from: "2026-12-19", error: "statement timeout" } }, now, opts))).toContain("Experiment: keep is not yet readable (statement timeout).");
+    expect(render(build({ ...raw, keep: null }, now, opts))).not.toContain("Experiment: keep");
+  });
+
+  it("collects keep in one statement of aggregates, Chromebooks off flagged network-days, by digit 31", async () => {
+    const asked: { sql: string; params: unknown[] }[] = [];
+    const db = { query: async (sql: string, params: unknown[]) => (asked.push({ sql, params }), { rows: [{ arm: "treatment", players: "5", reached: "3" }] }) };
+    expect(await collectKeep(db as never, "alchemy", ["internal-id"], "2026-12-22", "2026-12-19")).toEqual({ from: "2026-12-19", arms: [{ arm: "treatment", players: 5, reached: 3 }] });
+    expect(asked).toHaveLength(1);
+    const { sql, params } = asked[0]!;
+    expect(params).toEqual([["internal-id"], "2026-12-19", "2026-12-22"]);
+    expect(sql).toContain("p.acq_ua_class = 'chromeos'");
+    expect(sql).toContain("NOT EXISTS (SELECT 1 FROM alchemy.forgetful_nets f");
+    expect(sql).toContain(`substr(p.public_id::STRING, ${KEEP_DOOR.digit + 1}, 1)`);
+    expect(sql).toMatch(/SELECT arm, count\(\*\)::INT4 AS players, count\(\*\) FILTER \(WHERE found >= 15\)::INT4 AS reached\s+FROM a GROUP BY 1/);
+    expect(await collectKeep(db as never, "alchemy", [], "2026-12-22", null)).toBeNull();
+    expect(asked).toHaveLength(1);
+    const failing = { query: async () => Promise.reject(new Error('relation "alchemy.forgetful_nets"\n does not exist')) };
+    expect(await collectKeep(failing as never, "alchemy", [], "2026-12-22", "2026-12-19")).toEqual({ from: "2026-12-19", error: 'relation "alchemy.forgetful_nets" does not exist' });
+    // Its start day is set whenever it ships switched on.
+    if (KEEP_DOOR.enabled) expect(KEEP_DOOR_FROM).not.toBeNull();
   });
 });

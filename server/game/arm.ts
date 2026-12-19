@@ -94,8 +94,9 @@ export const AVOID_DRAW = { enabled: true, share: 0.5 };
  *
  * Switching it off is this flag and the test that pins the shipped state in ./arm.test.ts: the
  * server sends no `keep` and refuses the "keep" counter action, so the client offers nothing.
- * The check-in has no block for it yet: its outcome (a later combining day within 7 days) and
- * its mechanism counters (the daily stats "keep:*") are read from the arms and the counters.
+ * The check-in's keep line (KEEP_DOOR_FROM in scripts/analytics/checkin.ts) reads the first
+ * read: the Chromebook players of each arm who reach the card's moment, and the daily stats
+ * "keep:*". Its outcome (a later combining day within 7 days) is to come.
  * Removing it means this flag, server/game/keep.ts, the "keep" action, the client's lib/keep.ts,
  * features/shell/KeepDock.tsx and styles/keep.css, in one change. The entry value 'kept' stays:
  * old rows of player_days carry it.
