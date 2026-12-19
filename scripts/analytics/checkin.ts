@@ -97,6 +97,7 @@ import { JAR_MIN_LIBRARY } from "../../src/shared/jar.ts";
 import { isMain, runMain } from "../lib/cli.ts";
 import { createPool, resolveSchema } from "../lib/db.ts";
 import { type GaReport, gaRows, googleClient, hasGoogleKey } from "./google.ts";
+import { placesLines, placesReport } from "./places.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -2041,10 +2042,12 @@ async function main(): Promise<void> {
   const pool = createPool(1);
   const db = await pool.connect();
   let fromDb: Awaited<ReturnType<typeof collect>>;
+  let places: Awaited<ReturnType<typeof placesReport>>;
   try {
     await db.query("SET default_transaction_read_only = on");
     await db.query("SET TIME ZONE 'UTC'"); // created_at::DATE is then a UTC day, as the counters are
     fromDb = await collect(db, s, internal, lastLocalDay(nowMs));
+    places = await placesReport(db, s, internal, lastLocalDay(nowMs), isSchoolDay); // scripts/analytics/places.ts
   } finally {
     db.release();
     await pool.end();
@@ -2063,10 +2066,11 @@ async function main(): Promise<void> {
 
   const checkin = build({ ...fromDb, ga, gaNote }, nowMs, { weeks, imageCap: env.imageDailyCap, openaiDailyUsd: env.openaiDailyUsd });
   console.log(render(checkin));
+  console.log(["", ...placesLines(places)].join("\n"));
   if (values.json) {
     const file = path.resolve(values.json);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ schema: s, internal_players_excluded: internal.length, ...checkin }, null, 1));
+    fs.writeFileSync(file, JSON.stringify({ schema: s, internal_players_excluded: internal.length, ...checkin, places }, null, 1));
     console.log(`\nwrote ${file}`);
   }
 }

@@ -110,6 +110,9 @@ See `db/migrations/0001_init.sql`. Key rules:
 - **Jars** (migration 0015): `jars (player_id, seq, element_id, set_day, set_at, opened_day,
   opened_at, granted)`, one row per planting, and at most one per player with `opened_at`
   NULL: the jar that is growing now. See "The Night Jar".
+- **The place ledger** (migration 0016): `place_edges (day, net_a, net_b, n)` and
+  `place_nets (day, net, mixing, new, school_dev, last_at)`, keyed network hashes and counts
+  only, kept 35 days. See "The place ledger".
 
 All ids are INT8 and travel as decimal strings (they exceed JS safe integers).
 `pg` type parsers: INT8 → string (default), DATE (1082) → string, TIMESTAMP (1114) → treat as UTC.
@@ -906,7 +909,8 @@ or ranked, there is no chat, and nothing is shown below five players.
   Friday, never a weekend), which includes weekday play at home. It is needed only while that
   day can still be "today" somewhere, so `sweepOldNets` sets it back to NULL on rows more than
   two days behind the UTC date: about 1 in 50 page loads and wall requests runs it, after the
-  response, on up to 500 rows, whether or not the feature is on. Retention is therefore about
+  response, on up to 500 rows, whether or not the feature is on. Before that, the same sweep
+  writes the place ledger's counts of the days that are over (see "The place ledger"). Retention is therefore about
   two days and depends on traffic (the privacy page says "for a few days"). The hash is never
   logged and never sent to a client. The partial index
   `player_days_day_net_idx (day, net) WHERE net IS NOT NULL` serves the count, the wall and
@@ -961,6 +965,85 @@ or ranked, there is no chat, and nothing is shown below five players.
   if it is set in the site environment. The `CONTEXT=production` check stays as a second
   line; alone it was not enough, because Netlify does not document `CONTEXT` as available to
   functions at runtime.
+
+## The place ledger (`server/game/places.ts`)
+
+A network is not a school: one school can sit behind several networks, and a district's
+schools behind many. The ledger keeps, after `player_days.net` is cleared, which networks were
+joined that day by the same players, so the check-in can group networks into places and see a
+district, a new place or a place that went silent (I-28 of the 2026-12-18 review). Counts and
+keyed hashes only: nothing about a player, and nothing a player sees.
+
+- **What is written.** For each local day that is over everywhere (12:00 UTC the next day),
+  Monday to Friday, two `INSERT ... SELECT` statements over that day's combining players with
+  a network (the `(day, net)` index, at most 20,000 rows, bots and throwaways left out):
+  - `place_edges (day, net_a, net_b, n)`: the network the player was created on
+    (`players.created_ip_hash`) and the day's network, when they differ, smaller hash first,
+    with how many players joined them. A day row holds one network, so that is the only pair
+    a player can give. Only *glue* players make a pair: created on a Chromebook or an Apple
+    device (`acq_ua_class` `'chromeos'` or `'mac'`, the devices of the school rule), with
+    their last event of the day (`player_days.last_at`) between 12:00 and 22:00 UTC (US school
+    hours, `SCHOOL_HOURS_UTC`). Home and phone networks seldom pass both.
+  - `place_nets (day, net, mixing, new, school_dev, last_at)`: every network on either side of
+    a glue player that day that had players combining on it, with how many (`mixing`, any
+    device and hour), how many of those had no earlier day of play (`new`), how many were glue
+    players (`school_dev`) and the latest event among them (`last_at`, for "stopped early").
+  Measured read-only on 2026-12-16 to 12-18: 86-110 pairs and 197-225 networks a day, 0.2-0.4 s
+  per statement, and the check-in's lines (below) gave 14-17 places of 5+ with the largest
+  72-112 combining players, the district (premise test: 78-117).
+- **When.** `sweepOldNets` (school.ts; about 1 page load or wall request in 50, after the
+  response) calls `capturePlaces` first. It writes the last day that is over and the one
+  before, while their networks are still kept, so a day is written about 12 hours after it
+  ends, before the sweep can clear it. Each day is written in one transaction with the meta
+  row `places:captured:<day>` (claimed with `INSERT ... ON CONFLICT DO NOTHING`), so it is
+  written once even when instances sweep together; the row then holds the counts written.
+  An instance remembers the days it has seen written and asks nothing more for them; with
+  nothing to write a sweep costs one primary-key read of `meta`. Once a UTC day per
+  instance, rows (and meta rows) older than 35 days (`PLACE_KEEP_DAYS`) are deleted, in
+  statements of at most 2,000 rows on each table's `day` prefix. A failed write is logged
+  (`[places] ledger not written`) and tried again by a later sweep while the day's networks
+  last; the clearing runs whatever the ledger did, so networks are never kept longer for it.
+  It never throws and never fails a request. No scheduled function.
+- **Switch.** `UPSERT INTO alchemy.meta (key, value) VALUES ('places:off', 'true')` stops the
+  writing at once (deleting old rows goes on); `DELETE FROM alchemy.meta WHERE key =
+  'places:off'` starts it again. Days missed while it was off are lost for good: their
+  networks are gone.
+- **The check-in** (`scripts/analytics/places.ts`, called from `checkin.ts` after the rest of
+  the page) joins the networks of the last 7 days into places with a union-find over
+  `place_edges`; a network with no pair is a place of its own. A place's combining players on
+  a day are the sum of its networks' `mixing` (a player's day has one network, so nobody
+  counts twice). Four lines:
+  - "Places, <from> to <to>: N with 5+ combining players on a day, M new this week; the
+    ledger was written for k of K school days." New: none of the place's networks had a
+    combining player on a day the ledger holds before the week ("not known yet" until it
+    holds one).
+  - "Largest place: P combining players on <day>, x% of that day's T." with "!" above 250
+    players or 40% of a day.
+  - "District row (the place with the most records from a classroom platform): P combining
+    players on <day>; of its records who combined this week, a came from a classroom
+    platform, b by other links, c by search and d direct." Records are the real players
+    created on one of the place's networks who combined in the week, by first-touch
+    referrer (`referralOf`: learning platforms and sign-in portals such as
+    classroom.google.com, Schoology, Canvas, ClassLink, Clever and a district's own
+    `learn.` site; search engines as the client's `classifyEntry` has them).
+  - "Silent or stopped early on <day>: ..." for the latest school day the ledger holds:
+    places whose median over the 5 school days before it was 10+ combining players and that
+    had 0, or had 5+ and whose latest event came 3 hours or more before their median one.
+    Not judged when the whole day's combining players fell below half their median of those
+    5 days, nor while the ledger holds fewer than 5 school days before it (the first
+    judgement is on Mon 01-11). In the backtest on creation networks (11-16 to 12-18) the
+    rule named exactly the two networks of the 12-04 block as stopped early, then silent,
+    with about one false line in ten ordinary school days.
+  `--json` carries the same summary as `places`; no network hash is ever output.
+- **Kill or redesign** (the review's bar): a place above 250 combining players or 40% of a day
+  (networks merged through carrier or VPN addresses, not a school); the district row more
+  than 20% off the referrer-seeded district count on 3 of the first 5 school days (78-91 in
+  December); or more than one false silent line a week with the whole-day rule on. First
+  read on Tue 01-05, of 01-04.
+- **Apply migration 0016 before the deploy.** Until the tables exist the write fails as a
+  missing table, is not logged, and is not tried again on that instance for an hour; the
+  check-in's place lines read "Places: not yet readable (<the error>)." History starts with
+  the first school day after the deploy: earlier day networks are already cleared.
 
 ## Not saved (`server/game/forgetful.ts`)
 
@@ -1640,6 +1723,7 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   of never empty-handed, which the futility read's "negative on most cohort days" is read
   from), `switched_off` (the meta row `'jar:off'` exists), `unread` and `plan` (the record,
   with `laterHours` and `tripwireHours`, the 8 and the 6 of the two rules above)).
+  After the page, the four place lines (see "The place ledger").
   `npm run analytics:pull` is the on-demand deep
   dive: GA4, Search Console and Bing into about a dozen JSON files under the gitignored
   `.analytics/`, for a question that needs traffic, funnel or search detail.

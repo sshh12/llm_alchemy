@@ -35,7 +35,8 @@ const FIXTURES = path.join(REPO_ROOT, "e2e", "fixtures.json");
 // forgetful_nets too ("Not saved", migration 0014), so the flagged network-days of earlier runs
 // do not pile up. jars too (the Night Jar, migration 0015): a jar of a wiped player is nobody's.
 // Wiping meta also removes a 'jar:off' row a test left behind, so every run starts with the jar on.
-const TABLES = ["jars", "forgetful_nets", "player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
+// place_edges and place_nets too (the place ledger, migration 0016), with their meta rows.
+const TABLES = ["place_edges", "place_nets", "jars", "forgetful_nets", "player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
 
 // ---------------------------------------------------------------- the world
 
