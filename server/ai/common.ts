@@ -23,6 +23,11 @@ export interface AvoidResult {
   key: string;
   /** e.g. "that is what Fire + Water already makes"; ALREADY_OWNED (prompts.ts) when the result broke no rule. */
   because: string;
+  /**
+   * Display name of the forbidden result ("Steam"), for a first question that names the avoid
+   * list (the avoid-list draw, buildCombineInput in ./prompts.ts). The key stands in without it.
+   */
+  name?: string;
 }
 
 export interface GeneratedImage {
@@ -301,6 +306,62 @@ export function ruleViolations(name: string, ingredientNames: string[], opts: { 
     problems.push("the name is a word copied out of an ingredient");
   }
   return problems;
+}
+
+/**
+ * Why a first answer got its corrective retry, by the rule that refused it, for the daily stats
+ * llm:corrected:<kind> (server/game/combine.ts; they add up to llm:corrected):
+ *   subset_collision  a result a smaller mix of these ingredients already makes (the avoid list)
+ *   owned             the player already has it (ALREADY_OWNED; only a second ask, which counts nothing)
+ *   ingredient        the name is an ingredient, an ingredient pluralized or a synonym of one
+ *   ingredient_words  ingredient words glued together, or one word copied out of a long ingredient
+ *   starter           a starter element (Earth, Water, Air, Fire, Time)
+ *   pattern           a counted, hype, number-word or trendy-suffix name (namePatternViolations)
+ *   name              checkName refused the name (too long, too many words, characters, repetition)
+ *   forbidden         a forbidden candidate given as notable
+ *   not_json          the answer was not the JSON object asked for
+ *   empty             a completed answer with no text (asked again as it was)
+ *   truncation        an answer cut off at max_output_tokens (asked again as it was)
+ *   refusal           an answer stopped for another reason, such as a content filter (asked again as it was)
+ *   other             anything else
+ * An answer can break several rules at once (the reason joins them with "; "): it counts once,
+ * under the first kind of this list that it broke, so an answer on the avoid list is always
+ * counted as subset_collision. Kinds are matched by the fixed words of each rule's reason; an
+ * answer whose name happened to contain such words could misplace its one count, nothing more.
+ */
+export type CorrectionKind =
+  | "subset_collision"
+  | "owned"
+  | "ingredient"
+  | "ingredient_words"
+  | "starter"
+  | "pattern"
+  | "name"
+  | "forbidden"
+  | "not_json"
+  | "empty"
+  | "truncation"
+  | "refusal"
+  | "other";
+
+const CORRECTION_KINDS: [CorrectionKind, RegExp][] = [
+  ["subset_collision", /already makes; the result must need every ingredient/],
+  ["owned", new RegExp(ALREADY_OWNED.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))],
+  ["ingredient", /is one of the ingredients|the name is just an ingredient pluralized|the name is a synonym of an ingredient/],
+  ["ingredient_words", /the name just glues ingredient words together|the name is a word copied out of an ingredient/],
+  ["starter", /the result may never be a starter element/],
+  ["pattern", /just counts or multiplies an ingredient|is arithmetic with number words|no hype or size prefixes|bolts a trendy suffix onto a word/],
+  ["name", /^the name ".*" is not allowed \(/],
+  ["forbidden", /^a forbidden candidate can never be notable$/],
+  ["not_json", /^the answer was not a JSON object/],
+  ["empty", /^the answer was empty$/],
+  ["truncation", /^the answer was incomplete \(max_output_tokens\)$/],
+  ["refusal", /^the answer was incomplete/],
+];
+
+/** The CorrectionKind of a refused answer's `reason` (validateProposal's, or the model call's own for an empty or cut-off answer). */
+export function correctionKind(reason: string): CorrectionKind {
+  return CORRECTION_KINDS.find(([, re]) => re.test(reason))?.[0] ?? "other";
 }
 
 /**

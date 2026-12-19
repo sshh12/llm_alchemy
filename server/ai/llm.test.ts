@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiUnavailable, Fizzled, type ElementProposal } from "./common.ts";
-import { COMBINE_MODEL, DEADLINE_MS, FALLBACK_MODEL, HEDGE_AFTER_MS, MIN_CORRECTIVE_MS, combine, type CombineEvent, type CombineRun, type FallbackGate } from "./llm.ts";
+import { COMBINE_MODEL, DEADLINE_MS, FALLBACK_MODEL, HEDGE_AFTER_MS, MIN_CORRECTIVE_MS, avoidNames, combine, type CombineEvent, type CombineRun, type FallbackGate } from "./llm.ts";
+import { ALREADY_OWNED, buildCombineInput } from "./prompts.ts";
 
 // The OpenAI client behind combine(): every call goes to m.create(body, { timeout, signal }).
 const m = vi.hoisted(() => {
@@ -904,3 +905,81 @@ describe("combine: a second ask (CombineRun)", () => {
     expect(m.create).not.toHaveBeenCalled();
   });
 });
+
+describe("combine: the avoid names in the first question (avoidFirst)", () => {
+  const LAKE = { key: "lake", because: "that is what Water + Water already makes", name: "Lake" };
+  const LAVA = { key: "lava", because: "that is what Fire + Fire already makes" }; // no display name: the key stands in
+  const AVOID = [LAKE, LAVA];
+  const WITH = buildCombineInput(["Fire", "Water"], ["Lake", "lava"]);
+  const WITHOUT = buildCombineInput(["Fire", "Water"]);
+  /** The text of the user turn at `index` of a call's input (negative from the end). */
+  const userText = (call: number, index: number) => (inputOf(call).at(index) as unknown as { content: string }).content;
+  /** `p` run to its end on the fake clock. */
+  const settled = async <T>(p: Promise<T>) => {
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS + 5_000);
+    return p;
+  };
+  /** One combine() on the fake clock, with `events` and their kinds. */
+  async function ask(avoidFirst: boolean) {
+    const events: [CombineEvent, string | undefined][] = [];
+    const done = combine(["Fire", "Water"], "sid", AVOID, (e, kind) => events.push([e, kind]), { started: Date.now() }, undefined, avoidFirst).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS + 5_000);
+    return { out: await done, events };
+  }
+
+  it("names the avoid list in the treatment half's first question, and not in the control half's", async () => {
+    expect(WITH).toContain('already make ["Lake","lava"]');
+    m.create.mockImplementation(after(1_000, STEAM));
+    await ask(true);
+    expect(userText(0, -1)).toBe(WITH);
+    m.create.mockClear();
+    await ask(false);
+    expect(userText(0, -1)).toBe(WITHOUT);
+    m.create.mockClear();
+    await settled(combine(["Fire", "Water"], "sid", AVOID)); // the default is control
+    expect(userText(0, -1)).toBe(WITHOUT);
+  });
+
+  it("gives the fallback call of a late first question the same names", async () => {
+    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(500, STEAM));
+    const { out, events } = await ask(true);
+    expect(out).toMatchObject({ name: "Steam" });
+    expect(events.map(([e]) => e)).toEqual(["hedged", "hedge_won", "late"]);
+    expect([bodyOf(0).model, bodyOf(1).model]).toEqual([COMBINE_MODEL, FALLBACK_MODEL]);
+    expect(userText(1, -1)).toBe(WITH);
+    expect({ ...bodyOf(1), model: COMBINE_MODEL }).toEqual(bodyOf(0));
+  });
+
+  it("keeps the names in the question the corrective retry repeats, and reports the retry's reason", async () => {
+    m.create.mockImplementationOnce(after(1_000, answer({ name: "Lake", emoji: "🏞️", description: "A lake.", notable: false, icon: "a lake" }))).mockImplementationOnce(after(1_000, STEAM));
+    const { out, events } = await ask(true);
+    expect(out).toMatchObject({ name: "Steam" });
+    expect(events).toEqual([["corrected", "subset_collision"]]);
+    expect(userText(1, -1)).toMatch(/^Rejected by the game's checker: that is what Water \+ Water already makes; the result must need every ingredient\./);
+    expect(userText(1, -1).endsWith(`:\n${WITH}`)).toBe(true);
+  });
+
+  it("reports the kind of every correction, in either half, and none with other events", async () => {
+    m.create.mockImplementationOnce(after(1_000, ECHO)).mockImplementationOnce(after(1_000, STEAM));
+    expect((await ask(false)).events).toEqual([["corrected", "ingredient"]]);
+    m.create.mockReset();
+    m.create.mockImplementationOnce(after(1_000, { status: "completed", output_text: "" })).mockImplementationOnce(after(1_000, STEAM));
+    expect((await ask(true)).events).toEqual([["corrected", "empty"]]);
+    m.create.mockReset();
+    m.create.mockImplementationOnce(hang).mockImplementationOnce(after(500, STEAM));
+    expect((await ask(false)).events).toEqual([["hedged", undefined], ["hedge_won", undefined], ["late", undefined]]);
+  });
+
+  it("never names an answer the player owns (a second ask's), and a second ask sends no first question", async () => {
+    const owned = { key: "steam", because: ALREADY_OWNED, name: "Steam" };
+    expect(avoidNames([LAKE, owned, LAVA])).toEqual(["Lake", "lava"]);
+    expect(avoidNames([owned])).toEqual([]);
+    // A second ask starts from the first answer: its one call is the corrective retry, whose question has no names.
+    m.create.mockImplementation(after(1_000, GEYSER_ANSWER));
+    await settled(combine(["Fire", "Water"], "sid", [...AVOID, owned], () => {}, { started: Date.now(), answer: STEAM.output_text }));
+    expect(m.create).toHaveBeenCalledTimes(1);
+    expect(userText(0, 0 - 3)).toBe(WITHOUT);
+  });
+});
+
+const GEYSER_ANSWER = answer({ name: "Geyser", emoji: "⛲", description: "Hot spring.", notable: false, icon: "a geyser" });

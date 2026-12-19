@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf } from "./arm.ts";
+import { AVOID_DRAW, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf, drawArm } from "./arm.ts";
 
 /** A public id whose hex digit at 0-based index 30 is `d`, every other digit `rest`. */
 const idWith = (d: string, rest = "0") => {
@@ -95,5 +95,28 @@ describe("armOf", () => {
       expect(both).toBeGreaterThan(850); // 1,000 expected, SD 27
       expect(both).toBeLessThan(1_150);
     }
+  });
+});
+
+describe("the avoid-list draw", () => {
+  it("ships switched on, half the calls in each arm, and takes no digit of the public id", () => {
+    expect(AVOID_DRAW).toEqual({ enabled: true, share: 0.5 });
+    expect(AVOID_DRAW).not.toHaveProperty("digit");
+  });
+
+  it("puts a call in treatment exactly when the draw falls under the share", () => {
+    expect(drawArm(0.5, () => 0)).toBe("treatment");
+    expect(drawArm(0.5, () => 0.4999)).toBe("treatment");
+    expect(drawArm(0.5, () => 0.5)).toBe("control");
+    expect(drawArm(0.5, () => 0.9999)).toBe("control");
+    expect(drawArm(0, () => 0)).toBe("control");
+    expect(drawArm(1, () => 0.9999)).toBe("treatment");
+  });
+
+  it("draws afresh for each call, about half and half with Math.random", () => {
+    const arms = Array.from({ length: 4_000 }, () => drawArm(AVOID_DRAW.share));
+    const treated = arms.filter((a) => a === "treatment").length;
+    expect(treated).toBeGreaterThan(1_800); // 2,000 expected; 1,800 is over six standard deviations away
+    expect(treated).toBeLessThan(2_200);
   });
 });

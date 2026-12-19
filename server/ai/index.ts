@@ -4,14 +4,14 @@ import { env } from "../env.ts";
 import type { AvoidResult, ElementProposal, GeneratedImage } from "./common.ts";
 import { generate } from "./image.ts";
 import { engineId, jevScore, type ScoreItem, type ScoreOpts, type ScoreOutcome } from "./jev.ts";
-import { combine, type CombineEvent, type CombineRun, type FallbackGate } from "./llm.ts";
+import { combine, type CombineReport, type CombineRun, type FallbackGate } from "./llm.ts";
 import { MOCK_SORT_ENGINE, mockCombine, mockImage, mockScore } from "./mock.ts";
 
 export { AiUnavailable, Blocked, Fizzled } from "./common.ts";
 export type { AvoidResult, ElementProposal, GeneratedImage } from "./common.ts";
 export type { ScoreItem, ScoreOpts, ScoreOutcome } from "./jev.ts";
 export { DEADLINE_MS } from "./llm.ts";
-export type { CombineRun, FallbackGate } from "./llm.ts";
+export type { CombineReport, CombineRun, FallbackGate } from "./llm.ts";
 
 /**
  * One answer from the live model takes up to four model calls: the first, its fallback, the
@@ -22,17 +22,19 @@ export type { CombineRun, FallbackGate } from "./llm.ts";
  * `mayFallback` is asked each time a call to the fallback model is about to rescue a late or
  * failed main-model call, and can refuse it (FallbackGate in ./llm.ts: the caller's ceiling on
  * those calls, which cost about five times a main call); the mock makes no such call and never
- * asks.
+ * asks. `avoidFirst`: the first question also names the avoid list (the treatment half of the
+ * avoid-list draw, AVOID_DRAW in server/game/arm.ts); the mock ignores it.
  */
 export async function proposeElement(
   ingredientNames: string[],
   safetyIdentifier: string,
   avoid: AvoidResult[] = [],
-  report?: (event: CombineEvent) => void,
+  report?: CombineReport,
   run?: CombineRun,
   mayFallback?: FallbackGate,
+  avoidFirst = false,
 ): Promise<ElementProposal> {
-  return env.aiMode === "mock" ? mockCombine(ingredientNames) : combine(ingredientNames, safetyIdentifier, avoid, report, run, mayFallback);
+  return env.aiMode === "mock" ? mockCombine(ingredientNames) : combine(ingredientNames, safetyIdentifier, avoid, report, run, mayFallback, avoidFirst);
 }
 
 /**
