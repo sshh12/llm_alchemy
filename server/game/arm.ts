@@ -18,8 +18,16 @@
  * Once on, a used second answer can be a brand-new element (the daily stat "neh:new"): those are
  * extra world-firsts against the same daily art cap, and its second asks come out of the OpenAI
  * budget that sets that cap (server/ratelimit.ts imageCapToday).
+ *
+ * Switched off for everyone from the deploy of 2026-12-19 UTC (the register's 12-18 read): no
+ * gain in day-0 depth, play or return, a possible harm to reaching 20 discoveries on day 0, and
+ * 190-310 images a school day back. NEVER_EMPTY_TO in scripts/analytics/checkin.ts is the last
+ * local day it was on, so the page reads 12-07..12-18 as its final read and, from 12-19 through
+ * 2027-01-16, a reversal read on the same digit that should come out near zero. Do not give
+ * digit 30 to another experiment before that read. The code path stays until a later change
+ * deletes it with the flag, the counters and the check-in block.
  */
-export const NEVER_EMPTY = { enabled: true, digit: 30 };
+export const NEVER_EMPTY = { enabled: false, digit: 30 };
 
 /**
  * "Not saved" (server/game/forgetful.ts): on a network whose computers forget the player when the
