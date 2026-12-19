@@ -18,6 +18,7 @@
 //
 // PRIVACY. The hash is written only on days that can be a school day (netForDay), is cleared
 // from rows more than two days old (sweepOldNets), and is never logged or sent to a client.
+// Before it is cleared, the place ledger (places.ts) keeps counts per network and day.
 // Nothing is shown below five player records (the rule itself), and the wall never says who
 // found what; it covers every player on the network, whatever their device.
 //
@@ -31,6 +32,7 @@ import { emojiSafety, isSchoolSafe } from "../../src/shared/schoolSafety.ts";
 import { q, q1, t } from "../db.ts";
 import { env } from "../env.ts";
 import { ELEMENT_COLS, toElementDTO, type ElementRow } from "./dto.ts";
+import { capturePlaces } from "./places.ts";
 
 /** The one switch, and how many players on one device type make a network a school. */
 export const SCHOOL_TODAY: { enabled: boolean; minFleet: number } = { enabled: true, minFleet: 5 };
@@ -285,9 +287,13 @@ const SWEEP_BATCH = 500;
  * loads and wall requests call this) clears it from up to SWEEP_BATCH rows more than
  * NET_KEEP_DAYS days old, in one statement on the (day, net) index. It runs whether or not the
  * feature is on, so switching it off still empties the column. Best-effort: never throws.
+ *
+ * First, the place ledger (places.ts) writes the days that are over and not yet written, while
+ * their networks are still here. It never throws either, and the clearing runs whatever it did.
  */
 export async function sweepOldNets(random = Math.random(), now = new Date()): Promise<void> {
   if (random >= SWEEP_ODDS) return;
+  await capturePlaces(now);
   try {
     await q(`UPDATE ${t("player_days")} SET net = NULL WHERE day < $1::DATE AND net IS NOT NULL LIMIT ${SWEEP_BATCH}`, [
       addDays(utcDay(now), -NET_KEEP_DAYS),

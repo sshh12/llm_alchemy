@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const m = vi.hoisted(() => ({ db: vi.fn() }));
+const m = vi.hoisted(() => ({ db: vi.fn(), capturePlaces: vi.fn() }));
 vi.mock("../db.ts", async (orig) => ({
   ...(await orig<typeof import("../db.ts")>()),
   t: (name: string) => `test.${name}`,
   q: (text: string, params: unknown[] = []) => m.db(text, params),
   q1: async (text: string, params: unknown[] = []) => ((await m.db(text, params)) as unknown[])[0],
 }));
+// The place ledger has tests of its own (places.test.ts); here only when the sweep calls it.
+vi.mock("./places.ts", () => ({ capturePlaces: m.capturePlaces }));
 
 const { SCHOOL_TODAY, WALL_TILES, clearSchoolCache, isSchool, isSchoolDay, netForDay, ownedAmong, schoolFor, schoolWall, sweepOldNets } =
   await import("./school.ts");
@@ -62,6 +64,8 @@ function serve(world: World): void {
 beforeEach(() => {
   m.db.mockReset();
   m.db.mockResolvedValue([]);
+  m.capturePlaces.mockReset();
+  m.capturePlaces.mockResolvedValue(undefined);
   clearSchoolCache();
   SCHOOL_TODAY.enabled = true;
   SCHOOL_TODAY.minFleet = 5;
@@ -436,6 +440,17 @@ describe("sweepOldNets (forgetting old networks)", () => {
     expect(String(sql)).toBe("UPDATE test.player_days SET net = NULL WHERE day < $1::DATE AND net IS NOT NULL LIMIT 500");
     // 12-03 UTC: 12-01, 12-02 and 12-03 are kept (a day is "today" at most one day behind UTC).
     expect(params).toEqual(["2026-12-01"]);
+  });
+
+  it("writes the place ledger first, at the same odds, and clears whatever the ledger did", async () => {
+    await sweepOldNets(0.5, NOW);
+    expect(m.capturePlaces).not.toHaveBeenCalled();
+    const order: string[] = [];
+    m.capturePlaces.mockImplementation(async () => void order.push("ledger"));
+    m.db.mockImplementation(async () => (order.push("clear"), []));
+    await sweepOldNets(0, NOW);
+    expect(order).toEqual(["ledger", "clear"]);
+    expect(m.capturePlaces).toHaveBeenCalledWith(NOW);
   });
 
   it("still runs while the feature is off, so the column empties", async () => {
