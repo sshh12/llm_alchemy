@@ -258,12 +258,35 @@ describe("PoW funnel stats", () => {
     ).rejects.toMatchObject({ code: "pow_required" });
     m.verifyPow.mockResolvedValue("replayed");
     await expect(call({})).rejects.toMatchObject({ code: "pow_required" });
-    expect(stats()).toEqual(["pow:issued:browser", "pow:issued:bot", "pow:issued:browser"]);
+    // A browser's challenge is also counted by the bits it drew (the proof-of-work draw).
+    const BITS = expect.stringMatching(/^pow:issued:(12|16)$/);
+    expect(stats()).toEqual(["pow:issued:browser", BITS, "pow:issued:bot", "pow:issued:browser", BITS]);
   });
 
   it("counts a redemption, once", async () => {
     await call({});
     expect(stats()).toEqual(["pow:redeemed:browser"]);
+  });
+
+  it("counts the redemption by the bits of the salt, and keeps them on the new player", async () => {
+    const { issuePow } = await import("../pow.ts");
+    for (const [high, bits] of [
+      [false, 12],
+      [true, 16],
+    ] as const) {
+      m.bumpStat.mockClear();
+      const { salt } = issuePow(Date.now(), high);
+      await call({ pow: { salt, nonce: "n" } }); // checkPowSolution and verifyPow are mocked
+      expect(stats()).toEqual(["pow:redeemed:browser", `pow:redeemed:${bits}`]);
+      expect(m.createPlayer).toHaveBeenLastCalledWith(expect.any(String), { acq: undefined, uaClass: "unknown", powBits: bits });
+    }
+  });
+
+  it("sends the bits it counted in the challenge", async () => {
+    const e = (await call({ pow: undefined }).catch((err: unknown) => err)) as { extra: { pow: { salt: string; bits: number } } };
+    const { salt, bits } = e.extra.pow;
+    expect(stats()).toEqual(["pow:issued:browser", `pow:issued:${bits}`]);
+    expect(salt.split(".")[1]).toBe(String(bits));
   });
 
   it("counts nothing for a returning player", async () => {
@@ -281,7 +304,7 @@ describe("PoW funnel stats", () => {
       body: JSON.stringify({ clientDate: "2026-11-07" }),
     });
     await expect(bootstrap(req, { ip: "203.0.113.7", waitUntil } as unknown as Context)).rejects.toMatchObject({ code: "pow_required" });
-    expect(stats()).toEqual(["pow:issued:browser"]);
+    expect(stats()).toEqual(["pow:issued:browser", expect.stringMatching(/^pow:issued:(12|16)$/)]);
     expect(waitUntil).toHaveBeenCalledWith(expect.any(Promise));
   });
 });

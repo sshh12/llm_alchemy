@@ -515,7 +515,8 @@ export function statKey(name: string, nowMs: number): string {
  * epoch; statKey), kept until 90 days after that day. Names: "denied:<rule>" (every limit/budget
  * denial), "fizzle:<reason>", "llm:<event>", "llm:corrected:<kind>", "llm:fail:<kind>" and the
  * avoid-list draw's "llm:avoid:first|corrected|fizzle:<arm>" (server/game/combine.ts),
- * "art:<lane>:<outcome>", "pow:issued|redeemed:<audience>", "feed:hidden" (names the "Fresh from
+ * "art:<lane>:<outcome>", "pow:issued|redeemed:<audience>" and "pow:issued|redeemed:<bits>"
+ * (server/pow.ts, the proof-of-work draw), "feed:hidden" (names the "Fresh from
  * the lab" filter skipped, added on each 60 s cache refresh per instance: server/game/players.ts
  * recentElements), "labkey:issued" (a lab key was created, server/game/labKey.ts),
  * "labkey:redeemed" (a key opened a lab) and "labkey:failed" (a try that opened nothing; both

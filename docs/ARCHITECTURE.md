@@ -110,6 +110,9 @@ See `db/migrations/0001_init.sql`. Key rules:
 - **Jars** (migration 0015): `jars (player_id, seq, element_id, set_day, set_at, opened_day,
   opened_at, granted)`, one row per planting, and at most one per player with `opened_at`
   NULL: the jar that is growing now. See "The Night Jar".
+- **Proof-of-work bits** (migration 0017): `players.pow_bits` (SMALLINT, NULL = unknown), the
+  difficulty of the challenge that created the player. See "Abuse & cost defenses" (the
+  proof-of-work draw).
 
 All ids are INT8 and travel as decimal strings (they exceed JS safe integers).
 `pg` type parsers: INT8 → string (default), DATE (1082) → string, TIMESTAMP (1114) → treat as UTC.
@@ -454,8 +457,10 @@ A failed call counts its `first` and no fizzle.
   with `SESSION_SECRET`. `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=34560000` (400 days,
   refreshed on every bootstrap).
 - No cookie → bootstrap answers `401 pow_required` with a signed PoW challenge
-  (`salt = ts.rand.hmac`, 16 bits by default, `POW_BITS`). The client solves it in a Web Worker and retries.
-  Salts are single-use (counters) and expire after 10 minutes.
+  (`salt = ts.bits.rand.hmac`, the bits signed with the rest: 12 or 16 at random while the
+  proof-of-work draw runs, else `POW_BITS`, 16 by default; see "Abuse & cost defenses"). The
+  client solves it at the challenge's `bits` in a Web Worker and retries; the server checks the
+  work against the bits in the salt. Salts are single-use (counters) and expire after 10 minutes.
 - **Legacy players**: the old app stored `localStorage['alchemy:userId'] = {"value":"alchemy:<uuid>"}`
   and the discovered list in `localStorage['elements']` (array of legacy element objects).
   The backfill pre-creates a player for every valid legacy user id. On first visit the client
@@ -618,7 +623,10 @@ A failed call counts its `first` and no fizzle.
    `server/game/combine.ts`; `fizzle:denied` is a model answer on `NAME_DENY` whose corrective
    retry was denied too), `llm:<event>` and `llm:fail:<kind>` (see "The model call"),
    `art:<lane>:started` / `art:<lane>:deferred_<reason>`, the PoW funnel
-   (`pow:issued:<browser|bot>`, `pow:redeemed:<browser|bot>`), `feed:hidden` (see "Feed" under
+   (`pow:issued:<browser|bot>`, `pow:redeemed:<browser|bot>`, and for browsers the same events
+   again by difficulty, `pow:issued:<bits>` and `pow:redeemed:<bits>`, so a total over
+   `pow:issued:*` counts each challenge twice; see the proof-of-work draw in 4 below),
+   `feed:hidden` (see "Feed" under
    "Analytics"), `labkey:issued` / `labkey:redeemed` / `labkey:failed` (a key was created; a
    key opened a lab on a browser that was not already in it; a try that opened nothing),
    `school:shown` / `school:opened` (see "Your school today"), `save:flagged` (a new player
@@ -628,6 +636,28 @@ A failed call counts its `first` and no fizzle.
    PoW issue count finishes after the 401 is sent (`context.waitUntil`) and the redemption
    count runs in parallel with the player-budget charge, so neither adds a round trip.
 4. PoW on player creation; per-IP creation limits; global daily player cap.
+   **The proof-of-work draw** (`POW_DRAW` in `server/pow.ts`, `{ enabled: true, low: 12 }`, from
+   the deploy before 2027-01-04): each new challenge asks for 12 bits or for `POW_BITS` (16), half
+   and half at random (`crypto.randomInt`), by arrival rather than by a player digit. On school
+   Chromebooks 16 bits took a mean of 1,956 ms (GA `pow_ms`, weeks 48-49) and 12 bits is a
+   sixteenth of the work, so the test asks whether that wait loses new players. The bits are
+   signed into the salt (`ts.bits.rand.hmac`) and `checkPowSolution` reads them from there: a
+   salt whose signature does not cover its bits is `bad_signature`, and signed bits that are
+   not one of the values handed out now (12 and `POW_BITS` while the draw runs, else only
+   `POW_BITS`) are refused as `malformed`, which sends a fresh challenge. A salt from before
+   the draw (`ts.rand.hmac`, no bits) is still accepted at `POW_BITS` for its 10 minutes. The
+   client already solves at the challenge's `bits` and needed no change. The new player keeps
+   the bits of the salt it spent in `players.pow_bits` (migration 0017; `createPlayer` falls
+   back to its insert without the column on `undefined_column`, so apply 0017 before the
+   deploy), and the daily stats `pow:issued:<bits>` and `pow:redeemed:<bits>` count browsers'
+   challenges and solutions by difficulty (crawlers never solve and stay out). Activation and
+   return are compared by `pow_bits`, inside the arms of the other January tests; kill if the
+   gap's upper limit is under 1.5 points or new records per network rise in the 12-bit arm.
+   The creation limits (`create.ip`, `create.ip.day`, `budget.players`) are the same for both.
+   The draw runs only while `low` is below `POW_BITS`: the E2E suite runs at `POW_BITS=8`,
+   where every challenge is 8 bits as before. Off (`enabled: false`) every challenge asks for
+   `POW_BITS` and only that is accepted, which is the behaviour before the draw; an in-flight
+   12-bit salt then gets a fresh challenge.
 5. Ingredient ownership is enforced, so automation must play legitimately to reach new recipes.
    Custom sort scores only the player's own active elements, with names read from the DB (the
    client sends ids), so it can't be used as a free scoring proxy.
@@ -1857,6 +1887,9 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     links carry `utm_source=share&utm_medium=social&utm_campaign=share_<surface>` (`shareUrl`).
   - `players.acq_ua_class`: coarse platform of the creating browser (`server/ua.ts`: bot, chromeos,
     android, ios, windows, mac, linux, other, unknown), never the raw User-Agent.
+    `players.pow_bits` (migration 0017): the bits of the proof-of-work challenge that created
+    the player, 12 or 16 while the proof-of-work draw runs (see "Abuse & cost defenses"); NULL
+    before 0017 and for adopted legacy players. The server's own draw, nothing the browser says.
     `players.switched_away_at`: the browser redeemed a transfer code or a lab key for another
     player while this one had nothing in its library beyond the starters, so it was a
     throwaway, typically created moments earlier on the new device. A player that has made
