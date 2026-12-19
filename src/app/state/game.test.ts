@@ -115,6 +115,59 @@ describe("entry classification", () => {
     expect(classifyEntry("https://notbing.com.evil.example/", false)).toBe("other");
     expect(classifyEntry("not a url", false)).toBe("other");
   });
+
+  it("calls a load from a bookmark made from the Keep card kept, whatever else it has", () => {
+    expect(classifyEntry("", false, true)).toBe("kept");
+    expect(classifyEntry("", true, true)).toBe("kept");
+    expect(classifyEntry("https://www.google.com/", false, true)).toBe("kept");
+    expect(classifyEntry("", false, false)).toBe("direct");
+  });
+});
+
+describe("Keep at boot", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A page load at `href`: fresh modules, the startup capture of main.tsx, and a boot answered with `res`. */
+  async function load(href: string, res: BootstrapResponse) {
+    const replaced: string[] = [];
+    vi.stubGlobal("location", new URL(href));
+    vi.stubGlobal("history", { state: null, replaceState: (_s: unknown, _t: string, url: string) => void replaced.push(url) });
+    vi.resetModules();
+    const keep = await import("../lib/keep.ts");
+    const api = await import("../lib/api.ts");
+    const game = await import("./game.ts");
+    keep.captureKeptEntry();
+    const sent: Record<string, unknown>[] = [];
+    api.setTransport(async (_path, init) => {
+      sent.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return jsonResponse(res);
+    });
+    await game.bootGame();
+    return { game, sent, replaced };
+  }
+
+  it("a load opened with ?b=1 sends the entry kept, and the address loses the mark at once", async () => {
+    const { sent, replaced } = await load("https://alchemy.test/?b=1", bootResponse());
+    expect((sent[0]!.hint as { entry: string }).entry).toBe("kept");
+    expect(replaced).toEqual(["/"]);
+  });
+
+  it("keeps the rest of the address, and a load without the mark is direct and leaves the address alone", async () => {
+    let got = await load("https://alchemy.test/?utm_source=x&b=1#top", bootResponse());
+    expect(got.replaced).toEqual(["/?utm_source=x#top"]);
+    got = await load("https://alchemy.test/?utm_source=x", bootResponse());
+    expect((got.sent[0]!.hint as { entry: string }).entry).toBe("direct");
+    expect(got.replaced).toEqual([]);
+    got = await load("https://alchemy.test/?b=2", bootResponse()); // not the mark: taken out, not counted
+    expect((got.sent[0]!.hint as { entry: string }).entry).toBe("direct");
+  });
+
+  it("the game may make the offer only while the latest response carries keep", async () => {
+    let got = await load("https://alchemy.test/", bootResponse({ keep: true }));
+    expect(got.game.useGame.getState().keep).toBe(true);
+    got = await load("https://alchemy.test/", bootResponse());
+    expect(got.game.useGame.getState().keep).toBe(false);
+  });
 });
 
 describe("bootGame", () => {

@@ -14,6 +14,7 @@ import { challengeStats, dailyChallenge, resolveDay } from "./challenges.ts";
 import { toElementDTO, toLibraryEntry } from "./dto.ts";
 import { forgetsFor, noteForgetful } from "./forgetful.ts";
 import { jarFor } from "./jar.ts";
+import { keepFor } from "./keep.ts";
 import {
   claimLegacyPlayer,
   countFirsts,
@@ -184,7 +185,10 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
   // The Night Jar (server/game/jar.ts): `jar` is the state of the player's jar in its treatment
   // arm, read with the jar's off switch in one statement. The control arm runs no query. Never
   // throws: a failed read sends no jar for this load.
-  const [lib, firsts, known, challenge, chStats, recent, school, forgets, jar] = await Promise.all([
+  // "Keep" (server/game/keep.ts): `keep` is whether its treatment arm's offer may be made, which
+  // a player created on a network-day flagged by "Not saved" never gets. The control arm runs no
+  // query. Never throws: a failed read sends no keep for this load.
+  const [lib, firsts, known, challenge, chStats, recent, school, forgets, jar, keepRead] = await Promise.all([
     libraryWithStarters(),
     countFirsts(playerId),
     knownCount(),
@@ -202,8 +206,11 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     schoolFor(today, ip),
     created ? forgetsFor(ip) : false,
     jarFor(player),
+    // A player this request creates is not in forgetful_nets yet: `forgets` answers for it below.
+    keepFor(player),
     touchPlayer(playerId, today, { standalone: body.hint?.standalone, entry: body.hint?.entry, net: ip, ...(body.refresh ? { refresh: true } : {}) }),
   ]);
+  const keep = keepRead && !forgets;
 
   const response: BootstrapResponse = {
     player: { id: player.public_id, createdAt: player.created_at.toISOString(), legacy: player.legacy_user_id != null },
@@ -224,11 +231,15 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     ...(SAVE_LAB.enabled ? { saveLab: { arm: armOf(player.public_id, SAVE_LAB.digit), ...(forgets ? { forgets: true as const } : {}) } } : {}),
     // Treatment arm only, and not while the jar is switched off: without the field there is no jar.
     ...(jar ? { jar } : {}),
+    // Treatment arm only, never on a flagged network-day: without the field there is no offer.
+    ...(keep ? { keep: true as const } : {}),
   };
   if (!body.refresh) {
     // After the response: the daily stat for a load that showed the chip, and the lazy sweep of
     // old networks (about 1 load in 50 runs it). Neither ever throws.
     if (school) afterResponse(context, bumpStat("school:shown"));
+    // "Keep": a page load reached by a bookmark made from its card (entry 'kept'), in a day's total.
+    if (body.hint?.entry === "kept") afterResponse(context, bumpStat("keep:kept"));
     afterResponse(context, sweepOldNets());
   }
   // After the response too: the network-day and the daily stat of a player told its network

@@ -85,4 +85,6 @@ export const KEYS = {
   saveLabs: "ia:saveLabs",
   /** sessionStorage, "Not saved": "1" from a lab key opening a lab here until the reload that follows has loaded it. Written only while saveForgets is set. */
   saveEntry: "ia:saveEntry",
+  /** "Keep" (lib/keep.ts): the public ids of the players already shown the card and the install toast, { card: [], offer: [] }. */
+  keep: "ia:keep",
 } as const;

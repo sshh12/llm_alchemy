@@ -20,9 +20,10 @@ const m = vi.hoisted(() => ({
   calls: [] as string[],
 }));
 
-// The database itself: only "Not saved" (server/game/forgetful.ts, not mocked) and the Night Jar
-// (server/game/jar.ts, not mocked) reach it here, so a statement in a test is the rule's read,
-// the note of a flagged network-day, or the jar's read for a player in its treatment arm.
+// The database itself: only "Not saved" (server/game/forgetful.ts, not mocked), the Night Jar
+// (server/game/jar.ts, not mocked) and "Keep" (server/game/keep.ts, not mocked) reach it here, so
+// a statement in a test is the rule's read, the note of a flagged network-day, the jar's read for
+// a player in its treatment arm, or keep's read of a flagged day of creation for one in its own.
 vi.mock("../db.ts", async (orig) => ({
   ...(await orig<typeof import("../db.ts")>()),
   t: (name: string) => `test.${name}`,
@@ -63,9 +64,10 @@ vi.mock("./school.ts", async (orig) => ({
 
 const { bootstrap } = await import("./bootstrap.ts");
 const { ipHash } = await import("../http.ts");
-const { NEVER_EMPTY, NIGHT_JAR, SAVE_LAB } = await import("./arm.ts");
+const { KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB } = await import("./arm.ts");
 const { clearForgetfulCache } = await import("./forgetful.ts");
 const { jarSql } = await import("./jar.ts");
+const { keepExcludedSql } = await import("./keep.ts");
 
 const LEGACY_ID = "alchemy:00000000-0000-4000-8000-0000000000aa";
 const row = (id: string, legacyUserId: string | null = null): PlayerRow => ({
@@ -120,6 +122,7 @@ beforeEach(() => {
   clearForgetfulCache();
   SAVE_LAB.enabled = true;
   NIGHT_JAR.enabled = true;
+  KEEP_DOOR.enabled = true;
 });
 
 describe("legacy import gate", () => {
@@ -729,5 +732,102 @@ describe("the Night Jar (jar)", () => {
     expect(m.bumpStat).not.toHaveBeenCalled();
     expect(m.calls).toEqual(["enforce:bootstrap.ip"]);
     expect(m.touchPlayer).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("keep", () => {
+  const keepOf = async (res: Response) => ((await res.json()) as { keep?: unknown }).keep;
+  /** A player whose public id has `d31` at 0-based index 31, keep's digit, and `rest` at the other experiments' digits (28, 30, 33). */
+  const withDigit = (d31: string, rest = "0"): PlayerRow => ({ ...freshRow, public_id: `00000000-0000-4000-8000-0000${rest}0${rest}${d31}0${rest}00` });
+  const TREATED = withDigit("1");
+  const CONTROL = withDigit("2");
+  const sqls = () => m.db.mock.calls.map((c) => String(c[0]));
+  const isKeep = (sql: string) => sql === keepExcludedSql();
+  const stats = () => m.bumpStat.mock.calls.map((c) => c[0] as string);
+  /** A load with its after-response work finished. */
+  const settled = async (body: Record<string, unknown>) => {
+    const waitUntil = vi.fn();
+    const res = await call(body, {}, { waitUntil });
+    await Promise.all(waitUntil.mock.calls.map((c) => c[0] as Promise<unknown>));
+    return res;
+  };
+
+  it("sends keep to a treatment player not created on a flagged network-day, from one statement", async () => {
+    expect(TREATED.public_id).toBe("00000000-0000-4000-8000-000000010000");
+    expect(TREATED.public_id.charAt(KEEP_DOOR.digit)).toBe("1");
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    expect(await keepOf(await call({}))).toBe(true);
+    expect(sqls()).toEqual([keepExcludedSql()]);
+    // The player and the UTC day it was created on.
+    expect(m.db.mock.calls[0]![1]).toEqual([TREATED.id, "2026-11-01"]);
+    expect(keepExcludedSql()).toContain("test.forgetful_nets");
+  });
+
+  it("is treatment exactly when the hex digit at index 31 is odd, whatever the other experiments' digits", async () => {
+    for (const [i, d] of [..."0123456789abcdef"].entries()) {
+      m.sessionPlayer.mockResolvedValue(withDigit(d));
+      expect(await keepOf(await call({})), d).toBe(i % 2 ? true : undefined);
+    }
+    expect([KEEP_DOOR.digit, NIGHT_JAR.digit, SAVE_LAB.digit, NEVER_EMPTY.digit]).toEqual([31, 33, 28, 30]);
+    m.sessionPlayer.mockResolvedValue(withDigit("0", "1")); // odd at 28, 30 and 33 only
+    m.db.mockClear();
+    const res = await call({});
+    expect(Object.keys((await res.json()) as object)).not.toContain("keep");
+    expect(sqls().filter(isKeep)).toEqual([]);
+  });
+
+  it("the control arm gets no field and runs no query, and nobody does while it is switched off", async () => {
+    m.sessionPlayer.mockResolvedValue(CONTROL);
+    expect(Object.keys((await (await call({})).json()) as object)).not.toContain("keep");
+    m.sessionPlayer.mockResolvedValue(freshRow); // "pub-20": no hex digit there
+    expect(Object.keys((await (await call({})).json()) as object)).not.toContain("keep");
+    KEEP_DOOR.enabled = false;
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    expect(Object.keys((await (await call({})).json()) as object)).not.toContain("keep");
+    expect(m.db).not.toHaveBeenCalled();
+  });
+
+  it("never to a player created on a network-day flagged by Not saved, in either of its arms", async () => {
+    m.db.mockImplementation(async (sql: string) => (isKeep(sql) ? [{ hit: 1 }] : []));
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    expect(await keepOf(await call({}))).toBeUndefined();
+    m.sessionPlayer.mockResolvedValue({ ...TREATED, public_id: TREATED.public_id.slice(0, 28) + "1" + TREATED.public_id.slice(29) }); // Not saved's treatment too
+    expect(await keepOf(await call({}))).toBeUndefined();
+  });
+
+  it("never to a player this request creates and tells that its network forgets (its day is noted only after)", async () => {
+    m.db.mockImplementation(async (sql: string) =>
+      sql.includes("players_created_net_idx") ? [{ records: "40", record_days: "9", returned: "2", moves: "0", move_days: "0" }] : [],
+    );
+    m.createPlayer.mockResolvedValue(TREATED);
+    const res = await call({});
+    const body = (await res.json()) as { keep?: unknown; saveLab?: unknown };
+    expect(body.saveLab).toEqual({ arm: "control", forgets: true });
+    expect(body.keep).toBeUndefined();
+    // On a network that keeps its players, a new player gets it.
+    m.db.mockImplementation(async () => []);
+    clearForgetfulCache();
+    expect(await keepOf(await call({}))).toBe(true);
+  });
+
+  it("a failed read does not fail the load: the player gets everything else and no keep", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    m.db.mockRejectedValue(new Error("relation forgetful_nets does not exist"));
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    const res = await call({});
+    expect(res.status).toBe(200);
+    expect(Object.keys((await res.json()) as object)).not.toContain("keep");
+    expect(warn).toHaveBeenCalledWith("[keep] not read", "relation forgetful_nets does not exist");
+    warn.mockRestore();
+  });
+
+  it("counts a load reached by a bookmark from the card (entry kept), after the response, never for a refresh", async () => {
+    m.sessionPlayer.mockResolvedValue(CONTROL);
+    await settled({ hint: { entry: "kept" } });
+    expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { net: NET, standalone: undefined, entry: "kept" });
+    expect(stats()).toEqual(["keep:kept"]);
+    await settled({ hint: { entry: "direct" } });
+    await settled({ pow: undefined, refresh: true, hint: { entry: "kept" } });
+    expect(stats()).toEqual(["keep:kept"]);
   });
 });

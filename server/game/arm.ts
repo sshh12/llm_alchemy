@@ -53,6 +53,26 @@ export const SAVE_LAB = { enabled: true, digit: 28 };
  */
 export const NIGHT_JAR = { enabled: true, digit: 33 };
 
+/**
+ * "Keep" (server/game/keep.ts; the client's lib/keep.ts): a standing door back to the game.
+ * The treatment arm gets one offer, by device: on a Chromebook a docked card at the 15th
+ * discovery of the player's first day ("Press Ctrl + D to bookmark it"), and on Android, Windows
+ * and Mac the browser's own install dialog behind an "Add" button at 30 elements, when the
+ * browser offers one. Control: nothing. Players created on a network-day flagged by "Not saved"
+ * (forgetful_nets) get neither, in either arm. The server sends `keep` to the treatment arm only
+ * (BootstrapResponse.keep). It is tested alone on its own digit: 31, the eighth of the last
+ * group, not 30 (never empty-handed's).
+ *
+ * Switching it off is this flag and the test that pins the shipped state in ./arm.test.ts: the
+ * server sends no `keep` and refuses the "keep" counter action, so the client offers nothing.
+ * The check-in has no block for it yet: its outcome (a later combining day within 7 days) and
+ * its mechanism counters (the daily stats "keep:*") are read from the arms and the counters.
+ * Removing it means this flag, server/game/keep.ts, the "keep" action, the client's lib/keep.ts,
+ * features/shell/KeepDock.tsx and styles/keep.css, in one change. The entry value 'kept' stays:
+ * old rows of player_days carry it.
+ */
+export const KEEP_DOOR = { enabled: true, digit: 31 };
+
 export type Arm = "control" | "treatment";
 
 /**
