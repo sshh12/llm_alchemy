@@ -1,6 +1,7 @@
 // Daily challenges: day resolution, the (immutable) per-day targets, completions and streaks.
 import type { ChallengeHistoryDay, ChallengeTarget, DailyChallengeDTO, Tier } from "../../src/shared/api.ts";
 import { addDays, isPlausibleClientDay, utcDay } from "../../src/shared/dates.ts";
+import { isNameDenied } from "../../src/shared/schoolSafety.ts";
 import { q, t, type Queryable } from "../db.ts";
 import { ELEMENT_COLS, toElementDTO, type ElementRow } from "./dto.ts";
 
@@ -144,6 +145,12 @@ export interface PlayerChallengeStats {
   streak: { current: number; best: number };
 }
 
+/**
+ * A past target's name as the history shows it: "" (as for a target that no longer exists) for
+ * none, and for a name on NAME_DENY, which is hidden everywhere (two old challenge days had one).
+ */
+export const historyName = (name: string | null): string => (name && !isNameDenied(name) ? name : "");
+
 export async function challengeStats(playerId: string, today: string): Promise<PlayerChallengeStats> {
   const rows = await q<{ day: string; tier: Tier; easy: string; hard: string; expert: string }>(
     `SELECT cc.day, cc.tier, ee.name AS easy, he.name AS hard, xe.name AS expert
@@ -160,7 +167,7 @@ export async function challengeStats(playerId: string, today: string): Promise<P
   for (const r of rows) {
     let day = byDay.get(r.day);
     if (!day) {
-      day = { day: r.day, completed: [], names: { easy: r.easy ?? "", hard: r.hard ?? "", expert: r.expert ?? "" } };
+      day = { day: r.day, completed: [], names: { easy: historyName(r.easy), hard: historyName(r.hard), expert: historyName(r.expert) } };
       byDay.set(r.day, day);
     }
     day.completed.push(r.tier);

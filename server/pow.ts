@@ -49,6 +49,13 @@ function allowedBits(): number[] {
 /**
  * A new challenge. `high` is the coin of the draw (true = env.powBits); it only matters while the
  * draw is active, and tests pass it to pick an arm.
+ *
+ * Asking for a challenge is free (bootstrap with no solution), so a script can ask again until it
+ * draws `low` and solve only those: against such a client the gate is `low` bits, not env.powBits.
+ * That is accepted on purpose. A coin fixed per network would put a whole class arriving together
+ * in one arm and blur the test, and the creation limits (create.ip, create.ip.day, budget.players)
+ * still hold whatever the bits; the draw is switched off (enabled: false) if new records per
+ * network rise in the low arm.
  */
 export function issuePow(nowMs = Date.now(), high = randomInt(2) === 1): PowChallenge {
   const bits = powDrawActive() && !high ? POW_DRAW.low : env.powBits;

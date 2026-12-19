@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   canInstall,
+  isKeptLoad,
   isKeptSearch,
   KEEP_CARD_AT,
   KEEP_COPY,
@@ -10,6 +11,7 @@ import {
   keepCardDue,
   keepDevice,
   keepOfferDue,
+  keepOfferText,
   keepShown,
   markKeepShown,
   promptInstall,
@@ -167,10 +169,25 @@ describe("the address", () => {
     expect(isKeptSearch("")).toBe(false);
   });
 
+  it("a reload is never a bookmark return, though the card's address carries b=1", () => {
+    expect(isKeptLoad("?b=1", "navigate")).toBe(true);
+    expect(isKeptLoad("?b=1", undefined)).toBe(true);
+    expect(isKeptLoad("?b=1", "back_forward")).toBe(true);
+    expect(isKeptLoad("?b=1", "reload")).toBe(false);
+    expect(isKeptLoad("", "navigate")).toBe(false);
+  });
+
+  it("the toast says home screen on Android and this computer on Windows and Mac", () => {
+    expect(keepOfferText(UA.android)).toBe("Put Infinite Alchemy on your home screen");
+    expect(keepOfferText(UA.windows)).toBe("Put Infinite Alchemy on this computer");
+    expect(keepOfferText(UA.mac)).toBe("Put Infinite Alchemy on this computer");
+  });
+
   it("the copy is the card's and the toast's, as a child reads it", () => {
     expect(KEEP_COPY.cardTitle).toBe("Keep your lab one key away");
     expect(KEEP_COPY.cardText).toBe("Press Ctrl + D to bookmark it. Next time, open the bookmark.");
     expect(KEEP_COPY.offerText).toBe("Put Infinite Alchemy on your home screen");
+    expect(KEEP_COPY.offerTextComputer).toBe("Put Infinite Alchemy on this computer");
     expect(KEEP_COPY.offerAction).toBe("Add");
   });
 });

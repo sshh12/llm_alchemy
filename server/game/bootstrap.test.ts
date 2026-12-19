@@ -844,10 +844,13 @@ describe("keep", () => {
     warn.mockRestore();
   });
 
-  it("counts a load reached by a bookmark from the card (entry kept), after the response, never for a refresh", async () => {
+  it("counts a load reached by a bookmark from the card (entry kept), after the response, only in the treatment arm, never for a refresh", async () => {
     m.sessionPlayer.mockResolvedValue(CONTROL);
     await settled({ hint: { entry: "kept" } });
     expect(m.touchPlayer).toHaveBeenLastCalledWith("20", "2026-11-07", { net: NET, standalone: undefined, entry: "kept" });
+    expect(stats()).toEqual([]); // the control arm never sees the card
+    m.sessionPlayer.mockResolvedValue(TREATED);
+    await settled({ hint: { entry: "kept" } });
     expect(stats()).toEqual(["keep:kept"]);
     await settled({ hint: { entry: "direct" } });
     await settled({ pow: undefined, refresh: true, hint: { entry: "kept" } });

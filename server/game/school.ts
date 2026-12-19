@@ -288,12 +288,13 @@ const SWEEP_BATCH = 500;
  * NET_KEEP_DAYS days old, in one statement on the (day, net) index. It runs whether or not the
  * feature is on, so switching it off still empties the column. Best-effort: never throws.
  *
- * First, the place ledger (places.ts) writes the days that are over and not yet written, while
- * their networks are still here. It never throws either, and the clearing runs whatever it did.
+ * Then the place ledger (places.ts) writes the days that are over and not yet written, while
+ * their networks are still here. The clearing goes first so that it never waits on the ledger:
+ * the two touch different days (the ledger only days still kept, NET_KEEP_DAYS back and newer),
+ * so the order loses nothing. The ledger never throws either.
  */
 export async function sweepOldNets(random = Math.random(), now = new Date()): Promise<void> {
   if (random >= SWEEP_ODDS) return;
-  await capturePlaces(now);
   try {
     await q(`UPDATE ${t("player_days")} SET net = NULL WHERE day < $1::DATE AND net IS NOT NULL LIMIT ${SWEEP_BATCH}`, [
       addDays(utcDay(now), -NET_KEEP_DAYS),
@@ -301,4 +302,5 @@ export async function sweepOldNets(random = Math.random(), now = new Date()): Pr
   } catch (e) {
     if (!isUndefinedColumn(e)) console.error("[school] old networks not cleared", e instanceof Error ? e.message : e);
   }
+  await capturePlaces(now);
 }

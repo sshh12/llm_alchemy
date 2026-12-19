@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { HEDGE_AFTER_MS } from "../../server/ai/llm.ts";
 import { LLM_CALL_USD } from "../../server/env.ts";
-import { KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf } from "../../server/game/arm.ts";
+import { AVOID_DRAW, KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf } from "../../server/game/arm.ts";
 import { FALLBACK_DAILY_MAX as SERVER_FALLBACK_DAILY_MAX } from "../../server/game/combine.ts";
 import { FALLBACK_CALL_WEIGHT as SERVER_FALLBACK_CALL_WEIGHT, FALLBACK_COUNTED_FROM, imageCapToday } from "../../server/ratelimit.ts";
 import {
@@ -2030,7 +2030,7 @@ describe("the night jar", () => {
       later_adjusted: null,
       day0: { control: day0[0], treatment: day0[1], median_gap_pct: 8 },
       // No first day of December is one the decision is read on.
-      decided: { ...noArms, later_adjusted: null, never_empty_control: noArms, never_empty_treatment: noArms, short_follow_up: { days: [], ...noArms } },
+      decided: { ...noArms, later_adjusted: null, never_empty_control: noArms, never_empty_treatment: noArms, short_follow_up: { days: [], ...noArms }, pending: { days: [], players: 0 } },
       // Nothing to read the rule on yet; the harm stop is not read before 01-23.
       rule: { planted_pct: null, opened_pct: null, bars_met: false, keep: null, harm_stop: false },
       cohort_days: cohort.map((x) => ({ day0: x.day0, arm: x.arm, never_empty: x.neverEmpty, players: x.players, later: x.later, planted_day0: x.planted })),
@@ -2133,10 +2133,30 @@ describe("the night jar", () => {
         treatment: { players: 0, later: 0, later_pct: null, planted_day0: 0, planted_day0_pct: null },
         later_difference: null,
       },
+      pending: { days: [], players: 0 },
     });
     expect(blockOf(withJar({ cohort: january }), at("2027-02-27T15:00:00Z"))).toContain(
       "Read apart (under 4 school days in the 7 after day 0: 02-10): later day 16.7% control, - treatment (12 and 0 players).",
     );
+  });
+
+  it("leaves out of the decision, and of the harm stop, a first day whose 7 days of follow-up are not over", () => {
+    // Saturday 01-23: local days are complete through Fri 01-22, so a first day up to 01-15 has
+    // its 7 days; 01-19 to 01-22 are pending.
+    const cells = [
+      cell("2027-01-15", "control", "control", 100, 30),
+      cell("2027-01-15", "treatment", "control", 100, 35, 50),
+      cell("2027-01-19", "control", "control", 50, 5),
+      cell("2027-01-22", "treatment", "control", 60, 0, 30),
+    ];
+    const c = build(withJar({ cohort: cells }), at("2027-01-23T15:00:00Z"), opts).night_jar;
+    expect(c.decided).toMatchObject({ control: { players: 100, later: 30 }, treatment: { players: 100, later: 35 }, pending: { days: ["2027-01-19", "2027-01-22"], players: 110 } });
+    expect(blockOf(withJar({ cohort: cells }), at("2027-01-23T15:00:00Z"))).toContain(
+      "Not yet followed (the 7 days after day 0 are not over: 01-19, 01-22): 110 players, not in the decision yet.",
+    );
+    // A week later both have their 7 days and join.
+    const later = build(withJar({ cohort: cells }), at("2027-01-30T15:00:00Z"), opts).night_jar;
+    expect(later.decided).toMatchObject({ control: { players: 150 }, treatment: { players: 160 }, pending: { days: [], players: 0 } });
   });
 
   it("counts the school days of a first day's follow-up, a break of some districts aside", () => {
@@ -2416,9 +2436,20 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
   const index = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY;
   const stat = (name: string, day: string, count: number) => ({ key: `stat:${name}:${index(day)}`, count });
   const empty: Raw = { cohort: [], activity: [], schools: [], counters: [], recipes: [], worldFirsts: [], artPlayers: [], reports: [], switches: [], keyLabs: [], neverEmpty: null, ga: null, gaNote: null };
-  const lineOf = (page: string, start: string) => page.split("\n").filter((l, i, all) => l.startsWith(start) || (i > 0 && all[i - 1]!.startsWith(start) && l.startsWith("  ")));
+  /** The line that starts with `start` and the indented lines right under it. */
+  const lineOf = (page: string, start: string) => {
+    const all = page.split("\n");
+    const i = all.findIndex((l) => l.startsWith(start));
+    if (i < 0) return [];
+    let j = i + 1;
+    while (j < all.length && all[j]!.startsWith("  ")) j++;
+    return all.slice(i, j);
+  };
 
   it("reads the avoid-list draw by arm, its relative change, and the correction kinds of the latest UTC day", () => {
+    const shipped = AVOID_DRAW.enabled;
+    AVOID_DRAW.enabled = true; // read as it runs; it ships switched off
+    onTestFinished(() => void (AVOID_DRAW.enabled = shipped));
     const raw: Raw = {
       ...empty,
       counters: [
@@ -2450,12 +2481,32 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
     expect(c.avoid_draw.kinds?.by_kind.map((k) => k.kind)).toEqual(["ingredient", "subset_collision", "pattern"]);
     expect(lineOf(render(c), "Avoid-list draw")).toEqual([
       "Avoid-list draw (per model call): first questions 2,000 control, 2,000 treatment; corrective retries 40 and 30 per 100 (treatment -25.0% relative; ship at -20% or better, names no worse); fizzles 30 and 25.",
-      "  Why answers were corrected, UTC 12-22: ingredient 500, subset_collision 300, pattern 200, of 1,000; subset_collision 30.0% (the draw's gate was 20%).",
+      "  Why answers were corrected, UTC 12-22: ingredient 500, subset_collision 300, pattern 200, of 1,000; subset_collision 30.0% (the draw's gate is 20%).",
     ]);
     // The kinds alone, before the draw has counted; nothing at all before either.
     const kindsOnly = build({ ...raw, counters: raw.counters.filter((x) => !x.key.includes("avoid")) }, now, opts);
     expect(lineOf(render(kindsOnly), "Avoid-list draw")[0]).toBe("Avoid-list draw (per model call): no first question counted yet.");
     expect(render(build(empty, now, opts))).not.toContain("Avoid-list draw");
+    // Still drawn once 01-03 is over: a "!" to settle it before the jar's January cohort.
+    const january = build({ ...raw, counters: raw.counters.map((x) => ({ ...x, key: x.key.replace(/:(\d+)$/, (_, i) => `:${Number(i) + 14}`) })) }, at("2027-01-06T15:00:00Z"), opts);
+    expect(lineOf(render(january), "Avoid-list draw").at(-1)).toBe("  ! Still drawn after 01-03: switch it off, or ship it to every call, before 01-04.");
+  });
+
+  it("while the draw is off, says whether the correction kinds meet its gate, until 01-03", () => {
+    expect(AVOID_DRAW.enabled).toBe(false);
+    const kinds = (collision: number) => ({
+      ...empty,
+      counters: [stat("llm:corrected:subset_collision", "2026-12-22", collision), stat("llm:corrected:ingredient", "2026-12-22", 1_000 - collision)],
+    });
+    const met = lineOf(render(build(kinds(200), now, opts)), "Avoid-list draw");
+    expect(met[0]).toBe("Avoid-list draw (per model call): switched off (AVOID_DRAW.enabled in server/game/arm.ts).");
+    expect(met[1]).toBe(
+      "  Why answers were corrected, UTC 12-22: ingredient 800, subset_collision 200, of 1,000; subset_collision 20.0% (the draw's gate is 20%). Gate met: switch the draw on (AVOID_DRAW.enabled in server/game/arm.ts) and settle it by 01-03.",
+    );
+    expect(lineOf(render(build(kinds(60), now, opts)), "Avoid-list draw")[1]).toMatch(/subset_collision 6\.0% \(the draw's gate is 20%\)\. Gate not met: leave the draw off\.$/);
+    // Off after 01-03: nothing to do, no advice and no "!".
+    const late = lineOf(render(build(kinds(200), at("2027-01-05T15:00:00Z"), opts)), "Avoid-list draw");
+    expect(late.join("\n")).not.toMatch(/Gate|!/);
   });
 
   it("reads the proof-of-work draw by bits since its first day, apart from the counters by audience", () => {
@@ -2482,12 +2533,49 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
     ]);
     expect(c.pow_draw.difference?.diff).toBeCloseTo(5, 6);
     const lines = lineOf(render(c), "Proof-of-work draw");
-    expect(lines[0]).toMatch(/^Proof-of-work draw since 12-21 \(browsers\): 12 bits 500 issued, 475 redeemed \(95\.0%\); 16 bits 500 issued, 450 redeemed \(90\.0%\); fewest bits minus most \+5\.0 points \(95% interval \+1\.\d to \+8\.\d\)\.$/);
-    expect(lines[1]).toBe("  Rule: 15 school days from 01-04; kill if the interval's upper end is under +1.5 points, or if new records per network rise in the low arm.");
+    expect(lines[0]).toMatch(
+      /^Proof-of-work draw since 12-21 \(browsers, every day: the funnel, not the decision\): 12 bits 500 issued, 475 redeemed \(95\.0%\); 16 bits 500 issued, 450 redeemed \(90\.0%\); fewest bits minus most \+5\.0 points \(95% interval \+1\.\d to \+8\.\d\)\.$/,
+    );
+    // The break is never the decision.
+    expect(c.pow_draw.decision).toEqual({ days: [], bits: [], difference: null });
+    expect(lines[1]).toBe("  Decision: no school day from 01-04 counted yet.");
+    expect(lines[2]).toBe("  Rule: 15 school days from 01-04; kill if the decision's interval's upper end is under +1.5 points, or if new records per network rise in the low arm.");
     // One difficulty alone (the draw switched off) has no gap; no counter by bits, no line.
     const one = build({ ...raw, counters: raw.counters.filter((x) => !x.key.includes(":12:")) }, now, opts);
     expect(one.pow_draw.difference).toBeNull();
     expect(render(build({ ...raw, counters: raw.counters.slice(0, 2) }, now, opts))).not.toContain("Proof-of-work draw");
+  });
+
+  it("decides the proof-of-work draw on the plan's complete school days only: no break, weekend or partial day", () => {
+    const later = at("2027-01-08T15:00:00Z"); // a Friday: UTC 01-07 is the latest complete day
+    const raw: Raw = {
+      ...empty,
+      counters: [
+        // The break (12-28), a school day (01-04 .. 01-07), today's partial UTC day (01-08).
+        stat("pow:issued:12", "2026-12-28", 1_000),
+        stat("pow:redeemed:12", "2026-12-28", 1_000),
+        stat("pow:issued:16", "2026-12-28", 1_000),
+        stat("pow:redeemed:16", "2026-12-28", 1_000),
+        ...["2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08"].flatMap((day) => [
+          stat("pow:issued:12", day, 100),
+          stat("pow:redeemed:12", day, 90),
+          stat("pow:issued:16", day, 100),
+          stat("pow:redeemed:16", day, 80),
+        ]),
+      ],
+    };
+    const c = build(raw, later, opts);
+    expect(c.pow_draw.from).toBe("2026-12-28");
+    expect(c.pow_draw.bits[0]).toMatchObject({ bits: 12, issued: 1_500, redeemed: 1_450 });
+    expect(c.pow_draw.decision.days).toEqual(["2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07"]);
+    expect(c.pow_draw.decision.bits).toEqual([
+      { bits: 12, issued: 400, redeemed: 360, redeemed_pct: 90 },
+      { bits: 16, issued: 400, redeemed: 320, redeemed_pct: 80 },
+    ]);
+    expect(c.pow_draw.decision.difference?.diff).toBeCloseTo(10, 6);
+    expect(lineOf(render(c), "Proof-of-work draw")[1]).toMatch(
+      /^ {2}Decision, 4 of 15 school days from 01-04 \(through 01-07\): 12 bits 400 issued, 360 redeemed \(90\.0%\); 16 bits 400 issued, 320 redeemed \(80\.0%\); fewest bits minus most \+10\.0 points/,
+    );
   });
 
   it("reads keep: Chromebook players at the card's moment by arm, and its counters", () => {

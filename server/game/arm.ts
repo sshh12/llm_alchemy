@@ -79,8 +79,15 @@ export const NIGHT_JAR = { enabled: true, digit: 33 };
  * both arms of every player experiment alike. The read and the decision are in
  * .analytics/CHECKIN.md; removing it means this flag, the `avoidFirst` path, the stats and the
  * check-in line, in one change.
+ *
+ * It ships switched off. Its registered gate (the premise test of 2026-12-18) is that answers on
+ * the avoid list (the correction kind subset_collision) are 20% or more of llm:corrected on one
+ * break day, and those counters start with the same deploy. The check-in's avoid line says
+ * whether the gate is met; only then is it switched on, and it is settled (off, or on for every
+ * call) by 2027-01-03, before the Night Jar's decision cohort starts on 01-04 (AVOID_PLAN in
+ * scripts/analytics/checkin.ts).
  */
-export const AVOID_DRAW = { enabled: true, share: 0.5 };
+export const AVOID_DRAW = { enabled: false, share: 0.5 };
 
 /**
  * "Keep" (server/game/keep.ts; the client's lib/keep.ts): a standing door back to the game.

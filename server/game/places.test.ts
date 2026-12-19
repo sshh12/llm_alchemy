@@ -78,6 +78,8 @@ describe("the capture statements", () => {
   it("count each network on either side of a glue player, keeping no player column", () => {
     const sql = netsSql();
     expect(sql).toContain("INSERT INTO test.place_nets (day, net, mixing, new, school_dev, last_at)");
+    // One player's last event is never kept: last_at only where two or more combined.
+    expect(sql).toContain("CASE WHEN count(*) >= 2 THEN max(m.last_at) END");
     expect(sql).toContain("UNION SELECT home FROM m WHERE glue AND home IS NOT NULL");
     expect(sql).toContain("NOT EXISTS (SELECT 1 FROM test.player_days x WHERE x.player_id = pd.player_id AND x.day < $1::DATE) AS new");
   });
@@ -135,7 +137,7 @@ describe("capturePlaces", () => {
     expect(sqls().some(isEdges)).toBe(false);
   });
 
-  it("deletes rows and meta rows older than 35 days, once a UTC day, in bounded statements", async () => {
+  it("deletes pairs older than 9 days, and other rows and meta rows older than 35, once a UTC day, in bounded statements", async () => {
     serve();
     await capturePlaces(NOW);
     const prunes = m.db.mock.calls.filter((c) => isPrune(String(c[0])));
@@ -144,7 +146,8 @@ describe("capturePlaces", () => {
       "DELETE FROM test.place_nets WHERE day < $1::DATE LIMIT 2000",
       "DELETE FROM test.meta WHERE key >= $1 AND key < $2 LIMIT 2000",
     ]);
-    expect(prunes[0]![1]).toEqual(["2026-11-11"]);
+    expect(prunes[0]![1]).toEqual(["2026-12-07"]); // the check-in reads pairs back to 12-08 at most
+    expect(prunes[1]![1]).toEqual(["2026-11-11"]);
     expect(prunes[2]![1]).toEqual(["places:captured:", "places:captured:2026-11-11"]);
     m.db.mockClear();
     await capturePlaces(new Date("2026-12-17T00:30:00Z"));

@@ -1,6 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ElementRow } from "./dto.ts";
-import { completeTiers, computeStreak, dailyChallenge, isTodayTarget, plausibleDays, resolveDay, tiersFor, type ChallengeRow } from "./challenges.ts";
+import {
+  challengeStats,
+  completeTiers,
+  computeStreak,
+  dailyChallenge,
+  historyName,
+  isTodayTarget,
+  plausibleDays,
+  resolveDay,
+  tiersFor,
+  type ChallengeRow,
+} from "./challenges.ts";
 
 const m = vi.hoisted(() => ({ db: vi.fn() }));
 vi.mock("../db.ts", async (orig) => ({
@@ -27,6 +38,18 @@ describe("streaks", () => {
   it("handles empty, duplicate and unsorted input across month ends", () => {
     expect(computeStreak([], "2026-11-06")).toEqual({ current: 0, best: 0 });
     expect(computeStreak(["2026-11-01", "2026-10-31", "2026-11-01"], "2026-11-01")).toEqual({ current: 2, best: 2 });
+  });
+});
+
+describe("challenge history", () => {
+  it("hides a past target whose name is on NAME_DENY, as it shows a missing one", async () => {
+    expect(historyName("Seduction")).toBe("");
+    expect(historyName("Poison Gas")).toBe("");
+    expect(historyName(null)).toBe("");
+    expect(historyName("Geyser")).toBe("Geyser");
+    m.db.mockResolvedValueOnce([{ day: "2024-04-03", tier: "easy", easy: "Seduction", hard: "Volcano", expert: null }]);
+    const stats = await challengeStats("1", "2026-12-18");
+    expect(stats.history).toEqual([{ day: "2024-04-03", completed: ["easy"], names: { easy: "", hard: "Volcano", expert: "" } }]);
   });
 });
 

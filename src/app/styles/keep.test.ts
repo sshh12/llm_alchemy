@@ -1,6 +1,7 @@
 // keep.css ("Keep": the dock of the Chromebook card and the install toast) must touch nothing but
 // the dock, take its colours from the theme tokens, add no motion of its own (so the global
-// reduced-motion rules cover it), and sit over a corner below the top toasts, never as a backdrop.
+// reduced-motion rules cover it), and sit below the top toasts, never as a backdrop and never over
+// the workbench.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -44,6 +45,25 @@ describe("keep.css", () => {
     expect(own).toMatch(/z-index: 65;/);
     expect(own).toMatch(/bottom: calc\(env\(safe-area-inset-bottom\) \+ 12px\);/);
     expect(own).not.toMatch(/(?<![-\w])(inset|top|left):/);
+  });
+
+  it("stays off the workbench: over the library rail from 640 px, over the right panel from 1280 px", () => {
+    const at = (min: number) => {
+      const m = new RegExp(`@media \\(min-width: ${min}px\\) \\{\\s*\\.keep-dock \\{([^}]*)\\}`).exec(css);
+      return m ? m[1]!.replace(/\s+/g, " ").trim() : "";
+    };
+    // The columns (app.css .main): the rail is 288 px, 320 px from 1024; the right panel 300 px.
+    expect(at(640)).toMatch(/right: auto;/);
+    expect(at(640)).toMatch(/left: max\(16px, env\(safe-area-inset-left\)\);/);
+    expect(at(640)).toMatch(/width: 256px;/); // 288 - 2 x 16
+    expect(at(1024)).toMatch(/width: 288px;/); // 320 - 2 x 16
+    expect(at(1280)).toMatch(/left: auto;/);
+    expect(at(1280)).toMatch(/right: max\(16px, env\(safe-area-inset-right\)\);/);
+    expect(at(1280)).toMatch(/width: 268px;/); // 300 - 2 x 16
+    const appCss = readFileSync(new URL("./app.css", import.meta.url), "utf8");
+    expect(appCss).toMatch(/grid-template-columns: 288px minmax\(0, 1fr\);/);
+    expect(appCss).toMatch(/grid-template-columns: 320px minmax\(0, 1fr\);/);
+    expect(appCss).toMatch(/grid-template-columns: 320px minmax\(0, 1fr\) 300px;/);
   });
 
   it("is a status, not a dialog: it takes no focus and has a Close button with a name", () => {

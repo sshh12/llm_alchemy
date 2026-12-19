@@ -112,7 +112,7 @@ See `db/migrations/0001_init.sql`. Key rules:
   NULL: the jar that is growing now. See "The Night Jar".
 - **The place ledger** (migration 0016): `place_edges (day, net_a, net_b, n)` and
   `place_nets (day, net, mixing, new, school_dev, last_at)`, keyed network hashes and counts
-  only, kept 35 days. See "The place ledger".
+  only; pairs kept 9 days, networks 35. See "The place ledger".
 - **Proof-of-work bits** (migration 0017): `players.pow_bits` (SMALLINT, NULL = unknown), the
   difficulty of the challenge that created the player. See "Abuse & cost defenses" (the
   proof-of-work draw).
@@ -233,9 +233,14 @@ or that has failed, is rescued by one call to another model (`ask` in `server/ai
   answers in about 1.5 s. A failure of that one call is the combine's failure.
 - **At most four calls per combine**: the first, its fallback, the corrective retry, its
   fallback. A second ask (below) adds its own question.
-- **The avoid-list draw** (a per-call experiment, **switched on** from the deploy that added it,
-  December 2026: `AVOID_DRAW = { enabled: true, share: 0.5 }` in `server/game/arm.ts`; the read
-  and the decision are in `.analytics/CHECKIN.md`). A new mix's avoid list holds what smaller
+- **The avoid-list draw** (a per-call experiment, **shipped switched off**, December 2026:
+  `AVOID_DRAW = { enabled: false, share: 0.5 }` in `server/game/arm.ts`; the read and the
+  decision are in `.analytics/CHECKIN.md`). Its registered gate is that answers on the avoid
+  list (the correction kind `subset_collision`, counted from the same deploy) are 20% or more of
+  `llm:corrected` on one break day; the check-in's avoid line says whether that is met, and only
+  then is it switched on. It changes both arms of the Night Jar alike, so it is settled (off, or
+  on for every call) by 2027-01-03, before the jar's decision cohort starts; the check-in marks
+  it with "!" if it is still drawn after that. A new mix's avoid list holds what smaller
   mixes of its ingredients already make (`resultsToAvoid` in `server/game/combine.ts`: A + A
   and B + B for a pair, every smaller part of 3 or 4). Until this draw it was used only to
   check the answer afterwards, and the first question never named it, although 93-95% of pair
@@ -658,6 +663,10 @@ A failed call counts its `first` and no fizzle.
    return are compared by `pow_bits`, inside the arms of the other January tests; kill if the
    gap's upper limit is under 1.5 points or new records per network rise in the 12-bit arm.
    The creation limits (`create.ip`, `create.ip.day`, `budget.players`) are the same for both.
+   Asking for a challenge costs nothing, so a script can ask again until it draws 12 bits and
+   solve only those: against such a client the gate is 12 bits while the draw runs. That is
+   accepted: a coin fixed per network would put a whole class arriving together in one arm, and
+   the creation limits above hold whatever the bits.
    The draw runs only while `low` is below `POW_BITS`: the E2E suite runs at `POW_BITS=8`,
    where every challenge is 8 bits as before. Off (`enabled: false`) every challenge asks for
    `POW_BITS` and only that is accepted, which is the behaviour before the draw; an in-flight
@@ -933,9 +942,12 @@ Apocalypse, Zombie, Wine are ordinary content and stay playable) and they under-
 names: Auschwitz, Concentration Camp, Gas Chamber and Third Reich, made by the model in
 November 2026, passed them. `NAME_DENY` is the other tool: a short list of exact full names
 (about 40, read by hand from what players held on production in December 2026; compared by
-`foldKey(nameKey(name))`, so case, hyphens and apostrophes do not matter) that no child is ever
-given and no lab shows. It is never built from a pattern or a category: each entry is a
-decision about one name, and "Murder Mystery" or "Holocaust Museum" are other names. One
+`foldKey(nameKey(name))`, so case, hyphens and apostrophes do not matter, and a name with a
+leading "the" or a plural "s" or "es" is read as the name: "The Holocaust", "Nazis",
+"Hostages") that no child is ever given and no lab shows. It is never built from a pattern or a
+category: each entry is a decision about one name, and "Murder Mystery" or "Holocaust Museum"
+are other names. "Weed" is not on it: on production it is a garden weed (🌿, Earth +
+Dandelion, an ingredient of Seaweed and Garden), and Cannabis Oil covers the drug. One
 predicate, `isNameDenied`, is used everywhere:
 
 - **New answers.** `validateProposal` (`server/ai/common.ts`) refuses a denied name with the
@@ -955,7 +967,10 @@ predicate, `isNameDenied`, is used everywhere:
 - **What other players see.** `schoolSafety` fails a denied name (`denied: true`, no category),
   so the fresh feed, the school wall, what a jar gives (`giveable`) and challenge candidates and
   checks (`hardFailures` code `unsafe`, detail `NAME_DENY`) leave it out. A growing jar whose
-  element is denied shows the same neutral stand-in as a quarantined one (`plantedDTO`).
+  element is denied shows the same neutral stand-in as a quarantined one (`plantedDTO`). The
+  challenge history (`challengeStats`, `historyName`) shows a denied past target as an empty
+  name, as it shows one that no longer exists (Seduction on 2024-04-03 and Poison Gas on
+  2025-06-09).
 
 Nothing is written or deleted: elements, discoveries and recipe rows stay as they are (only a
 re-rolled recipe changes its result, as a healed one does). Take a name off the list and every
@@ -1117,7 +1132,12 @@ A network is not a school: one school can sit behind several networks, and a dis
 schools behind many. The ledger keeps, after `player_days.net` is cleared, which networks were
 joined that day by the same players, so the check-in can group networks into places and see a
 district, a new place or a place that went silent (I-28 of the 2026-12-18 review). Counts and
-keyed hashes only: nothing about a player, and nothing a player sees.
+keyed hashes only, and nothing a player sees. A pair with `n` = 1 is not anonymous, though:
+joined to `players.created_ip_hash` and `player_days`, it names the one player created on that
+network who played that day, and so tells that player's network of the day, which `school.ts`
+clears after two days. So pairs are kept only as long as the check-in reads them (9 days,
+`EDGE_KEEP_DAYS`), a network's `last_at` is kept only where two or more combined, and the
+privacy page says this in plain words.
 
 - **What is written.** For each local day that is over everywhere (12:00 UTC the next day),
   Monday to Friday, two `INSERT ... SELECT` statements over that day's combining players with
@@ -1132,19 +1152,23 @@ keyed hashes only: nothing about a player, and nothing a player sees.
   - `place_nets (day, net, mixing, new, school_dev, last_at)`: every network on either side of
     a glue player that day that had players combining on it, with how many (`mixing`, any
     device and hour), how many of those had no earlier day of play (`new`), how many were glue
-    players (`school_dev`) and the latest event among them (`last_at`, for "stopped early").
+    players (`school_dev`) and the latest event among them (`last_at`, for "stopped early";
+    NULL where only one player combined, so no one child's last event is kept).
   Measured read-only on 2026-12-16 to 12-18: 86-110 pairs and 197-225 networks a day, 0.2-0.4 s
   per statement, and the check-in's lines (below) gave 14-17 places of 5+ with the largest
   72-112 combining players, the district (premise test: 78-117).
 - **When.** `sweepOldNets` (school.ts; about 1 page load or wall request in 50, after the
-  response) calls `capturePlaces` first. It writes the last day that is over and the one
-  before, while their networks are still kept, so a day is written about 12 hours after it
-  ends, before the sweep can clear it. Each day is written in one transaction with the meta
+  response) clears old networks first and then calls `capturePlaces`, so the clearing never
+  waits on the ledger (the two touch different days). It writes the last day that is over and
+  the one before, while their networks are still kept, so a day is written about 12 hours after
+  it ends, before the sweep can clear it. Each day is written in one transaction with the meta
   row `places:captured:<day>` (claimed with `INSERT ... ON CONFLICT DO NOTHING`), so it is
   written once even when instances sweep together; the row then holds the counts written.
   An instance remembers the days it has seen written and asks nothing more for them; with
   nothing to write a sweep costs one primary-key read of `meta`. Once a UTC day per
-  instance, rows (and meta rows) older than 35 days (`PLACE_KEEP_DAYS`) are deleted, in
+  instance, pairs older than 9 days (`EDGE_KEEP_DAYS`: the check-in joins the last 7 local
+  days, at most 8 days behind UTC) and `place_nets` and meta rows older than 35 days
+  (`PLACE_KEEP_DAYS`) are deleted, in
   statements of at most 2,000 rows on each table's `day` prefix. A failed write is logged
   (`[places] ledger not written`) and tried again by a later sweep while the day's networks
   last; the clearing runs whatever the ledger did, so networks are never kept longer for it.
@@ -1625,7 +1649,9 @@ shows), `JAR_GROWS` (3) and `jarReady(setDay, today)` (any later local day, with
   search / classroom platform / direct / other, and day 0's weekday), with a standard error
   clustered by creation network (CR1; HC1 under 30 networks). First days whose 7 days of
   follow-up hold fewer than 4 school days (a mid-winter break in Presidents' week, 02-15 to
-  02-19, counted for this rule only) are read apart and left out. It stops Fri 2027-02-26 and
+  02-19, counted for this rule only) are read apart and left out, and a first day whose 7 days
+  are not all complete local days yet is pending: it joins the decision, the rule and the harm
+  stop only on the read after its 7th day. It stops Fri 2027-02-26 and
   is read Sat 02-27. **The jar's code is frozen from 2027-01-04 to 02-12**, the decision
   cohort's first days, except for the off switch: a change to what a child sees or gets in that
   time would make the read a mixture of two jars. The phone caption and the GA events by device
@@ -1733,18 +1759,23 @@ arm gets nothing.
 - **The card (Chromebook).** Once per player, at the 15th discovery of the player's first local
   day (the day of `player.createdAt`; discoveries are the library without its starters, so the
   library holds 20), and never at or after the library's 25th element, which is the Night
-  Jar's moment. A docked card at the bottom right (`features/shell/KeepDock.tsx`,
-  `styles/keep.css`) with "Keep your lab one key away" and "Press Ctrl + D to bookmark it. Next
+  Jar's moment. A docked card (`features/shell/KeepDock.tsx`, `styles/keep.css`) that never
+  covers the workbench, its tools, the jar or its tiles: on a phone over the library sheet at
+  the bottom, from 640 px over the foot of the library rail on the left (256 px wide, 288 px
+  from 1024), from 1280 px over the foot of the right panel (268 px), with "Keep your lab one key away" and "Press Ctrl + D to bookmark it. Next
   time, open the bookmark.", and Close. It never blocks play (no backdrop, no focus taken,
   `role="status"`) and goes by itself after 20 seconds. While it is open the address carries
   `?b=1` (`history.replaceState`, the rest of the query and the fragment kept), the tab title is
   the short "Infinite Alchemy" (what a bookmark made then is called), and a `keydown` listener
   counts Ctrl + D or Cmd + D, once per card, without stopping the browser's own bookmark
   dialog. Closing it puts the address and the title back.
-- **The `kept` entry.** A page load whose address has `b=1` sends the bootstrap hint
-  `entry: "kept"` (`classifyEntry`, ahead of every other value: a bookmark opens with no
-  referrer), and the parameter leaves the address bar at startup (`captureKeptEntry` in
-  `main.tsx`), so a bookmark or link made later is plain. `kept` is one more value of
+- **The `kept` entry.** A page load whose address has `b=1` and that is not a reload (the
+  navigation entry's `type`, `isKeptLoad`: a reload while the card is open, F5 or Ctrl + R
+  pressed for Ctrl + D, would otherwise count) sends the bootstrap hint `entry: "kept"`
+  (`classifyEntry`, ahead of every other value: a bookmark opens with no referrer), and the
+  parameter leaves the address bar at startup (`captureKeptEntry` in `main.tsx`), so a
+  bookmark or link made later is plain. A link copied from the address bar while a card was
+  open still counts, so `kept` is an upper bound on bookmark returns. `kept` is one more value of
   `BOOT_ENTRIES`; the server stores `entry` as passed (`player_days.entry`, the day's first load
   that sent one), so a reload while the card is open never marks the day it was made on.
 - **The install toast (Android, Windows, Mac).** Chrome-family browsers fire
@@ -1752,7 +1783,8 @@ arm gets nothing.
   keeps the event for both arms and never holds it back (no `preventDefault`), so a browser
   that shows its own install bar shows it as before, in both arms. Once per player, at the first
   discovery that leaves the library at 30 elements or more while the browser has made its
-  offer, the dock shows "Put Infinite Alchemy on your home screen" with Add and Close, for 15
+  offer, the dock shows "Put Infinite Alchemy on your home screen" (Android; "Put Infinite
+  Alchemy on this computer" on Windows and Mac, `keepOfferText`) with Add and Close, for 15
   seconds. Add calls the event's `prompt()` straight from the click (the browser needs the
   gesture); the event works once.
 - **Once per player** is per browser: `ia:keep` in localStorage holds the public ids (never
@@ -1763,7 +1795,8 @@ arm gets nothing.
   `POST /api/player {action: "keep", event}` (`card`, `ctrl_d`, `offer`, `installed` for an
   accepted dialog; daily stats `keep:<event>`; 404 outside the treatment arm, limit
   `keep.player` 10 a day), best-effort and fire-and-forget. Bootstrap counts `keep:kept` for a
-  load with the entry `kept` (not for a refresh), after the response. Nothing about a player is
+  load with the entry `kept` of a treatment-arm player (not for a refresh, and not in the
+  control arm, which never sees the card), after the response. Nothing about a player is
   stored beyond the entry value.
 - **Reading it.** The outcome is a later combining day within 7 days of day 0, by arm of digit
   31, with the players created on flagged network-days left out of both arms; the check-in has
@@ -1955,7 +1988,9 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   adjusted +a points (95% interval lo to hi); planted on day 0 p% (bar 40%), returning owners
   opened o% (bar 80%)." with "!" after the adjusted interval on a harm stop, or "Decision
   cohort: no first day of 01-04 to 02-12 yet."), a line for the first days read apart when
-  there are any ("Read apart (under 4 school days in the 7 after day 0: <days>): ..."), and the
+  there are any ("Read apart (under 4 school days in the 7 after day 0: <days>): ..."), a line
+  for the pending first days ("Not yet followed (the 7 days after day 0 are not over: <days>):
+  N players, not in the decision yet."), and the
   rule in one line ("Rule on Sat 02-27: keep at an adjusted difference of +1.5 points or more,
   if 40%+ of treatment players planted on day 0 and 80%+ of returning owners opened; otherwise
   remove it. Harm stop from Sat 01-23, each Saturday: stop at -2.0 or lower. Adjusted for
@@ -2025,7 +2060,8 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   with `laterHours` and `tripwireHours`, the 8 and the 6 of the two rules above), and from
   2026-12-19 `later_adjusted` (the adjusted difference with `se`, `errors` ("network" or
   "hc1"), `players`, `clusters` and `columns`), `decided.later_adjusted`,
-  `decided.short_follow_up` (the first days read apart, with both arms) and `rule`
+  `decided.short_follow_up` (the first days read apart, with both arms), `decided.pending`
+  (the first days whose follow-up is not over, `days` and `players`) and `rule`
   (`planted_pct`, `opened_pct`, `bars_met`, `keep`, `harm_stop`). Also from 2026-12-19:
   `mixing` (`school_days`, `through`, `wau`, `mau28`, `one_day`, `one_day_pct`),
   `weeks[].mixing_per_school_day`, `data_checks.steps_at_cap`, `never_empty.to` and
@@ -2040,10 +2076,14 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   draw** (`avoid_draw`: `llm:avoid:first|corrected|fizzle:<arm>` added up, corrective retries
   per 100 first questions by arm and treatment's change relative to control, against the ship
   bar of -20%; and `llm:corrected:<kind>` of the latest complete UTC day, with the
-  subset_collision share against the draw's 20% gate) and the **proof-of-work draw**
-  (`pow_draw`: `pow:issued|redeemed:<bits>` added up since their first UTC day, the share
-  redeemed at each difficulty, the fewest bits minus the most with a 95% interval, and the kill
-  rule; new records per network in each arm are read by hand).
+  subset_collision share against the draw's 20% gate; while the draw is off and before 01-04,
+  "Gate met: switch the draw on ..." or "Gate not met: leave the draw off.", and a "!" line if it
+  is still drawn after 01-03) and the **proof-of-work draw**
+  (`pow_draw`: `pow:issued|redeemed:<bits>` added up since their first UTC day as the funnel,
+  the share redeemed at each difficulty and the fewest bits minus the most with a 95% interval;
+  then `pow_draw.decision`, the same on the plan's days alone, the first 15 complete school
+  days from 01-04, so neither the winter break nor weekends dilute it; and the kill rule, which
+  reads the decision; new records per network in each arm are read by hand).
   After the page, the four place lines (see "The place ledger").
   `npm run analytics:pull` is the on-demand deep
   dive: GA4, Search Console and Bing into about a dozen JSON files under the gitignored

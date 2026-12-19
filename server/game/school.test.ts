@@ -442,15 +442,20 @@ describe("sweepOldNets (forgetting old networks)", () => {
     expect(params).toEqual(["2026-12-01"]);
   });
 
-  it("writes the place ledger first, at the same odds, and clears whatever the ledger did", async () => {
+  it("clears first, then writes the place ledger at the same odds, whatever the clearing did", async () => {
     await sweepOldNets(0.5, NOW);
     expect(m.capturePlaces).not.toHaveBeenCalled();
     const order: string[] = [];
     m.capturePlaces.mockImplementation(async () => void order.push("ledger"));
     m.db.mockImplementation(async () => (order.push("clear"), []));
     await sweepOldNets(0, NOW);
-    expect(order).toEqual(["ledger", "clear"]);
+    expect(order).toEqual(["clear", "ledger"]);
     expect(m.capturePlaces).toHaveBeenCalledWith(NOW);
+    m.db.mockRejectedValueOnce(new Error("connection reset"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await sweepOldNets(0, NOW);
+    expect(m.capturePlaces).toHaveBeenCalledTimes(2);
+    log.mockRestore();
   });
 
   it("still runs while the feature is off, so the column empties", async () => {

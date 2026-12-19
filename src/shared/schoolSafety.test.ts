@@ -69,7 +69,7 @@ describe("schoolSafety", () => {
   it("denies the pred-v6 teacher-risk review terms (whole words, plural s, explicit compounds)", () => {
     const cases: [string, string][] = [
       ["Plantation", "hate"], ["Hearse", "death"], ["Necropolis", "death"], ["Mortuary", "death"], ["Munchies", "drugs"],
-      ["Lubricants", "sexual"], ["Love Triangle", "sexual"], ["Shrapnel", "violence"], ["Bulletproof", "violence"],
+      ["Lubricant Oil", "sexual"], ["Love Triangle", "sexual"], ["Shrapnel", "violence"], ["Bulletproof", "violence"],
       ["Gas Mask", "violence"], ["Gas-Mask", "violence"], ["Gunpowder", "violence"], ["Warhammer", "violence"], ["Swordsman", "violence"],
       ["Swordsmith", "violence"], ["Prisoner", "crime-gore"], ["Prisoners", "crime-gore"], ["Jailhouse", "crime-gore"], ["Warlock", "occult"],
       ["Chernobyl", "death"], ["Hindenburg", "death"], ["Bulletproof Vest", "violence"],
@@ -180,7 +180,7 @@ const DENIED = [
   "Auschwitz", "Concentration Camp", "Gas Chamber", "Third Reich", "Adolf Hitler", "Hitler", "Swastika", "Nazi",
   "Nazi Germany", "Gestapo", "Holocaust", "Genocide", "KKK", "Ku Klux Klan", "Slave", "Slavery", "Murder",
   "Serial Killer", "Suicide", "Hanging", "Noose", "Overdose", "Hostage", "Terrorist", "Bioweapon", "Biological Weapon",
-  "Chemical Weapon", "Poison Gas", "Cannabis Oil", "Synthetic Drug", "Weed", "Methamphetamine", "Drug Cartel",
+  "Chemical Weapon", "Poison Gas", "Cannabis Oil", "Synthetic Drug", "Methamphetamine", "Drug Cartel",
   "Cigarette Butt", "Lubricant", "Seduction", "Lingerie", "Condom", "Penis", "Vagina", "Orgasm", "Pornography",
 ];
 
@@ -204,6 +204,14 @@ describe("NAME_DENY", () => {
     expect(isNameDenied("CONCENTRATION-CAMP")).toBe(true);
   });
 
+  it("reads a listed name with a leading 'the' or as a plural as that name", () => {
+    for (const name of ["Nazis", "Slaves", "Terrorists", "Hostages", "Condoms", "Swastikas", "The Holocaust", "the Third Reich", "The Nazis", "Gas Chambers"]) {
+      expect(isNameDenied(name), name).toBe(true);
+    }
+    // Other names stay other names.
+    for (const name of ["Nazi Flags", "Murder Mysteries", "Theme", "Thesis", "Ass", "Slavers", "Holocaust Museums"]) expect(isNameDenied(name), name).toBe(false);
+  });
+
   it("reports a denied name as denied, without a category", () => {
     expect(schoolSafety("Auschwitz")).toEqual({ ok: false, denied: true, match: "Auschwitz" });
     expect(schoolSafety("murder")).toEqual({ ok: false, denied: true, match: "murder" });
@@ -214,7 +222,7 @@ describe("NAME_DENY", () => {
   it("leaves ordinary names alone, also those the word lists keep out of the feed", () => {
     for (const name of [
       "War", "Apocalypse", "Wine", "Zombie", "Beer", "Poison", "Prison", "Satan", "Liquor Store", "Holocaust Museum",
-      "Murder Mystery", "Nazi Flag", "Killer Whale", "Weed Whacker", "Seaweed", "Slavery Museum", "Hang Glider",
+      "Murder Mystery", "Nazi Flag", "Killer Whale", "Weed", "Weeds", "Weed Whacker", "Seaweed", "Slavery Museum", "Hang Glider",
       "Fascism", "Dictator", "Water", "Steam", "Pot", "Joint", "Kiss",
     ]) {
       expect(isNameDenied(name), name).toBe(false);

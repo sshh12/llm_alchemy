@@ -1,8 +1,12 @@
 /* ==========================================================================
-   "Keep" (lib/keep.ts, features/shell/KeepDock.tsx): the dock at the bottom right that holds the
+   "Keep" (lib/keep.ts, features/shell/KeepDock.tsx): the dock that holds the
    Chromebook card ("Keep your lab one key away") or the install toast. It is rendered only while
    one of them is open, and every selector here starts at it, so no other page changes.
-   It never blocks play: it is small, sits over a corner, and only the dock itself takes a press.
+   It never blocks play: it is small, only the dock itself takes a press, and it never sits over
+   the workbench (its Undo, Tidy and Clear tools, the jar or the tiles). On a phone it sits over
+   the library sheet at the bottom; from 640 px over the foot of the library rail on the left
+   (288 px wide, 320 px from 1024); from 1280 px over the foot of the right panel (300 px). Its
+   width leaves a 16 px gap on both sides of that column.
    Plain rules outside the cascade layers of app.css, like school.css, save.css and jar.css.
    Colours come from the tokens in app.css (light and dark). No motion of its own.
    ========================================================================== */
@@ -27,8 +31,22 @@
 }
 @media (min-width: 640px) {
   .keep-dock {
-    right: max(16px, env(safe-area-inset-right));
+    right: auto;
+    left: max(16px, env(safe-area-inset-left));
     bottom: calc(env(safe-area-inset-bottom) + 16px);
+    width: 256px;
+  }
+}
+@media (min-width: 1024px) {
+  .keep-dock {
+    width: 288px;
+  }
+}
+@media (min-width: 1280px) {
+  .keep-dock {
+    left: auto;
+    right: max(16px, env(safe-area-inset-right));
+    width: 268px;
   }
 }
 .keep-dock[data-offer="offer"] {

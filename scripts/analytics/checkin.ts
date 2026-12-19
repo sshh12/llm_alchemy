@@ -408,9 +408,11 @@ const KEEP_ARM = armSql(KEEP_DOOR.digit);
  * call only if the corrective retries per first question fall by `shipDropPct`% or more,
  * relative, in treatment (and the names read in the log are no worse). Its gate was that answers
  * on the avoid list are `gatePct`% or more of llm:corrected on a break day: the subset_collision
- * share of the latest UTC day is printed beside it.
+ * share of the latest UTC day is printed beside it, with what it means while the draw is off
+ * (it ships off). It changes both arms of the Night Jar alike, so it is settled (off, or on for
+ * every call) by `settleBy`: a "!" from then on while it still runs as a draw.
  */
-const AVOID_PLAN = { shipDropPct: 20, gatePct: 20 } as const;
+const AVOID_PLAN = { shipDropPct: 20, gatePct: 20, settleBy: "2027-01-03" } as const;
 
 /**
  * The proof-of-work draw (POW_DRAW in server/pow.ts), drawn per challenge: 12 against 16 bits,
@@ -1317,8 +1319,13 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   // apart and is not among them (the rule on NIGHT_JAR_PLAN).
   const inWindow = (day0: string) => day0 >= NIGHT_JAR_PLAN.decidedFrom && day0 <= NIGHT_JAR_PLAN.decidedTo && isSchoolDay(day0);
   const fullFollowUp = (day0: string) => followUpSchoolDays(day0) >= NIGHT_JAR_PLAN.minFollowUpSchoolDays;
-  const jarDecided = jarCells.filter((x) => inWindow(x.day0) && fullFollowUp(x.day0));
-  const jarShort = jarCells.filter((x) => inWindow(x.day0) && !fullFollowUp(x.day0));
+  // A first day whose 7 days of follow-up are not all complete local days yet is pending: its
+  // players have had no time to come back, so it would pull both arms' later shares (and the
+  // harm stop) toward 0. It joins the decision on the read after its 7th day.
+  const followed = (day0: string) => addDays(day0, 7) <= through;
+  const jarDecided = jarCells.filter((x) => inWindow(x.day0) && followed(x.day0) && fullFollowUp(x.day0));
+  const jarShort = jarCells.filter((x) => inWindow(x.day0) && followed(x.day0) && !fullFollowUp(x.day0));
+  const jarPending = jarCells.filter((x) => inWindow(x.day0) && !followed(x.day0));
   const jarMedians = { control: ofArm(jar?.day0, "control"), treatment: ofArm(jar?.day0, "treatment") };
   const [jarMedian0, jarMedian1] = [jarMedians.control?.found_median ?? null, jarMedians.treatment?.found_median ?? null];
   // The rule: the adjusted difference over every first day of the line and over the decision's,
@@ -1326,7 +1333,7 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const covariates = jar?.covariates ?? null;
   const jarAdjusted = covariates && adjustedGap(covariates);
   const decidedArms = jarArms(jarDecided);
-  const decidedAdjusted = covariates && adjustedGap(covariates.filter((x) => inWindow(x.day0) && fullFollowUp(x.day0)));
+  const decidedAdjusted = covariates && adjustedGap(covariates.filter((x) => inWindow(x.day0) && followed(x.day0) && fullFollowUp(x.day0)));
   const decidedPlanted = decidedArms.treatment.planted_day0_pct;
   const decidedOpened = jar ? pct(jar.mechanism.decidedLaterOpened ?? 0, jar.mechanism.decidedLater ?? 0) : null;
   const barsMet = decidedPlanted !== null && decidedPlanted >= NIGHT_JAR_PLAN.plantedGoPct && decidedOpened !== null && decidedOpened >= NIGHT_JAR_PLAN.openedBarPct;
@@ -1344,28 +1351,37 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   const kinds = kindDay === null ? [] : [...family(kindDay, "llm:corrected:")].map(([kind, n]) => ({ kind, n })).sort((a, b) => b.n - a.n || a.kind.localeCompare(b.kind));
   const kindsTotal = sum(kinds.map((k) => k.n));
 
-  // The proof-of-work draw: pow:issued|redeemed:<bits>, browsers only, every day added up. The
-  // other kind of pow counter is by audience (browser | bot), so only names that are a number count.
-  const powBits = new Map<number, { bits: number; issued: number; redeemed: number }>();
-  let powFrom: string | null = null;
-  for (const [day, counters] of stats) {
-    for (const [name, n] of counters) {
-      const m = /^pow:(issued|redeemed):(\d+)$/.exec(name);
-      if (!m) continue;
-      const bits = Number(m[2]);
-      const row = powBits.get(bits) ?? powBits.set(bits, { bits, issued: 0, redeemed: 0 }).get(bits)!;
-      row[m[1] as "issued" | "redeemed"] += n;
-      if (powFrom === null || day < powFrom) powFrom = day;
+  // The proof-of-work draw: pow:issued|redeemed:<bits>, browsers only. The other kind of pow
+  // counter is by audience (browser | bot), so only names that are a number count. The funnel
+  // adds up every day since the first; the decision only the plan's school days (POW_PLAN: the
+  // first `schoolDays` complete school days from `from`), so break and weekend arrivals, mostly
+  // the home core on fast devices, never dilute it.
+  const powDays = [...stats.keys()].filter((day) => [...stats.get(day)!.keys()].some((name) => /^pow:(issued|redeemed):\d+$/.test(name))).sort();
+  const powFrom = powDays[0] ?? null;
+  const powDecisionDays: string[] = [];
+  for (let d: string = POW_PLAN.from; d <= utcThrough && powDecisionDays.length < POW_PLAN.schoolDays; d = addDays(d, 1)) if (isSchoolDay(d)) powDecisionDays.push(d);
+  const powDraw = (days: string[]) => {
+    const byBits = new Map<number, { bits: number; issued: number; redeemed: number }>();
+    for (const day of days) {
+      for (const [name, n] of stats.get(day) ?? []) {
+        const m = /^pow:(issued|redeemed):(\d+)$/.exec(name);
+        if (!m) continue;
+        const bits = Number(m[2]);
+        const row = byBits.get(bits) ?? byBits.set(bits, { bits, issued: 0, redeemed: 0 }).get(bits)!;
+        row[m[1] as "issued" | "redeemed"] += n;
+      }
     }
-  }
-  const powRows = [...powBits.values()].sort((a, b) => a.bits - b.bits).map((r) => ({ ...r, redeemed_pct: pct(r.redeemed, r.issued) }));
-  // Treatment is the fewest bits, control the most (env.powBits); no gap while only one is counted.
-  const [powLow, powHigh] = [powRows[0], powRows.at(-1)];
-  const powGapRaw =
-    powLow && powHigh && powLow !== powHigh
-      ? armDifference(shareOfArm("control", Math.min(powHigh.redeemed, powHigh.issued), powHigh.issued), shareOfArm("treatment", Math.min(powLow.redeemed, powLow.issued), powLow.issued))
-      : null;
-  const powGap = powGapRaw && powGapRaw.high > powGapRaw.low ? powGapRaw : null;
+    const rows = [...byBits.values()].sort((a, b) => a.bits - b.bits).map((r) => ({ ...r, redeemed_pct: pct(r.redeemed, r.issued) }));
+    // Treatment is the fewest bits, control the most (env.powBits); no gap while only one is counted.
+    const [low, high] = [rows[0], rows.at(-1)];
+    const gap =
+      low && high && low !== high
+        ? armDifference(shareOfArm("control", Math.min(high.redeemed, high.issued), high.issued), shareOfArm("treatment", Math.min(low.redeemed, low.issued), low.issued))
+        : null;
+    return { bits: rows, difference: gap && gap.high > gap.low ? gap : null };
+  };
+  const powAll = powDraw(powDays);
+  const powDecision = powDraw(powDecisionDays);
 
   // Keep: its first read, and its counters, which are written only while it is on.
   const keepRaw = raw.keep && !("error" in raw.keep) ? raw.keep : null;
@@ -1648,6 +1664,8 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
         never_empty_treatment: jarArms(jarDecided.filter((x) => x.neverEmpty === "treatment")),
         /** The first days of the window whose follow-up holds too few school days: read apart, not in the decision. */
         short_follow_up: { days: [...new Set(jarShort.map((x) => x.day0))].sort(), ...jarArms(jarShort) },
+        /** The first days of the window whose 7 days of follow-up are not over yet: not in the decision until they are. */
+        pending: { days: [...new Set(jarPending.map((x) => x.day0))].sort(), players: sum(jarPending.map((x) => x.players)) },
       },
       /**
        * The rule as it reads on the decision's cohort so far (NIGHT_JAR_PLAN): the January bars
@@ -1689,12 +1707,19 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     /**
      * The proof-of-work draw (POW_DRAW in server/pow.ts), per challenge to a browser. `from`: the
      * first UTC day with a pow:issued|redeemed:<bits> counter. `bits`: each difficulty's
-     * challenges issued and solutions redeemed since, and the share redeemed. `difference`: the
-     * fewest bits minus the most, of that share, in points with its 95% interval (a solution is
-     * read as one of its challenges, so a redeemed count above the issued one is capped); null
-     * while one difficulty is counted.
+     * challenges issued and solutions redeemed since, and the share redeemed (the funnel, every
+     * day, break and weekends too). `difference`: the fewest bits minus the most, of that share,
+     * in points with its 95% interval (a solution is read as one of its challenges, so a
+     * redeemed count above the issued one is capped); null while one difficulty is counted.
+     * `decision`: the same, on the plan's days only (`days`: the complete school days from
+     * POW_PLAN.from, at most POW_PLAN.schoolDays of them); the rule reads this one.
      */
-    pow_draw: { from: powFrom, bits: powRows, difference: powGap, plan: POW_PLAN },
+    pow_draw: {
+      from: powFrom,
+      ...powAll,
+      decision: { days: powDecisionDays, ...powDecision },
+      plan: POW_PLAN,
+    },
     /**
      * "Keep" (KEEP_DOOR in server/game/arm.ts). `arms`: the activated Chromebook new players whose
      * day 0 is a complete local day since `from` (KEEP_DOOR_FROM), those created on a flagged
@@ -1986,6 +2011,10 @@ function nightJarLines(c: Checkin): string[] {
             `${share(short.treatment.later_pct)} treatment (${int(short.control.players)} and ${int(short.treatment.players)} players).`,
         ]
       : [];
+  const pending = k?.pending;
+  if (pending && pending.days.length > 0) {
+    apart.push(`  Not yet followed (the 7 days after day 0 are not over: ${pending.days.map(md).join(", ")}): ${count(pending.players, "player")}, not in the decision yet.`);
+  }
   const [h0, h1] = plan.schoolHoursUtc;
   return [
     `Experiment: night jar (decided on new players of ${md(plan.decidedFrom)} to ${md(plan.decidedTo)}, read ${named(plan.read)}; futility read ${named(plan.futilityRead)})`,
@@ -2019,34 +2048,52 @@ function avoidDrawLines(c: Checkin): string[] {
   const e = c.avoid_draw;
   const [a, b] = [e.control, e.treatment];
   const k = e.kinds;
+  const settle = md(e.plan.settleBy);
+  // Off, before the settling day: whether the gate says to switch it on.
+  const gate =
+    k === null || e.enabled || c.local_days_through >= e.plan.settleBy || k.subset_collision_pct === null
+      ? ""
+      : k.subset_collision_pct >= e.plan.gatePct
+        ? ` Gate met: switch the draw on (AVOID_DRAW.enabled in server/game/arm.ts) and settle it by ${settle}.`
+        : " Gate not met: leave the draw off.";
   const kinds = k
     ? [
         `  Why answers were corrected, UTC ${md(k.day)}: ${k.by_kind.map((x) => `${x.kind} ${int(x.n)}`).join(", ")}, of ${int(k.corrected)}; ` +
-          `subset_collision ${share(k.subset_collision_pct)} (the draw's gate was ${e.plan.gatePct}%).`,
+          `subset_collision ${share(k.subset_collision_pct)} (the draw's gate is ${e.plan.gatePct}%).${gate}`,
       ]
     : [];
+  // Still a draw once its settling day is over: both arms of the jar's January cohort would mix two prompts.
+  const unsettled = e.enabled && c.local_days_through >= e.plan.settleBy ? [`  ! Still drawn after ${settle}: switch it off, or ship it to every call, before 01-04.`] : [];
   if (a.first + b.first === 0) {
     if (k === null) return [];
-    return [`Avoid-list draw (per model call): ${e.enabled ? "no first question counted yet" : "switched off (AVOID_DRAW.enabled in server/game/arm.ts)"}.`, ...kinds];
+    return [`Avoid-list draw (per model call): ${e.enabled ? "no first question counted yet" : "switched off (AVOID_DRAW.enabled in server/game/arm.ts)"}.`, ...kinds, ...unsettled];
   }
   const change = e.corrected_change_pct === null ? "" : ` (treatment ${e.corrected_change_pct < 0 ? "" : "+"}${e.corrected_change_pct.toFixed(1)}% relative; ship at -${e.plan.shipDropPct}% or better, names no worse)`;
   return [
     `Avoid-list draw (per model call): first questions ${int(a.first)} control, ${int(b.first)} treatment; corrective retries ${num1(a.corrected_pct)} and ${num1(b.corrected_pct)} per 100${change}; ` +
       `fizzles ${int(a.fizzle)} and ${int(b.fizzle)}.${e.enabled ? "" : " It is switched off now (AVOID_DRAW.enabled in server/game/arm.ts)."}`,
     ...kinds,
+    ...unsettled,
   ];
 }
 
-/** The proof-of-work draw: challenges and solutions by bits since its first day, the gap, and the rule; nothing before. */
+/**
+ * The proof-of-work draw: challenges and solutions by bits since its first day (the funnel, every
+ * day), then the decision on the plan's school days alone, and the rule; nothing before.
+ */
 function powDrawLines(c: Checkin): string[] {
   const e = c.pow_draw;
   if (e.from === null) return [];
   const p = e.plan;
-  const g = e.difference;
+  const d = e.decision;
+  const bits = (rows: typeof e.bits) => rows.map((x) => `${x.bits} bits ${int(x.issued)} issued, ${int(x.redeemed)} redeemed (${share(x.redeemed_pct)})`).join("; ");
+  const gap = (g: typeof e.difference) => (g ? `; fewest bits minus most ${points(g.diff)} points (95% interval ${points(g.low)} to ${points(g.high)})` : "");
   return [
-    `Proof-of-work draw since ${md(e.from)} (browsers): ${e.bits.map((x) => `${x.bits} bits ${int(x.issued)} issued, ${int(x.redeemed)} redeemed (${share(x.redeemed_pct)})`).join("; ")}` +
-      `${g ? `; fewest bits minus most ${points(g.diff)} points (95% interval ${points(g.low)} to ${points(g.high)})` : ""}.`,
-    `  Rule: ${p.schoolDays} school days from ${md(p.from)}; kill if the interval's upper end is under +${p.killHighPoints} points, or if new records per network rise in the low arm.`,
+    `Proof-of-work draw since ${md(e.from)} (browsers, every day: the funnel, not the decision): ${bits(e.bits)}${gap(e.difference)}.`,
+    d.days.length === 0 || d.bits.length === 0
+      ? `  Decision: no school day from ${md(p.from)} counted yet.`
+      : `  Decision, ${d.days.length} of ${p.schoolDays} school days from ${md(p.from)} (through ${md(d.days.at(-1)!)}): ${bits(d.bits)}${gap(d.difference)}.`,
+    `  Rule: ${p.schoolDays} school days from ${md(p.from)}; kill if the decision's interval's upper end is under +${p.killHighPoints} points, or if new records per network rise in the low arm.`,
   ];
 }
 

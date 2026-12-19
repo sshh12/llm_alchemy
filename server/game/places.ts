@@ -16,9 +16,15 @@
 //   - place_nets(day, net, mixing, new, school_dev, last_at): for each network that is either
 //     side of a glue player that day and had players combining on it: how many combined there,
 //     how many of those were new that day (no earlier day of play), how many were glue players,
-//     and the latest event among them.
+//     and the latest event among them (only where two or more combined: one player's last event
+//     is not kept).
 // Keyed hashes and counts only: no player id, no device or referrer of anyone, no raw address.
-// Rows are kept PLACE_KEEP_DAYS days; the same sweep deletes older ones.
+// But a pair with n = 1 can be matched back to the one player created on that network who played
+// that day (players.created_ip_hash, player_days), and so tells that player's network of the
+// day, which school.ts clears after two days. So pairs are kept only EDGE_KEEP_DAYS days, as
+// long as the check-in reads them (the networks of the last 7 local days are joined through
+// them), and the privacy page says so. place_nets rows are kept PLACE_KEEP_DAYS days (the
+// check-in's usual days). The same sweep deletes older ones.
 //
 // ONCE A DAY. A meta row places:captured:<day> is written in the same transaction as the day's
 // rows, so a day is written once even when several instances sweep together; it later holds
@@ -31,8 +37,14 @@ import { q, t, withTx } from "../db.ts";
 
 export const PLACES_OFF_KEY = "places:off";
 export const capturedKey = (day: string): string => `places:captured:${day}`;
-/** Rows of place_edges and place_nets (and their meta rows) are kept this many days. */
+/** Rows of place_nets (and the meta rows) are kept this many days. */
 export const PLACE_KEEP_DAYS = 35;
+/**
+ * Rows of place_edges are kept this many days: the check-in joins the networks of the 7 local
+ * days up to the last complete one (at most two days behind UTC), so it reads pairs back to 8
+ * days before today, and one day more is slack.
+ */
+export const EDGE_KEEP_DAYS = 9;
 /** US school hours in UTC: a glue player's last event of the day falls in [from, to). */
 export const SCHOOL_HOURS_UTC = { from: 12, to: 22 } as const;
 /** Most player_days rows one capture reads (a school day had about 600 combining players in 2026-12). */
@@ -99,7 +111,7 @@ export const netsSql = (): string =>
      UNION SELECT home FROM m WHERE glue AND home IS NOT NULL
    )
    INSERT INTO ${t("place_nets")} (day, net, mixing, new, school_dev, last_at)
-   SELECT $1::DATE, m.net, count(*), count(*) FILTER (WHERE m.new), count(*) FILTER (WHERE m.glue), max(m.last_at)
+   SELECT $1::DATE, m.net, count(*), count(*) FILTER (WHERE m.new), count(*) FILTER (WHERE m.glue), CASE WHEN count(*) >= 2 THEN max(m.last_at) END
      FROM m WHERE m.net IN (SELECT net FROM g)
     GROUP BY m.net
    ON CONFLICT DO NOTHING
@@ -143,10 +155,10 @@ async function captureDay(day: string): Promise<boolean> {
   });
 }
 
-/** Delete rows older than PLACE_KEEP_DAYS, in bounded statements on each table's day prefix. */
+/** Delete pairs older than EDGE_KEEP_DAYS and other rows older than PLACE_KEEP_DAYS, in bounded statements on each table's day prefix. */
 async function prune(today: string): Promise<void> {
   const cutoff = addDays(today, -PLACE_KEEP_DAYS);
-  await q(`DELETE FROM ${t("place_edges")} WHERE day < $1::DATE LIMIT ${DELETE_BATCH}`, [cutoff]);
+  await q(`DELETE FROM ${t("place_edges")} WHERE day < $1::DATE LIMIT ${DELETE_BATCH}`, [addDays(today, -EDGE_KEEP_DAYS)]);
   await q(`DELETE FROM ${t("place_nets")} WHERE day < $1::DATE LIMIT ${DELETE_BATCH}`, [cutoff]);
   await q(`DELETE FROM ${t("meta")} WHERE key >= $1 AND key < $2 LIMIT ${DELETE_BATCH}`, [capturedKey(""), capturedKey(cutoff)]);
 }

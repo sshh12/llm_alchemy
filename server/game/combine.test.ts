@@ -627,7 +627,9 @@ describe("a new recipe's stats", () => {
       return { avoid: call[2], avoidFirst: call[6] };
     };
 
+    const shipped = { ...AVOID_DRAW };
     beforeEach(() => {
+      AVOID_DRAW.enabled = true; // these tests read the draw while it runs; it ships switched off
       smaller = [LAKE];
       const plain = m.db.getMockImplementation()!;
       m.db.mockImplementation(async (sql: string, params: unknown[]) =>
@@ -635,8 +637,7 @@ describe("a new recipe's stats", () => {
       );
     });
     afterEach(() => {
-      AVOID_DRAW.enabled = true;
-      AVOID_DRAW.share = 0.5;
+      Object.assign(AVOID_DRAW, shipped);
     });
 
     it("draws only for a call with an avoid list, and only while switched on", () => {

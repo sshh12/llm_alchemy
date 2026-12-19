@@ -14,7 +14,7 @@ import { challengeStats, dailyChallenge, resolveDay } from "./challenges.ts";
 import { toElementDTO, toLibraryEntry } from "./dto.ts";
 import { forgetsFor, noteForgetful } from "./forgetful.ts";
 import { jarFor } from "./jar.ts";
-import { keepFor } from "./keep.ts";
+import { keepFor, keepOffered } from "./keep.ts";
 import {
   claimLegacyPlayer,
   countFirsts,
@@ -243,8 +243,10 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     // After the response: the daily stat for a load that showed the chip, and the lazy sweep of
     // old networks (about 1 load in 50 runs it). Neither ever throws.
     if (school) afterResponse(context, bumpStat("school:shown"));
-    // "Keep": a page load reached by a bookmark made from its card (entry 'kept'), in a day's total.
-    if (body.hint?.entry === "kept") afterResponse(context, bumpStat("keep:kept"));
+    // "Keep": a page load reached by a bookmark made from its card (entry 'kept'), in a day's
+    // total. Only in the treatment arm: the control arm never sees the card, so a 'kept' load
+    // there is a link copied from someone's address bar while their card was open.
+    if (body.hint?.entry === "kept" && keepOffered(player.public_id)) afterResponse(context, bumpStat("keep:kept"));
     afterResponse(context, sweepOldNets());
   }
   // After the response too: the network-day and the daily stat of a player told its network

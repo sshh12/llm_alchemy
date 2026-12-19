@@ -7,7 +7,8 @@
 //                       load is recorded with the entry "kept" (state/game.ts classifyEntry).
 //   Android, Windows,   the install toast: at 30 elements, when the browser has offered to
 //   Mac                 install the game (beforeinstallprompt), "Put Infinite Alchemy on your
-//                       home screen" with an Add button that opens the browser's own dialog.
+//                       home screen" ("on this computer" on Windows and Mac) with an Add
+//                       button that opens the browser's own dialog.
 //   iPad, iPhone,       nothing (Safari has no install dialog to open).
 //   anything else
 // Each offer comes once per player on this browser. The control arm gets nothing, and so does a
@@ -24,7 +25,10 @@ import { KEYS, readJSON, writeJSON } from "./storage.ts";
 export const KEEP_COPY = {
   cardTitle: "Keep your lab one key away",
   cardText: "Press Ctrl + D to bookmark it. Next time, open the bookmark.",
+  /** The toast on an Android phone or tablet. */
   offerText: "Put Infinite Alchemy on your home screen",
+  /** The toast on a Windows or Mac computer, where an installed app goes on the desktop, Start menu or Dock. */
+  offerTextComputer: "Put Infinite Alchemy on this computer",
   offerAction: "Add",
   close: "Close",
   /** The tab's title while the card is open: what a bookmark made then is called. */
@@ -61,6 +65,11 @@ export function thisDevice(): KeepDevice {
   } catch {
     return "none";
   }
+}
+
+/** The install toast's line for this browser: "home screen" on Android, "this computer" on Windows and Mac. */
+export function keepOfferText(ua: string = typeof navigator !== "undefined" ? navigator.userAgent : ""): string {
+  return classifyUserAgent(ua) === "android" ? KEEP_COPY.offerText : KEEP_COPY.offerTextComputer;
 }
 
 // ------------------------------------------------------------------ is it due
@@ -140,15 +149,35 @@ export function withoutKeepParam(href: string): string | null {
 /** Whether a page's query string says it was opened from a bookmark made from the card. */
 export const isKeptSearch = (search: string): boolean => new URLSearchParams(search).get(KEEP_PARAM) === "1";
 
+/**
+ * Whether a page load counts as opened from the card's bookmark: its query has b=1 and it is
+ * not a reload. While the card is open the address itself carries ?b=1, so a reload then (F5,
+ * or Ctrl + R pressed for Ctrl + D) would otherwise count. `navType` is the type of the
+ * page's navigation entry ("navigate", "reload", "back_forward"), undefined when unknown.
+ * A link copied from the address bar while the card was open still counts, so `kept` is an
+ * upper bound on bookmark returns.
+ */
+export const isKeptLoad = (search: string, navType: string | undefined): boolean => navType !== "reload" && isKeptSearch(search);
+
+/** The type of this page's navigation ("navigate", "reload", ...), when the browser says. */
+function navigationType(): string | undefined {
+  try {
+    return (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type;
+  } catch {
+    return undefined;
+  }
+}
+
 let kept = false;
 
 /**
- * At startup (main.tsx, before anything renders): note whether this page was opened with ?b=1,
- * and take the parameter out of the address bar, so a bookmark or link made later is plain.
+ * At startup (main.tsx, before anything renders): note whether this page was opened with ?b=1
+ * (and is not a reload: isKeptLoad), and take the parameter out of the address bar, so a
+ * bookmark or link made later is plain.
  */
 export function captureKeptEntry(): void {
   try {
-    kept = isKeptSearch(location.search);
+    kept = isKeptLoad(location.search, navigationType());
     const plain = withoutKeepParam(location.href);
     if (plain !== null) history.replaceState(history.state, "", plain);
   } catch {

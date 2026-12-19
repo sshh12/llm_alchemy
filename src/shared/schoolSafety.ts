@@ -187,6 +187,8 @@ export const ALLOWED: ReadonlySet<string> = new Set(
  * elsewhere: War, Apocalypse, Zombie, Wine, Beer, Poison, Prison and Satan stay, as do history
  * names like Fascism, Dictator and Holocaust Museum. Each entry is a decision about one name: add
  * one only when it is clearly wrong for a primary-school classroom, and never by a pattern.
+ * "Weed" is not on it: on production it is a garden weed (🌿, Earth + Dandelion, an ingredient of
+ * Seaweed, Garden, Flower and Grass), and Cannabis Oil covers the drug.
  */
 export const NAME_DENY: ReadonlySet<string> = new Set(
   [
@@ -200,14 +202,24 @@ export const NAME_DENY: ReadonlySet<string> = new Set(
     // Crimes and weapons against people.
     "Hostage", "Terrorist", "Bioweapon", "Biological Weapon", "Chemical Weapon", "Poison Gas",
     // Drugs and tobacco. Plain alcohol nouns (Beer, Wine) are allowed by the owner's rule.
-    "Cannabis Oil", "Synthetic Drug", "Weed", "Methamphetamine", "Drug Cartel", "Cigarette Butt",
+    "Cannabis Oil", "Synthetic Drug", "Methamphetamine", "Drug Cartel", "Cigarette Butt",
     // Sex and the body, for an under-13 classroom.
     "Lubricant", "Seduction", "Lingerie", "Condom", "Penis", "Vagina", "Orgasm", "Pornography",
   ].map((n) => foldKey(nameKey(n))),
 );
 
-/** Whether `name` is on NAME_DENY: never given, and hidden from every lab and every list that shows elements. */
-export const isNameDenied = (name: string): boolean => NAME_DENY.has(foldKey(nameKey(name)));
+/**
+ * The forms of a folded name that are read as that name: itself, without a leading "the", and
+ * each of those without a plural "s" or "es" ("The Holocaust", "Nazis", "Hostages"). Still one
+ * name each, not a pattern: "Nazi Flags" is "nazi flag", which is not on the list.
+ */
+function nameForms(key: string): string[] {
+  const bare = key.startsWith("the ") ? key.slice(4) : key;
+  return [key, bare].flatMap((k) => [k, ...(k.endsWith("es") ? [k.slice(0, -2)] : []), ...(k.endsWith("s") ? [k.slice(0, -1)] : [])]);
+}
+
+/** Whether `name` is on NAME_DENY (also as "the ..." or a plural): never given, and hidden from every lab and every list that shows elements. */
+export const isNameDenied = (name: string): boolean => nameForms(foldKey(nameKey(name))).some((form) => NAME_DENY.has(form));
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const termSource = (term: string) => escape(term).replace(/[ -]/g, "[\\s-]+");
