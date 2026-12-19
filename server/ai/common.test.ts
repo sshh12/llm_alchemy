@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type AvoidResult, NAME_DENIED, ruleViolations, sanitizeDescription, sanitizeEmoji, validateProposal } from "./common.ts";
-import { ALREADY_OWNED, buildCombineInput, buildCombineRetry, buildImagePrompt, buildImagePromptFromHint, genericImageHint } from "./prompts.ts";
+import { type AvoidResult, NAME_DENIED, correctionKind, ruleViolations, sanitizeDescription, sanitizeEmoji, validateProposal } from "./common.ts";
+import { ALREADY_OWNED, AVOID_FIRST_MAX, buildCombineInput, buildCombineRetry, buildImagePrompt, buildImagePromptFromHint, genericImageHint } from "./prompts.ts";
 
 const ok = (raw: unknown, ingredients = ["Fire", "Water"]) => {
   const r = validateProposal(raw, ingredients);
@@ -132,6 +132,77 @@ describe("prompts", () => {
     expect(both).toMatch(/hype.*; the player already has that; give the next most natural result$/);
     expect(buildCombineRetry([both], input)).toBe(ordinary(both));
     expect(buildCombineRetry([ALREADY_OWNED, "not a thing"], input)).toBe(ordinary(`${ALREADY_OWNED}; not a thing`));
+  });
+});
+
+describe("the avoid names in the first question", () => {
+  const LINE = (names: string) =>
+    `\nFrom the game's checker: smaller mixes of these already make ${names}, so those are rejected. The result must need every ingredient.`;
+
+  it("adds one line naming them, in the plain words of the corrective retry", () => {
+    expect(buildCombineInput(["Water", "Fire"], ["Steam", "Lake"])).toBe(`["Fire","Water"]${LINE('["Lake","Steam"]')}`);
+    // After the count line of a repeat, and the same message for any order of either list.
+    expect(buildCombineInput(["Fire", "Fire", "Water"], ["Lava", "Steam"])).toBe(`["Fire","Fire","Water"]\nRepeated: "Fire" x2${LINE('["Lava","Steam"]')}`);
+    expect(buildCombineInput(["Water", "Fire", "Fire"], ["Steam", "Lava"])).toBe(buildCombineInput(["Fire", "Fire", "Water"], ["Lava", "Steam"]));
+  });
+
+  it("is the message as before without names", () => {
+    expect(buildCombineInput(["Water", "Fire"], [])).toBe('["Fire","Water"]');
+    expect(buildCombineInput(["Water", "Fire"])).toBe('["Fire","Water"]');
+  });
+
+  it("cleans the names like ingredients, quotes them as JSON and names each once", () => {
+    expect(buildCombineInput(["Water", "Fire"], ["Ste\u200bam", "steam", 'Say "hi"'])).toBe(`["Fire","Water"]${LINE('["Say \\"hi\\"","steam"]')}`);
+  });
+
+  it("sends at most AVOID_FIRST_MAX (20) of a long list", () => {
+    expect(AVOID_FIRST_MAX).toBe(20);
+    const many = Array.from({ length: 30 }, (_, i) => `Thing ${String(i).padStart(2, "0")}`);
+    const sent = JSON.parse(buildCombineInput(["Water", "Fire"], many).split("already make ")[1]!.split(", so those")[0]!) as string[];
+    expect(sent).toEqual(many.slice(0, 20));
+  });
+});
+
+describe("correction kinds (llm:corrected:<kind>)", () => {
+  const names = ["Fire", "Water"];
+  const steam = { name: "Steam", emoji: "♨️", description: "Hot vapor.", notable: false };
+  const kindOf = (raw: unknown, avoid: AvoidResult[] = [], ings = names) => {
+    const r = validateProposal(raw, ings, avoid);
+    return r.ok ? "ok" : correctionKind(r.reason);
+  };
+
+  it("names the rule each refused answer broke, from the validator's own reasons", () => {
+    expect(kindOf(steam, [{ key: "steam", because: "that is what Fire + Fire already makes" }])).toBe("subset_collision");
+    expect(kindOf(steam, [{ key: "steam", because: ALREADY_OWNED }])).toBe("owned");
+    expect(kindOf({ ...steam, name: "Fire" })).toBe("ingredient");
+    expect(kindOf({ ...steam, name: "Flames" })).toBe("ingredient"); // a synonym
+    expect(kindOf({ ...steam, name: "Waters" })).toBe("ingredient"); // pluralized
+    expect(kindOf({ ...steam, name: "Fire Water" })).toBe("ingredient_words");
+    expect(kindOf({ ...steam, name: "Dragon" }, [], ["A very long name about a dragon", "Fire"])).toBe("ingredient_words");
+    expect(kindOf({ ...steam, name: "Earth" }, [], ["Mud", "Sun"])).toBe("starter");
+    expect(kindOf({ ...steam, name: "Mega Steam" })).toBe("pattern");
+    expect(kindOf({ ...steam, name: "Double Flag" }, [], ["Flag", "Flag"])).toBe("pattern");
+    expect(kindOf({ ...steam, name: "Steamzilla" })).toBe("pattern");
+    expect(kindOf({ ...steam, name: "A really very long name of far too many words" })).toBe("name");
+    expect(kindOf({ ...steam, notable: true, famous_fit: "forbidden" })).toBe("forbidden");
+    expect(kindOf({ ...steam, name: "Gas Chamber" })).toBe("denied"); // NAME_DENY
+    expect(correctionKind(`"Gas Chamber": ${NAME_DENIED}`)).toBe("denied");
+    expect(kindOf("Steam")).toBe("not_json");
+    expect(kindOf(steam)).toBe("ok");
+  });
+
+  it("names the model call's own reasons for an answer asked again as it was", () => {
+    expect(correctionKind("the answer was empty")).toBe("empty");
+    expect(correctionKind("the answer was incomplete (max_output_tokens)")).toBe("truncation");
+    expect(correctionKind("the answer was incomplete (content_filter)")).toBe("refusal");
+    expect(correctionKind("no answer")).toBe("other");
+  });
+
+  it("counts an answer that broke several rules once, an avoid-list collision first", () => {
+    const both = validateProposal({ ...steam, name: "Mega Steam" }, names, [{ key: "mega steam", because: "that is what Fire + Fire already makes" }]);
+    expect(both.ok ? "" : both.reason).toMatch(/hype.*already makes/);
+    expect(both.ok ? "" : correctionKind(both.reason)).toBe("subset_collision");
+    expect(correctionKind("the name just glues ingredient words together; no hype or size prefixes")).toBe("ingredient_words");
   });
 });
 

@@ -28,6 +28,7 @@ import {
   proposeElement,
   scoreElements,
   type AvoidResult,
+  type CombineReport,
   type CombineRun,
   type ElementProposal,
 } from "../ai/index.ts";
@@ -36,7 +37,7 @@ import { safetyId } from "../crypto.ts";
 import { BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
 import { BUDGETS, LIMITS, bumpStat, enforce, hit, statKey } from "../ratelimit.ts";
 import { playerForClaims, sessionClaims } from "../session.ts";
-import { NEVER_EMPTY, armOf } from "./arm.ts";
+import { AVOID_DRAW, NEVER_EMPTY, armOf, drawArm, type Arm } from "./arm.ts";
 import { completeTiers, isTodayTarget, resolveDay, type TierCompletions } from "./challenges.ts";
 import { ELEMENT_COLS, isElementId, sortIds, toElementDTO, type ElementRow, STEPS_MAX } from "./dto.ts";
 import { countActivity } from "./players.ts";
@@ -376,10 +377,10 @@ async function resultsToAvoid(key: string[], owned: ElementRow[]): Promise<Avoid
   try {
     // CockroachDB rejects `array IN (array, ...)` (and rewrites OR'd array equalities into it),
     // so look each key up separately; every branch is a unique-index point lookup.
-    const rows = await q<{ ingredient_ids: string[]; name_key: string }>(
+    const rows = await q<{ ingredient_ids: string[]; name_key: string; name: string }>(
       subs
         .map(
-          (_, i) => `(SELECT r.ingredient_ids, e.name_key
+          (_, i) => `(SELECT r.ingredient_ids, e.name_key, e.name
                FROM ${t("recipes")} r JOIN ${t("elements")} e ON e.id = r.result_id
               WHERE r.ingredient_ids = $${i + 1}::INT8[] AND r.status = 'active')`,
         )
@@ -390,6 +391,7 @@ async function resultsToAvoid(key: string[], owned: ElementRow[]): Promise<Avoid
     return rows.map((r) => ({
       key: r.name_key,
       because: `that is what ${r.ingredient_ids.map(nameOf).join(" + ")} already makes`,
+      name: r.name,
     }));
   } catch (e) {
     console.warn("[combine] avoid lookup failed", (e as Error).message);
@@ -564,11 +566,25 @@ async function neverEmpty(
 }
 
 /**
+ * The avoid-list draw's arm for one model call (AVOID_DRAW in ./arm.ts): drawn afresh for each
+ * call whose avoid list is not empty, undefined when it is empty or the draw is off.
+ */
+export function avoidArm(avoid: AvoidResult[], random: () => number = Math.random): Arm | undefined {
+  return AVOID_DRAW.enabled && avoid.length > 0 ? drawArm(AVOID_DRAW.share, random) : undefined;
+}
+
+/**
  * Ask the model what a new combination makes and store the answer. Daily stats, besides
  * "fizzle:<reason>": "llm:hedged", "llm:hedge_won", "llm:retried", "llm:late" and "llm:corrected"
- * (what the model call reported, server/ai/llm.ts CombineEvent) and "llm:fail:<kind>"
- * (AiFailureKind) when it gave no usable answer in time. An ordinary fast answer counts nothing:
- * budget.llm counts the first call of each combination. "llm:hedged" and "llm:retried" each
+ * (what the model call reported, server/ai/llm.ts CombineEvent), "llm:corrected:<kind>" with
+ * each "llm:corrected" (the rule the corrected answer broke, CorrectionKind in
+ * server/ai/common.ts, so the kinds add up to "llm:corrected") and "llm:fail:<kind>"
+ * (AiFailureKind) when it gave no usable answer in time. The avoid-list draw (avoidArm) adds,
+ * for a call with an avoid list, "llm:avoid:first:<arm>", and with it
+ * "llm:avoid:corrected:<arm>" when the first answer got a corrective retry and
+ * "llm:avoid:fizzle:<arm>" when the combine fizzled; a new recipe from such a call logs one
+ * "[combine] avoid-draw arm=<arm>" line with the ingredient names and the result's name. An
+ * ordinary fast answer counts nothing else: budget.llm counts the first call of each combination. "llm:hedged" and "llm:retried" each
  * count one more call that it does not, to the fallback model (FALLBACK_MODEL, at several times
  * the price of a main call), and "llm:corrected" one more, to the model that answered the first
  * question (the main model, or the fallback model when that one answered). The model call is
@@ -590,21 +606,33 @@ async function invent(playerId: string, ip: string, key: string[], owned: Elemen
   const stats: string[] = [];
   /** Bump the stats gathered so far (and `more`), each once; bumpStat never throws. */
   const count = (...more: string[]) => Promise.all([...stats.splice(0), ...more].map((name) => bumpStat(name)));
+  let arm: Arm | undefined;
   try {
     const avoid = await resultsToAvoid(key, owned);
+    arm = avoidArm(avoid);
+    if (arm) stats.push(`llm:avoid:first:${arm}`);
+    const report: CombineReport = (event, kind) => {
+      stats.push(`llm:${event}`);
+      if (event === "corrected") {
+        if (kind) stats.push(`llm:corrected:${kind}`);
+        if (arm) stats.push(`llm:avoid:corrected:${arm}`);
+      }
+    };
     const run: CombineRun = { started: Date.now() };
-    const answer = await proposeElement(names, safetyId(playerId), avoid, (event) => stats.push(`llm:${event}`), run, fallbackUnderMax);
+    const answer = await proposeElement(names, safetyId(playerId), avoid, report, run, fallbackUnderMax, arm === "treatment");
     const proposal = reask ? await neverEmpty(playerId, names, avoid, answer, run, stats) : answer;
     const counted = count(); // alongside the store, so it adds no round trip
     try {
-      return await storeInvention(playerId, key, proposal, candidateCost(owned));
+      const outcome = await storeInvention(playerId, key, proposal, candidateCost(owned));
+      if (arm && outcome.recipeNew) console.info(`[combine] avoid-draw arm=${arm}`, `${names.join(" + ")} = ${outcome.result.name}`);
+      return outcome;
     } finally {
       await counted;
     }
   } catch (e) {
     if (e instanceof Fizzled) {
       console.info("[combine] fizzled", e.reason);
-      await count(`fizzle:${fizzleKind(e.reason)}`);
+      await count(`fizzle:${fizzleKind(e.reason)}`, ...(arm ? [`llm:avoid:fizzle:${arm}`] : []));
       throw errors.fizzled();
     }
     if (e instanceof AiUnavailable) {

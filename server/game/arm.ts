@@ -1,5 +1,6 @@
 // Which arm of a player-randomized experiment a player is in: a pure function of the public id,
 // so the server and the check-in's SQL (scripts/analytics/checkin.ts) agree and nothing is stored.
+// Also the switch of the one per-call draw (AVOID_DRAW), whose arm is drawn for each model call.
 
 /**
  * "Never empty-handed" (server/game/combine.ts, neverEmpty): a never-tried mix that answers with
@@ -61,7 +62,32 @@ export const SAVE_LAB = { enabled: true, digit: 28 };
  */
 export const NIGHT_JAR = { enabled: true, digit: 33 };
 
+/**
+ * The avoid-list draw (server/game/combine.ts invent; server/ai/llm.ts combine's `avoidFirst`):
+ * does naming the avoid list in the first model question cut the corrective retries? Drawn
+ * afresh for each model call of a new mix whose avoid list is not empty (what smaller mixes of
+ * its ingredients already make), never by player, so it takes no digit of the public id: with
+ * probability `share` the call is in treatment and its first question names those results
+ * (buildCombineInput in server/ai/prompts.ts), otherwise in control and it does not. Calls with
+ * an empty list are in neither arm and count nothing. Off: no first question names them and no
+ * stat is written.
+ *
+ * Daily stats, per arm (control | treatment): "llm:avoid:first:<arm>" (a first question was
+ * asked in that arm), "llm:avoid:corrected:<arm>" (its answer got a corrective retry) and
+ * "llm:avoid:fizzle:<arm>" (the combine fizzled), plus one "[combine] avoid-draw arm=<arm>" log
+ * line per new recipe with the ingredient and result names, for the 200-name read. It changes
+ * both arms of every player experiment alike. The read and the decision are in
+ * .analytics/CHECKIN.md; removing it means this flag, the `avoidFirst` path, the stats and the
+ * check-in line, in one change.
+ */
+export const AVOID_DRAW = { enabled: true, share: 0.5 };
+
 export type Arm = "control" | "treatment";
+
+/** One call's arm in a per-call draw: treatment with probability `share` (`random` in [0, 1)). */
+export function drawArm(share: number, random: () => number = Math.random): Arm {
+  return random() < share ? "treatment" : "control";
+}
 
 /**
  * Treatment when the hex digit at 0-based index `digit` of the public id (the UUID string, with

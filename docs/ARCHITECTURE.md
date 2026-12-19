@@ -227,6 +227,31 @@ or that has failed, is rescued by one call to another model (`ask` in `server/ai
   answers in about 1.5 s. A failure of that one call is the combine's failure.
 - **At most four calls per combine**: the first, its fallback, the corrective retry, its
   fallback. A second ask (below) adds its own question.
+- **The avoid-list draw** (a per-call experiment, **switched on** from the deploy that added it,
+  December 2026: `AVOID_DRAW = { enabled: true, share: 0.5 }` in `server/game/arm.ts`; the read
+  and the decision are in `.analytics/CHECKIN.md`). A new mix's avoid list holds what smaller
+  mixes of its ingredients already make (`resultsToAvoid` in `server/game/combine.ts`: A + A
+  and B + B for a pair, every smaller part of 3 or 4). Until this draw it was used only to
+  check the answer afterwards, and the first question never named it, although 93-95% of pair
+  mixes have one; an answer on it is refused and corrected, at one more call and about 1.3 s
+  for the child (a third to a half of fizzles are such collisions). Now each model call whose
+  avoid list is not empty is drawn afresh, 50/50 and never by player (`avoidArm`,
+  `drawArm`), so it takes no digit of the public id: in the treatment half the first question
+  carries one more line naming those results in the plain words of the corrective retry
+  (`buildCombineInput` in `server/ai/prompts.ts`: `From the game's checker: smaller mixes of
+  these already make ["Lake","Steam"], so those are rejected. The result must need every
+  ingredient.`); in the control half it does not. The names are each element's display name,
+  cleaned like ingredients, without repeats, sorted, and at most 20 (`AVOID_FIRST_MAX`; the
+  retry has no cap of its own, and a list never has more than 10 today). The fallback call of
+  that question is the same request, so it carries the same arm, and the question repeated in
+  the corrective retry keeps the line. A call with an empty list is in neither arm. The
+  system prompt is unchanged, so the control half's prompt and the prompt cache are as
+  before. A second ask (below) sends no first question and is not drawn. It changes both arms
+  of every player experiment alike. Stats per arm (`llm:avoid:*`, below) and one
+  `[combine] avoid-draw arm=<arm>` info line per new recipe with the ingredient and result
+  names (`Water + Earth = Mud`), so 200 names an arm can be read from the function log.
+  Answers become permanent recipes for everyone, which is why the names are read. Off: no
+  first question names the list and no `llm:avoid:*` stat is written.
 - **The daily ceiling on fallback calls.** A UTC day starts at most 12,000 of them
   (`FALLBACK_DAILY_MAX` in `server/game/combine.ts`): the calls that the daily stats
   `llm:hedged` and `llm:retried` count, one each (below). At about $0.0005 a call that is
@@ -345,6 +370,28 @@ check-in's cost line gives all of these calls and what they add beside its total
 UTC day 2026-12-15 they counted the identical second call of that time, so the check-in reads
 them as fallback calls from 2026-12-16 (`FALLBACK_FROM`). The stats `third` and `third_won`
 exist for 2026-12-15 alone, and nothing writes them, or `uncached`, any more.
+
+Why an answer was corrected (from the deploy that added the avoid-list draw, December 2026):
+with each `llm:corrected`, one `llm:corrected:<kind>`, so the kinds add up to `corrected`
+(`CorrectionKind` and `correctionKind` in `server/ai/common.ts`, read from the reason the
+validator gave). Kinds: `subset_collision` (a result on the avoid list), `denied` (a name on
+`NAME_DENY`, see "Names a teacher would object to"), `owned` (written by
+no path today: only a second ask refuses an owned answer, and it counts nothing),
+`ingredient` (an ingredient, an ingredient pluralized or a synonym), `ingredient_words`
+(ingredient words glued together, or a word copied out of a long ingredient), `starter`,
+`pattern` (counted, hype, number-word or trendy-suffix names), `name` (`checkName`: too long,
+too many words, characters, repetition), `forbidden` (a forbidden candidate given as
+notable), `not_json`, `empty`, `truncation` and `refusal` (the last three asked again as
+they were) and `other`. An answer that broke several rules counts once, under the first kind
+of that list, so an avoid-list collision is always `subset_collision`. Before that deploy no
+stat or log line held the reason of an answer that was corrected and then accepted.
+
+The avoid-list draw (above) adds, only for a call whose avoid list is not empty:
+`llm:avoid:first:<arm>` (a first question was asked in that arm), `llm:avoid:corrected:<arm>`
+(its answer got a corrective retry; a subset of `llm:corrected`) and `llm:avoid:fizzle:<arm>`
+(the combine fizzled, a subset of `fizzle:*`), with `<arm>` = `control` | `treatment`. The
+corrective-retry share of an arm is `llm:avoid:corrected:<arm>` / `llm:avoid:first:<arm>`.
+A failed call counts its `first` and no fizzle.
 
 ### Boot (`bootGame`, `src/app/state/game.ts`)
 
@@ -1817,6 +1864,15 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     classmate's lab) that is played again later, and nothing clears the flag. Player metrics
     exclude both, plus internal players; the school count leaves both out too.
   - Already there: `discoveries.discovered_at` (new elements), `challenge_completions`, `elements.discovered_by`.
+  - Model-call corrections and the avoid-list draw (daily stats in `counters`, `stat:<name>:<UTC
+    day index>`, written by `invent` in `server/game/combine.ts`; see "The model call"):
+    `llm:corrected:<kind>` (why a first answer got its corrective retry; the kinds add up to
+    `llm:corrected`), and per arm of the per-call draw `llm:avoid:first:<arm>`,
+    `llm:avoid:corrected:<arm>` and `llm:avoid:fizzle:<arm>`, plus the log line
+    `[combine] avoid-draw arm=<arm>` (ingredient names = result name) for the 200-name read.
+    About calls, not players: nothing about who asked is recorded. The read: corrective
+    retries per first ask, treatment against control, and the names of each arm. The
+    check-in line for them is to come; the rule is in `.analytics/CHECKIN.md`.
 - **Google Analytics 4** (property `377917905`, stream `G-PYCZGBX322`, production host only,
   `src/app/lib/analytics.ts`). `user_id` = `players.public_id` (random UUID) and the user
   property `legacy_player`, both set right after bootstrap, so a GA export joins to the DB.

@@ -192,13 +192,39 @@ export function cleanIngredient(s: string): string {
 }
 
 /**
+ * The most avoid names the first question carries (buildCombineInput's `avoidNames`). The
+ * corrective retry has no cap of its own (it names the one result it refused), so this is 20.
+ * The avoid list of a pair holds at most 2 names and that of 4 ingredients at most 10, so it is
+ * a guard against a long list, not a cut of an ordinary one.
+ */
+export const AVOID_FIRST_MAX = 20;
+
+/**
  * The user turn: a JSON array of ingredient names (sorted case-insensitively, so every drag
  * order yields a byte-identical message), plus a count line when an ingredient repeats.
+ *
+ * `avoidNames` (the avoid-list draw, AVOID_DRAW in server/game/arm.ts): results that smaller
+ * mixes of these ingredients already make. When there are any, one more line names them, in
+ * the plain words of the corrective retry (the game's checker, "already makes", "the result
+ * must need every ingredient"), so the model can steer clear of them in its first answer. The
+ * system prompt is not changed for it: it would change the control half's prompt and its
+ * cache too. Cleaned like the
+ * ingredients, without repeats, sorted the same way (the message stays byte-identical for a
+ * given list) and at most AVOID_FIRST_MAX of them.
  */
-export function buildCombineInput(ingredientNames: string[]): string {
-  const c = ingredientNames
-    .map(cleanIngredient)
-    .sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" }) || (a < b ? -1 : a > b ? 1 : 0));
+export function buildCombineInput(ingredientNames: string[], avoidNames: string[] = []): string {
+  const message = ingredientsMessage(ingredientNames);
+  const avoid = sortNames([...new Map(avoidNames.map(cleanIngredient).map((x) => [x.toLowerCase(), x])).values()]).slice(0, AVOID_FIRST_MAX);
+  return avoid.length ? `${message}\nFrom the game's checker: smaller mixes of these already make ${JSON.stringify(avoid)}, so those are rejected. The result must need every ingredient.` : message;
+}
+
+/** Case-insensitive order, ties broken by code point, so the same names always give the same order. */
+function sortNames(names: string[]): string[] {
+  return names.sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" }) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function ingredientsMessage(ingredientNames: string[]): string {
+  const c = sortNames(ingredientNames.map(cleanIngredient));
   const counts = new Map<string, { label: string; n: number }>();
   for (const x of c) {
     const k = x.toLowerCase();

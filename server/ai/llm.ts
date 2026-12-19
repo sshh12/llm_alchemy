@@ -7,8 +7,17 @@
 import OpenAI from "openai";
 import type { ResponseCreateParamsNonStreaming, ResponseInputItem } from "openai/resources/responses/responses";
 import { env } from "../env.ts";
-import { AiUnavailable, Fizzled, validateProposal, type AiFailureKind, type AvoidResult, type ElementProposal } from "./common.ts";
-import { COMBINE_FEWSHOT, COMBINE_SCHEMA, COMBINE_SYSTEM_PROMPT, buildCombineInput, buildCombineRetry } from "./prompts.ts";
+import {
+  AiUnavailable,
+  Fizzled,
+  correctionKind,
+  validateProposal,
+  type AiFailureKind,
+  type AvoidResult,
+  type CorrectionKind,
+  type ElementProposal,
+} from "./common.ts";
+import { ALREADY_OWNED, COMBINE_FEWSHOT, COMBINE_SCHEMA, COMBINE_SYSTEM_PROMPT, buildCombineInput, buildCombineRetry } from "./prompts.ts";
 
 export const COMBINE_MODEL = "gpt-6-luna";
 /**
@@ -78,6 +87,13 @@ const GATE_MS = 300;
  * model call the llm budget does not count).
  */
 export type CombineEvent = "hedged" | "hedge_won" | "retried" | "late" | "corrected";
+
+/**
+ * How combine() tells its caller about an event: "corrected" comes with the CorrectionKind of
+ * the answer it corrects (./common.ts correctionKind; the daily stats llm:corrected:<kind>), every
+ * other event without one.
+ */
+export type CombineReport = (event: CombineEvent, kind?: CorrectionKind) => void;
 
 /**
  * A caller's say on fallback calls (combine's `mayFallback`): asked each time a rescue call to
@@ -156,7 +172,7 @@ function failureKind(e: unknown): AiFailureKind {
 function ask(
   body: ResponseCreateParamsNonStreaming,
   started: number,
-  report: (event: CombineEvent) => void,
+  report: CombineReport,
   rescue = true,
   mayFallback?: FallbackGate,
 ): Promise<{ res: OpenAI.Responses.Response; fallback: boolean }> {
@@ -280,20 +296,28 @@ function ask(
  * FALLBACK_MODEL is not asked about. Without it every rescue call is made.
  *
  * `report` hears about fallback calls (hedges and retries), late answers and the corrective retry
- * ("corrected" once, whichever model gets it; CombineEvent); an ordinary fast answer reports
- * nothing. `run` is given only to ask the same combination a second time (CombineRun).
+ * ("corrected" once, whichever model gets it, with the CorrectionKind of the answer it corrects;
+ * CombineEvent, CombineReport); an ordinary fast answer reports nothing. `run` is given only to
+ * ask the same combination a second time (CombineRun).
+ *
+ * `avoidFirst` (the treatment half of the avoid-list draw, AVOID_DRAW in server/game/arm.ts):
+ * the first question also names the results on `avoid` that smaller mixes already make
+ * (buildCombineInput), not only the check afterwards. Its fallback call is the same request,
+ * so it carries the names too, and so does the question repeated in the corrective retry. A
+ * second ask (`run` with an answer) sends no first question, so it changes nothing there.
  */
 export async function combine(
   ingredientNames: string[],
   safetyIdentifier: string,
   avoid: AvoidResult[] = [],
-  report: (event: CombineEvent) => void = () => {},
+  report: CombineReport = () => {},
   run: CombineRun = { started: Date.now() },
   mayFallback?: FallbackGate,
+  avoidFirst = false,
 ): Promise<ElementProposal> {
   const { started } = run;
   const elapsed = () => Date.now() - started;
-  const userMessage = buildCombineInput(ingredientNames);
+  const userMessage = buildCombineInput(ingredientNames, avoidFirst ? avoidNames(avoid) : []);
   let input: ResponseInputItem[] = [...COMBINE_FEWSHOT, { role: "user", content: userMessage }];
   let reason = "no answer";
   /** The answer being corrected came from FALLBACK_MODEL: its corrective retry goes there alone. */
@@ -350,9 +374,17 @@ export async function combine(
       console.warn("[llm] no time for a corrective retry", reason, `${elapsed()}ms`);
       throw new AiUnavailable("combine ran out of time for a corrective retry", { kind: "late_invalid" });
     }
-    report("corrected"); // reached on the first attempt only, so once per combine()
+    report("corrected", correctionKind(reason)); // reached on the first attempt only, so once per combine()
     // An empty or cut-off answer is asked again as-is; an invalid one gets feedback.
     if (text) input = [...input, { role: "assistant", content: text }, { role: "user", content: buildCombineRetry([reason], userMessage) }];
   }
   throw new Fizzled(reason);
+}
+
+/**
+ * The names a first question may carry from `avoid`: results smaller mixes already make. An
+ * answer the player owns (ALREADY_OWNED, a second ask's) broke no rule and is left out.
+ */
+export function avoidNames(avoid: AvoidResult[]): string[] {
+  return avoid.filter((a) => a.because !== ALREADY_OWNED).map((a) => a.name ?? a.key);
 }

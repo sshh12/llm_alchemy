@@ -6,8 +6,8 @@ import { AiUnavailable, Fizzled, NAME_DENIED, type ElementProposal, type ScoreOu
 import { HEDGE_AFTER_MS } from "../ai/llm.ts";
 import { BUDGETS } from "../ratelimit.ts";
 import { encodeSession, type PlayerRow } from "../session.ts";
-import { NEVER_EMPTY } from "./arm.ts";
-import { CombineSchema, FALLBACK_DAILY_MAX, combineElements, fizzleKind, resolveElement, scoreDiscovery } from "./combine.ts";
+import { AVOID_DRAW, NEVER_EMPTY } from "./arm.ts";
+import { CombineSchema, FALLBACK_DAILY_MAX, avoidArm, combineElements, fizzleKind, resolveElement, scoreDiscovery } from "./combine.ts";
 
 const m = vi.hoisted(() => ({
   /** Every limit and budget passes; the calls show what a request was charged. */
@@ -609,6 +609,136 @@ describe("a new recipe's stats", () => {
     m.withTx.mockRejectedValue(new Fizzled('"Rain Forest" is quarantined'));
     await expect(invent()).rejects.toMatchObject({ code: "fizzled" });
     expect(stats()).toEqual(["fizzle:quarantined_collision", "llm:late"]);
+  });
+
+  describe("the avoid-list draw", () => {
+    type Reporter = (event: string, kind?: string) => void;
+    /** What Water + Water already makes: the avoid list of Water + Earth. */
+    const LAKE = { ingredient_ids: ["1", "1"], name_key: "lake", name: "Lake" };
+    let smaller: (typeof LAKE)[];
+    const drawLines = () =>
+      vi
+        .mocked(console.info)
+        .mock.calls.filter((c) => String(c[0]).startsWith("[combine] avoid-draw"))
+        .map((c) => `${c[0]} ${c[1]}`);
+    /** proposeElement's avoid list and avoidFirst (its seventh argument) on its first call. */
+    const asked = () => {
+      const call = m.proposeElement.mock.calls[0]!;
+      return { avoid: call[2], avoidFirst: call[6] };
+    };
+
+    beforeEach(() => {
+      smaller = [LAKE];
+      const plain = m.db.getMockImplementation()!;
+      m.db.mockImplementation(async (sql: string, params: unknown[]) =>
+        /SELECT r\.ingredient_ids, e\.name_key, e\.name/.test(sql) ? smaller : plain(sql, params),
+      );
+    });
+    afterEach(() => {
+      AVOID_DRAW.enabled = true;
+      AVOID_DRAW.share = 0.5;
+    });
+
+    it("draws only for a call with an avoid list, and only while switched on", () => {
+      const avoid = [{ key: "lake", because: "that is what Water + Water already makes", name: "Lake" }];
+      expect(avoidArm(avoid, () => 0.2)).toBe("treatment");
+      expect(avoidArm(avoid, () => 0.7)).toBe("control");
+      expect(avoidArm([], () => 0.2)).toBeUndefined();
+      AVOID_DRAW.enabled = false;
+      expect(avoidArm(avoid, () => 0.2)).toBeUndefined();
+    });
+
+    it("asks the treatment half with the avoid names in the first question, counts the ask, and logs the new recipe", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.2);
+      expect((await invent()).status).toBe(200);
+      expect(asked()).toEqual({ avoid: [{ key: "lake", because: "that is what Water + Water already makes", name: "Lake" }], avoidFirst: true });
+      expect(stats()).toEqual(["llm:avoid:first:treatment"]);
+      expect(drawLines()).toEqual(["[combine] avoid-draw arm=treatment Water + Earth = Rain Forest"]);
+    });
+
+    it("asks the control half without them, with the same counts and log line under its own arm", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.7);
+      expect((await invent()).status).toBe(200);
+      expect(asked().avoidFirst).toBe(false);
+      expect(stats()).toEqual(["llm:avoid:first:control"]);
+      expect(drawLines()).toEqual(["[combine] avoid-draw arm=control Water + Earth = Rain Forest"]);
+    });
+
+    it("draws again for every call, not once for the player", async () => {
+      vi.spyOn(Math, "random").mockReturnValueOnce(0.2).mockReturnValueOnce(0.7).mockReturnValueOnce(0.1);
+      for (let i = 0; i < 3; i++) expect((await invent()).status).toBe(200);
+      expect(m.proposeElement.mock.calls.map((c) => c[6])).toEqual([true, false, true]);
+      expect(drawLines().map((l) => l.split(" ")[2])).toEqual(["arm=treatment", "arm=control", "arm=treatment"]);
+    });
+
+    it("counts a corrective retry by its reason, and by arm", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.7);
+      m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Reporter) => {
+        report("corrected", "subset_collision");
+        return proposal;
+      });
+      expect((await invent()).status).toBe(200);
+      expect(stats()).toEqual(["llm:avoid:corrected:control", "llm:avoid:first:control", "llm:corrected", "llm:corrected:subset_collision"]);
+    });
+
+    it("counts a fizzle by arm, and logs no recipe", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.2);
+      m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Reporter) => {
+        report("corrected", "subset_collision");
+        throw new Fizzled("that is what Water + Water already makes; the result must need every ingredient");
+      });
+      await expect(invent()).rejects.toMatchObject({ code: "fizzled" });
+      expect(stats()).toEqual([
+        "fizzle:subset_collision",
+        "llm:avoid:corrected:treatment",
+        "llm:avoid:first:treatment",
+        "llm:avoid:fizzle:treatment",
+        "llm:corrected",
+        "llm:corrected:subset_collision",
+      ]);
+      expect(drawLines()).toEqual([]);
+    });
+
+    it("counts a failed call's first ask, but no fizzle", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.2);
+      m.proposeElement.mockRejectedValue(new AiUnavailable("combine request failed", { kind: "timeout" }));
+      await expect(invent()).rejects.toMatchObject({ code: "ai_unavailable" });
+      expect(stats()).toEqual(["llm:avoid:first:treatment", "llm:fail:timeout"]);
+    });
+
+    it("logs no line when another request stored the recipe first", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.2);
+      m.withTx.mockResolvedValue({ result: row({ status: "active" }), recipeNew: false, firstEver: false, discoveredAt: null });
+      expect((await invent()).status).toBe(200);
+      expect(stats()).toEqual(["llm:avoid:first:treatment"]);
+      expect(drawLines()).toEqual([]);
+    });
+
+    it("leaves a call with no avoid list out of both arms, and still counts its correction's reason", async () => {
+      smaller = [];
+      m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Reporter) => {
+        report("corrected", "ingredient");
+        return proposal;
+      });
+      expect((await invent()).status).toBe(200);
+      expect(asked()).toEqual({ avoid: [], avoidFirst: false });
+      expect(stats()).toEqual(["llm:corrected", "llm:corrected:ingredient"]);
+      expect(drawLines()).toEqual([]);
+    });
+
+    it("is inert while switched off: no draw, no avoid names in the first question, no arm stat or line", async () => {
+      AVOID_DRAW.enabled = false;
+      const random = vi.spyOn(Math, "random").mockReturnValue(0.2);
+      m.proposeElement.mockImplementation(async (_names: string[], _sid: string, _avoid: unknown, report: Reporter) => {
+        report("corrected", "subset_collision");
+        return proposal;
+      });
+      expect((await invent()).status).toBe(200);
+      expect(random).not.toHaveBeenCalled();
+      expect(asked().avoidFirst).toBe(false);
+      expect(stats()).toEqual(["llm:corrected", "llm:corrected:subset_collision"]);
+      expect(drawLines()).toEqual([]);
+    });
   });
 
   describe("the daily ceiling on fallback calls", () => {
