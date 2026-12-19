@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AVOID_DRAW, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf, drawArm } from "./arm.ts";
+import { AVOID_DRAW, KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf, drawArm } from "./arm.ts";
 
 /** A public id whose hex digit at 0-based index 30 is `d`, every other digit `rest`. */
 const idWith = (d: string, rest = "0") => {
@@ -44,6 +44,38 @@ describe("armOf", () => {
     expect(arms).toEqual(Array.from({ length: 16 }, (_, i) => (i % 2 ? "treatment" : "control")));
     // In SQL the same digit is substr(public_id::STRING, 34, 1): SQL counts from 1.
     expect(tenth.substring(33, 34)).toBe(tenth.charAt(NIGHT_JAR.digit));
+  });
+
+  it("keep ships switched on, on the digit at index 31, apart from the other three and from the UUID's fixed places", () => {
+    expect(KEEP_DOOR).toEqual({ enabled: true, digit: 31 });
+    expect(new Set([KEEP_DOOR.digit, NIGHT_JAR.digit, SAVE_LAB.digit, NEVER_EMPTY.digit]).size).toBe(4);
+    // Hyphens (8, 13, 18, 23) and the version digit (14) are the same in every id.
+    expect([8, 13, 14, 18, 23]).not.toContain(KEEP_DOOR.digit);
+  });
+
+  it("the digit at index 31 is the eighth of the last group, read on its own", () => {
+    const eighth = "00000000-0000-4000-8000-000000010000";
+    expect(eighth.charAt(KEEP_DOOR.digit)).toBe("1");
+    expect(armOf(eighth, KEEP_DOOR.digit)).toBe("treatment");
+    for (const other of [NIGHT_JAR, SAVE_LAB, NEVER_EMPTY]) expect(armOf(eighth, other.digit)).toBe("control");
+    // Odd at the other experiments' digits (28, 30, 33) only: control for keep.
+    expect(armOf("00000000-0000-4000-8000-000010100100", KEEP_DOOR.digit)).toBe("control");
+    const arms = [..."0123456789abcdef"].map((d) => armOf(eighth.slice(0, 31) + d + eighth.slice(32), KEEP_DOOR.digit));
+    expect(arms).toEqual(Array.from({ length: 16 }, (_, i) => (i % 2 ? "treatment" : "control")));
+    // In SQL the same digit is substr(public_id::STRING, 32, 1): SQL counts from 1.
+    expect(eighth.substring(31, 32)).toBe(eighth.charAt(KEEP_DOOR.digit));
+  });
+
+  it("splits keep about evenly too, and apart from the other three", () => {
+    const ids = Array.from({ length: 4_000 }, () => crypto.randomUUID());
+    const keep = ids.filter((id) => armOf(id, KEEP_DOOR.digit) === "treatment");
+    expect(keep.length).toBeGreaterThan(1_800); // 2,000 expected, SD 32
+    expect(keep.length).toBeLessThan(2_200);
+    for (const other of [NIGHT_JAR, SAVE_LAB, NEVER_EMPTY]) {
+      const both = keep.filter((id) => armOf(id, other.digit) === "treatment").length;
+      expect(both).toBeGreaterThan(850); // 1,000 expected, SD 27
+      expect(both).toBeLessThan(1_150);
+    }
   });
 
   it("is treatment exactly when the hex digit at the index is odd", () => {

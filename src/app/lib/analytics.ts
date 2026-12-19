@@ -43,7 +43,16 @@ type EventName =
   // The Night Jar (lib/nightJar.ts), treatment arm only: action = shown (the jar was on the
   // workbench, once per browser session) | set (an element was planted) | refused (nothing can
   // grow from the element offered) | open (a ready jar was opened). Never an element name.
-  | "jar";
+  | "jar"
+  // "Keep" (lib/keep.ts), treatment arm only, no params unless named. keep_card_shown: the
+  // Chromebook card came up (once per player). keep_card_ctrl_d: Ctrl + D (or Cmd + D) was
+  // pressed while it was open (once per card). install_offer_shown: the install toast came up
+  // (once per player). install_offer_accepted: its Add button was pressed; outcome = accepted |
+  // dismissed | failed (what the browser's dialog came to).
+  | "keep_card_shown"
+  | "keep_card_ctrl_d"
+  | "install_offer_shown"
+  | "install_offer_accepted";
 
 export type EventParams = Record<string, string | number | boolean>;
 

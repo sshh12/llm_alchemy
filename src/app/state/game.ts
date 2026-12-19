@@ -1,7 +1,7 @@
 // Server-backed game state: the element catalog this client knows about, the player's
 // library, stats, today's challenge, history, the "fresh from the lab" feed, where "Not
-// saved" stands for this player and browser (lib/saveLab.ts), and the Night Jar when the
-// server sends one (lib/nightJar.ts).
+// saved" stands for this player and browser (lib/saveLab.ts), the Night Jar when the
+// server sends one (lib/nightJar.ts), and whether "Keep" may make its offer (lib/keep.ts).
 // Elements are normalized by id so art updates touch exactly one record.
 import { create } from "zustand";
 import { identify, track } from "../lib/analytics.ts";
@@ -28,6 +28,7 @@ import { localDay } from "../../shared/dates.ts";
 import { ApiFailure, bootstrap, newBootTrace, refreshBootstrap, type FailureCode } from "../lib/api.ts";
 import { markLegacyImported, readLegacy, type LegacyState } from "../lib/legacy.ts";
 import { WIDE_QUERY } from "../lib/hooks.ts";
+import { keptEntry } from "../lib/keep.ts";
 import { jarFrom, jarShows } from "../lib/nightJar.ts";
 import { markLabSaved, NO_SAVE_LAB, saveLabActive, saveLabAtBoot, saveLabAtRefresh, type SaveLabState } from "../lib/saveLab.ts";
 import { KEYS, readJSON } from "../lib/storage.ts";
@@ -76,6 +77,11 @@ export interface GameState {
    * `saveLab` whether this computer will still have the lab tomorrow.
    */
   jar: JarState | null;
+  /**
+   * "Keep" (lib/keep.ts): the latest bootstrap response carried `keep` (the treatment arm, not
+   * created on a flagged network-day), so this page may make the offer its device gets.
+   */
+  keep: boolean;
 }
 
 const EMPTY_STATS: Stats = { known: 0, mine: 0, firsts: 0, challengesCompleted: 0, streak: { current: 0, best: 0 } };
@@ -96,6 +102,7 @@ export const useGame = create<GameState>(() => ({
   school: null,
   saveLab: NO_SAVE_LAB,
   jar: null,
+  keep: false,
 }));
 
 const ART_RANK: Record<ElementDTO["art"], number> = { missing: 0, blocked: 1, ready: 2 };
@@ -122,7 +129,7 @@ function matches(query: string): boolean {
 }
 
 /** Running as an installed app (iOS home-screen apps also set navigator.standalone). */
-function isStandalone(): boolean {
+export function isStandalone(): boolean {
   try {
     return matches("(display-mode: standalone)") || (navigator as Navigator & { standalone?: boolean }).standalone === true;
   } catch {
@@ -162,8 +169,13 @@ const PAGE_REFERRER = (() => {
 const SEARCH_HOST =
   /^(?:www\.)?google\.[a-z.]{2,7}$|^com\.google\.android\.googlequicksearchbox$|(?:^|\.)bing\.com$|(?:^|\.)duckduckgo\.com$|(?:^|\.)search\.yahoo\.[a-z.]{2,7}$|^(?:www\.)?ecosia\.org$|(?:^|\.)yandex\.[a-z.]{2,7}$|^(?:www\.|m\.)?baidu\.com$|^search\.brave\.com$|^(?:www\.)?startpage\.com$|^(?:www\.)?qwant\.com$|^(?:search\.|m\.search\.)?naver\.com$|^(?:www\.)?kagi\.com$/i;
 
-/** How this page load was reached (BootEntry), from its referrer; never the URL itself. */
-export function classifyEntry(referrer: string, standalone: boolean): BootEntry {
+/**
+ * How this page load was reached (BootEntry), from its referrer; never the URL itself. `kept`:
+ * the address carried ?b=1, the mark of a bookmark made while the "Keep" card was open
+ * (lib/keep.ts keptEntry); it wins over everything, as a bookmark opens with no referrer.
+ */
+export function classifyEntry(referrer: string, standalone: boolean, kept = false): BootEntry {
+  if (kept) return "kept";
   if (standalone) return "standalone";
   if (!referrer) return "direct";
   let host: string;
@@ -182,7 +194,8 @@ function online(): boolean | undefined {
   return typeof navigator !== "undefined" ? navigator.onLine : undefined;
 }
 
-function bootHint(): BootstrapHint {
+/** The client hints of this page load's bootstrap. Exported for tests. */
+export function bootHint(): BootstrapHint {
   const standalone = isStandalone();
   let touch = false;
   try {
@@ -190,7 +203,7 @@ function bootHint(): BootstrapHint {
   } catch {
     // no navigator
   }
-  return { touch, standalone, entry: classifyEntry(PAGE_REFERRER, standalone) };
+  return { touch, standalone, entry: classifyEntry(PAGE_REFERRER, standalone, keptEntry()) };
 }
 
 // ------------------------------------------------------------------ boot
@@ -321,6 +334,7 @@ function applyBootstrap(res: BootstrapResponse, legacy: LegacyState | null, day:
     school: res.school ?? null,
     saveLab: saveLabAtBoot(res),
     jar,
+    keep: res.keep === true,
   });
   identify(res.player.id, { legacy: res.player.legacy });
   return legacyWelcome;
@@ -429,6 +443,7 @@ async function foldRefresh(): Promise<RefreshAdded | null> {
         school: res.school ?? null,
         saveLab: saveLabAtRefresh(cur.saveLab, res),
         jar,
+        keep: res.keep === true,
       };
     });
     return folded;

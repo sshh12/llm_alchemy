@@ -16,6 +16,9 @@
 //   ?fake=jar-ready  the same player with Steam planted yesterday: the jar is ready to open
 //   ?fake=jar-24   a 24-element player with a jar: the next discovery is the 25th, where the
 //                  jar appears with its line on the goal toast
+//   ?fake=keep     brand-new player in the "Keep" treatment arm: on a Chromebook the card at the
+//                  15th discovery, elsewhere the install toast at 30 elements if the browser
+//                  offers an install (lib/keep.ts)
 //   ?fake=slow     combines and custom sorts take ~2.5 s (pending crucible, "Weighing…")
 //   ?fake=errors   some combines fail (rate_limited / fizzled / budget_exhausted), and custom
 //                  sorts rotate: 1st rate_limited (8 s), 2nd ai_unavailable, 3rd
@@ -292,6 +295,7 @@ function bootstrap(_req: BootstrapRequest): Response {
     ...(SCHOOL ? { school: SCHOOL } : {}),
     ...(SAVE_LAB ? { saveLab: SAVE_LAB } : {}),
     ...(JAR_ON ? { jar: jarState() } : {}),
+    ...(mode === "keep" ? { keep: true as const } : {}),
   };
   return json(res);
 }
@@ -422,6 +426,7 @@ function player(action: PlayerAction): Response {
     return json({ ok: true, action: "school", players: SCHOOL.players, discoveries: 212, firsts: 9, elements } satisfies PlayerResponse);
   }
   if (action.action === "jar-set" || action.action === "jar-open") return jar(action);
+  if (action.action === "keep") return mode === "keep" ? json({ ok: true, action: "keep" } satisfies PlayerResponse) : fail("not_found", 404);
   return /^\d+\.\d+\.[A-Za-z0-9_-]{22}$/.test(action.code) ? json({ ok: true, action: "redeem" } satisfies PlayerResponse) : fail("bad_request", 400);
 }
 

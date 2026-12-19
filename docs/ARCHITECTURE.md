@@ -151,11 +151,11 @@ All ids are INT8 and travel as decimal strings (they exceed JS safe integers).
 
 | Endpoint | Function | Notes |
 |---|---|---|
-| `POST /api/bootstrap` | `bootstrap.mts` | Session + library + stats + today's challenge + history + recent, plus `school` on a school network (see "Your school today"), `saveLab` while that experiment runs (see "Not saved") and `jar` for the treatment arm of the Night Jar (see "The Night Jar"). Creates the player (PoW-gated) or adopts a legacy player. One call per page load (plus one automatic retry, and a silent refresh when a tab resumes on a new day: `refresh: true`, counted as no load; see "Boot"). Optional `hint` (client signals, see "Analytics"). |
+| `POST /api/bootstrap` | `bootstrap.mts` | Session + library + stats + today's challenge + history + recent, plus `school` on a school network (see "Your school today"), `saveLab` while that experiment runs (see "Not saved"), `jar` for the treatment arm of the Night Jar (see "The Night Jar") and `keep` for the treatment arm of "Keep" (see "Keep"). Creates the player (PoW-gated) or adopts a legacy player. One call per page load (plus one automatic retry, and a silent refresh when a tab resumes on a new day: `refresh: true`, counted as no load; see "Boot"). Optional `hint` (client signals, see "Analytics"). |
 | `POST /api/combine` | `combine.mts` | Platform rate rule #1: 300 a minute per IP. Ownership-checked. A new recipe asks the model (see "The model call"). |
 | `POST /api/image` | `image.mts` | Platform rate rule #2: 60 a minute per IP. Lazily generates art (sync, ≤ ~25 s) under a DB lease. |
 | `GET /img/:id/:key.webp` | `img.mts` | Serves Blobs bytes with `Cache-Control: public, max-age=31536000, immutable` and `Netlify-CDN-Cache-Control: public, durable, max-age=31536000, immutable`. |
-| `POST /api/player` | `player.mts` | `reset`, `transfer-code`, `redeem`, `lab-key`, `redeem-key` (see "Sessions & identity"), `school` (see "Your school today"), and `jar-set` and `jar-open` (see "The Night Jar"). |
+| `POST /api/player` | `player.mts` | `reset`, `transfer-code`, `redeem`, `lab-key`, `redeem-key` (see "Sessions & identity"), `school` (see "Your school today"), `jar-set` and `jar-open` (see "The Night Jar"), and `keep` (see "Keep"). |
 | `POST /api/sort` | `sort.mts` | No platform rule (both are used). Ownership-checked; names from the DB; app limits + `JEV_DAILY_CAP`. Combine piggybacks `sortScore` for a new discovery. See "Custom sort". |
 | `POST /api/report` | `report.mts` | `{id, reason?}` → `{ok: true}`. "Report this element" (details menu). Session required. Any active element can be reported (the feed and the "Your school today" wall show elements the player does not have), and so can anything in the player's library whatever its status and a target of a challenge that is "today" somewhere; any other id is 403 ("That element can't be reported."). `report.player` 20/day; `INSERT … ON CONFLICT DO NOTHING` into `element_reports`. |
 
@@ -631,7 +631,8 @@ A failed call counts its `first` and no fizzle.
    key opened a lab on a browser that was not already in it; a try that opened nothing),
    `school:shown` / `school:opened` (see "Your school today"), `save:flagged` (a new player
    was told that its network forgets; see "Not saved"), `jar:set` / `jar:refused` /
-   `jar:opened` / `jar:short` (see "The Night Jar") and, only while never empty-handed is
+   `jar:opened` / `jar:short` (see "The Night Jar"), `keep:card` / `keep:ctrl_d` /
+   `keep:offer` / `keep:installed` / `keep:kept` (see "Keep") and, only while never empty-handed is
    on, `neh:reask` / `neh:converted` / `neh:new` / `neh:kept` (see "The model call"). The
    PoW issue count finishes after the 401 is sent (`context.waitUntil`) and the redemption
    count runs in parallel with the player-budget charge, so neither adds a round trip.
@@ -1608,6 +1609,85 @@ shows), `JAR_GROWS` (3) and `jarReady(setDay, today)` (any later local day, with
   later day. It has no countdown, streak or reminder, and it waits as long as it takes." Only
   the treatment arm has a jar, so it says "some".
 
+## Keep (`server/game/keep.ts`, `src/app/lib/keep.ts`)
+
+About four in ten Chromebook children who came from a search engine on their first day come
+back the next day through a search again: there is no door of their own yet. A child who has
+one (an installed icon) starts 83% of later days from it. "Keep" tests whether a standing
+door, offered once, causes return. It is an experiment on its own digit, tested alone:
+`KEEP_DOOR = { enabled: true, digit: 31 }` in `server/game/arm.ts` (the eighth hex digit of
+the last group; never empty-handed holds 30, "Not saved" 28, the Night Jar 33). The control
+arm gets nothing.
+
+- **Who.** Bootstrap sends `keep: true` only to the treatment arm, and never to a player
+  created on a network-day flagged by "Not saved" (in either of its arms): that experiment
+  decides on January's cohorts, so its children are shown nothing new. On every load of a
+  treatment player one statement (`keepExcludedSql`: two primary-key reads, the player's
+  `created_ip_hash` and then `forgetful_nets` by its key with the player's UTC day of creation)
+  answers that; a player the request itself creates is left out when the request told it that
+  its network forgets (its network-day's row is written after the response). The control arm
+  runs no query. A failed read sends no `keep` for that load. The client also offers nothing
+  on a browser that was told its computer forgets (`saveLab.forgets`), whatever the server
+  said. The response carries `keep` on a refresh too; the game keeps the latest answer
+  (`GameState.keep`).
+- **Which offer, by device** (`keepDevice`, from `navigator.userAgent` through the same
+  `classifyUserAgent` the server stores as `players.acq_ua_class`, now in `src/shared/ua.ts`):
+  a Chromebook (`chromeos`) gets the card; Android, Windows and a Mac get the install toast; an
+  iPad (Safari calls itself a Mac, but has touch points), an iPhone, Linux and anything else
+  get nothing (Safari has no install dialog to open). An installed app (`display-mode:
+  standalone`) gets nothing.
+- **The card (Chromebook).** Once per player, at the 15th discovery of the player's first local
+  day (the day of `player.createdAt`; discoveries are the library without its starters, so the
+  library holds 20), and never at or after the library's 25th element, which is the Night
+  Jar's moment. A docked card at the bottom right (`features/shell/KeepDock.tsx`,
+  `styles/keep.css`) with "Keep your lab one key away" and "Press Ctrl + D to bookmark it. Next
+  time, open the bookmark.", and Close. It never blocks play (no backdrop, no focus taken,
+  `role="status"`) and goes by itself after 20 seconds. While it is open the address carries
+  `?b=1` (`history.replaceState`, the rest of the query and the fragment kept), the tab title is
+  the short "Infinite Alchemy" (what a bookmark made then is called), and a `keydown` listener
+  counts Ctrl + D or Cmd + D, once per card, without stopping the browser's own bookmark
+  dialog. Closing it puts the address and the title back.
+- **The `kept` entry.** A page load whose address has `b=1` sends the bootstrap hint
+  `entry: "kept"` (`classifyEntry`, ahead of every other value: a bookmark opens with no
+  referrer), and the parameter leaves the address bar at startup (`captureKeptEntry` in
+  `main.tsx`), so a bookmark or link made later is plain. `kept` is one more value of
+  `BOOT_ENTRIES`; the server stores `entry` as passed (`player_days.entry`, the day's first load
+  that sent one), so a reload while the card is open never marks the day it was made on.
+- **The install toast (Android, Windows, Mac).** Chrome-family browsers fire
+  `beforeinstallprompt` when the game can be installed. `watchInstall` (started in `main.tsx`)
+  keeps the event for both arms and never holds it back (no `preventDefault`), so a browser
+  that shows its own install bar shows it as before, in both arms. Once per player, at the first
+  discovery that leaves the library at 30 elements or more while the browser has made its
+  offer, the dock shows "Put Infinite Alchemy on your home screen" with Add and Close, for 15
+  seconds. Add calls the event's `prompt()` straight from the click (the browser needs the
+  gesture); the event works once.
+- **Once per player** is per browser: `ia:keep` in localStorage holds the public ids (never
+  anything else) of the players shown the card and the toast, the newest 20 of each.
+- **Counting.** GA events, treatment arm only: `keep_card_shown`, `keep_card_ctrl_d` (once per
+  card), `install_offer_shown`, `install_offer_accepted` (`outcome` = accepted | dismissed |
+  failed: what the browser's dialog came to). The same moments go to the day's totals through
+  `POST /api/player {action: "keep", event}` (`card`, `ctrl_d`, `offer`, `installed` for an
+  accepted dialog; daily stats `keep:<event>`; 404 outside the treatment arm, limit
+  `keep.player` 10 a day), best-effort and fire-and-forget. Bootstrap counts `keep:kept` for a
+  load with the entry `kept` (not for a refresh), after the response. Nothing about a player is
+  stored beyond the entry value.
+- **Reading it.** The outcome is a later combining day within 7 days of day 0, by arm of digit
+  31, with the players created on flagged network-days left out of both arms; the check-in has
+  no block for it yet. The mechanism bars (`RESULTS.md` of 2026-12-18): Ctrl + D presses per
+  card after about 1,000 shows (go at 15%, stop under 5%); `kept` entries as a share of the
+  treatment arm's return days by day 10 (go at 10%, stop under 3% at day 14); icons per 100
+  toasts by 01-03 (go at 8, stop under 3). Harm stop: -5 points on 300 an arm. What cannot be
+  known before it ships: whether managed Chromebooks show the bookmarks bar.
+- **Switching it off** is `KEEP_DOOR.enabled` and the test that pins it in `arm.test.ts`: no
+  query, no `keep` in any response, 404 for the action, so no page makes an offer.
+  **Removing it** is one change: the flag, `server/game/keep.ts`, the action and the limit
+  `keep.player`, the bootstrap field and the `keep:kept` count, the client's `lib/keep.ts`,
+  `state/keep.ts`, `KeepDock.tsx`, `styles/keep.css`, the two lines in `main.tsx`, the call in
+  `features/workbench/actions.ts`, the four GA events, `ia:keep` and the dev fake's mode. The
+  entry value `kept` stays in `BOOT_ENTRIES`: old rows carry it.
+- **No migration.** It reads `forgetful_nets` (migration 0014) and writes only counters.
+- **The dev fake:** `?fake=keep` is a brand-new player in the treatment arm.
+
 ## Analytics
 
 Two sources, used together. Neither may ever affect gameplay (failures are swallowed/logged).
@@ -1867,7 +1947,8 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     trip): `first_at` / `last_at` = first and latest counted event; `sessions` = 1 + pauses over
     30 minutes; `active_secs` = sum of gaps of at most 5 minutes; `entry` = how the day's first
     bootstrap that sent one was reached (`search` | `direct` | `standalone` | `other`, classified
-    client-side from `document.referrer` at page load, never the URL; NULL on a day that began with
+    client-side from `document.referrer` at page load, never the URL; or `kept`, a page opened
+    from a bookmark made while the "Keep" card was open, whose address carried `?b=1`; NULL on a day that began with
     a combine from a tab left open; a resumed-tab refresh counts nothing). Combines the client answers from
     its recipe cache never reach the server, so `active_secs` runs slightly low. Rows begun before
     0009 have no `first_at` and are skipped by timing analyses. The same upsert writes
@@ -1885,7 +1966,8 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     `public/*.html`) stores `ia:acq` in localStorage on the first page with an external (or no)
     referrer; bootstrap sends it and the server drops anything malformed (never a 400). Shared
     links carry `utm_source=share&utm_medium=social&utm_campaign=share_<surface>` (`shareUrl`).
-  - `players.acq_ua_class`: coarse platform of the creating browser (`server/ua.ts`: bot, chromeos,
+  - `players.acq_ua_class`: coarse platform of the creating browser (`src/shared/ua.ts`, which
+    the client's "Keep" also reads: bot, chromeos,
     android, ios, windows, mac, linux, other, unknown), never the raw User-Agent.
     `players.pow_bits` (migration 0017): the bits of the proof-of-work challenge that created
     the player, 12 or 16 while the proof-of-work draw runs (see "Abuse & cost defenses"); NULL
@@ -1972,6 +2054,13 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     out) | refused (nothing can grow from the element offered) | open (a ready jar was
     opened, whatever it gave). Never an element name. The elements a jar gives fire no
     `combine` and no `discovery`.
+  - `keep_card_shown`, `keep_card_ctrl_d`, `install_offer_shown`, `install_offer_accepted`
+    (see "Keep"), from its treatment arm only. `keep_card_shown` = the Chromebook card came up
+    (once per player on a browser); `keep_card_ctrl_d` = Ctrl + D or Cmd + D was pressed while
+    it was open (once per card); `install_offer_shown` = the install toast came up (once per
+    player on a browser); `install_offer_accepted` = its Add button was pressed, with `outcome`
+    = accepted | dismissed | failed. The daily stats `keep:*` count the same moments on the
+    server, and `keep:kept` the loads reached through a bookmark from the card.
   - `challenge_complete_easy|hard|expert`, `element_combined` and `element_cleared` come from the
     2023 app (replaced 2026-11-06), not this code; they only appear in history.
 - **Feed.** The "fresh from the lab" feed (`recentElements`) lists the 20 newest active elements

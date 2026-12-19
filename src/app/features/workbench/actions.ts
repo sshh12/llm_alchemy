@@ -38,6 +38,7 @@ import {
   type SavedTile,
 } from "../../state/canvas.ts";
 import { customSortForCombine, ingestSortScore } from "../../state/customSort.ts";
+import { keepAfterDiscovery } from "../../state/keep.ts";
 import { applyCombine, applyJar, hideJar, jarActive, openTargetIds, refreshForJar, saveActive, useGame } from "../../state/game.ts";
 import { announce, celebrate, dismissToast, openSheet, showToast, useUi, type ToastAction } from "../../state/ui.ts";
 import { chooseCelebration, takeDayFirst } from "./celebrate.ts";
@@ -382,6 +383,8 @@ function succeedMerge(pendingUid: string, ids: ElementId[], res: CombineResponse
   // The card draws its targets from the challenge on screen: without one it would open empty.
   if (ticked.length > 0 && useGame.getState().challenge) celebrate({ kind: "challenge", tiers: ticked });
   for (const tier of ticked) track("challenge_complete", { tier });
+  // "Keep" (state/keep.ts): a discovery can be the moment of this device's one offer.
+  if (useGame.getState().stats.mine > mineBefore) keepAfterDiscovery(mineBefore);
   if (useGame.getState().day !== localDay()) {
     showToast({
       kind: "info",

@@ -110,9 +110,11 @@ export const ACQ_MAX = { ref: 253, path: 200, utm: 100 } as const;
 
 /**
  * How this page load was reached, from document.referrer at page load (never the URL itself):
- * a known search engine, no referrer, an installed app, or anything else.
+ * a known search engine, no referrer, an installed app, or anything else. One more, from the
+ * address: "kept", a bookmark made while the "Keep" card was open (its URL carries ?b=1;
+ * src/app/lib/keep.ts). The server stores the value as passed (player_days.entry).
  */
-export const BOOT_ENTRIES = ["search", "direct", "standalone", "other"] as const;
+export const BOOT_ENTRIES = ["search", "direct", "standalone", "other", "kept"] as const;
 export type BootEntry = (typeof BOOT_ENTRIES)[number];
 
 /**
@@ -175,6 +177,13 @@ export interface BootstrapResponse {
    * elements, src/shared/jar.ts). Absent for everyone else and on older servers.
    */
   jar?: JarState;
+  /**
+   * "Keep" (server/game/keep.ts, KEEP_DOOR in server/game/arm.ts): present (true) only for a
+   * player in its treatment arm while it runs, and never for a player created on a network-day
+   * flagged by "Not saved". The client then makes its one offer of a door back, by device
+   * (src/app/lib/keep.ts). Absent for everyone else and on older servers: no offer.
+   */
+  keep?: true;
 }
 
 /**
@@ -295,8 +304,20 @@ export type PlayerAction =
   // jar-open: open a jar planted on an earlier local day. Both answer 404 not_found when the
   // player has no jar (the control arm, or the jar is switched off).
   | { action: "jar-set"; id: ElementId; clientDate: string }
-  | { action: "jar-open"; clientDate: string };
+  | { action: "jar-open"; clientDate: string }
+  // "Keep": count one of its moments in the day's totals (KEEP_EVENTS). 404 not_found for a
+  // player outside its treatment arm, and while it is switched off.
+  | { action: "keep"; event: KeepEvent };
 // "reset" answers 403 forbidden for 24 hours after a lab key opened the player.
+
+/**
+ * The moments of "Keep" that the client counts (server/game/keep.ts), one daily stat
+ * "keep:<event>" each: card (the Chromebook card was shown), ctrl_d (Ctrl + D or Cmd + D pressed
+ * while it was open, once per card), offer (the install toast was shown), installed (its "Add"
+ * button's dialog was accepted). Nothing about the player is stored.
+ */
+export const KEEP_EVENTS = ["card", "ctrl_d", "offer", "installed"] as const;
+export type KeepEvent = (typeof KEEP_EVENTS)[number];
 
 /**
  * The Night Jar (server/game/jar.ts; NIGHT_JAR in server/game/arm.ts; src/shared/jar.ts). Empty
@@ -321,7 +342,8 @@ export type PlayerResponse =
   | { ok: true; action: "jar-set"; jar: JarState; granted: LibraryEntry[] }
   // `granted`: up to JAR_GROWS new elements, now in the library (fewer when the world has no more
   // to give from that element). The jar is empty again.
-  | { ok: true; action: "jar-open"; jar: JarState; granted: LibraryEntry[] };
+  | { ok: true; action: "jar-open"; jar: JarState; granted: LibraryEntry[] }
+  | { ok: true; action: "keep" };
 
 /** An element on the school wall, and whether the requesting player already has it. */
 export interface SchoolElement extends ElementDTO {

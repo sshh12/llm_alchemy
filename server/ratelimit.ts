@@ -158,6 +158,8 @@ export const LIMITS = {
   schoolPlayer: rule("school.player", 60, HOUR),
   /** Both Night Jar actions together (server/game/jar.ts). */
   jarPlayer: rule("jar.player", 20, HOUR),
+  /** The "Keep" counters (server/game/keep.ts): a player sends at most a handful, ever. */
+  keepPlayer: rule("keep.player", 10, DAY),
 } satisfies Record<string, Limit>;
 
 /** Global budgets, read lazily so env overrides apply. Subject is always "all". */

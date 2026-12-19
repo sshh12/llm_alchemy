@@ -1,8 +1,8 @@
 // POST /api/player: reset progress, issue a transfer code or a lab key, or redeem one on another
-// device; the "Your school today" wall; and the two Night Jar actions.
+// device; the "Your school today" wall; the two Night Jar actions; and the "Keep" counters.
 import type { Context } from "@netlify/functions";
 import { z } from "zod";
-import type { PlayerResponse } from "../../src/shared/api.ts";
+import { KEEP_EVENTS, type PlayerResponse } from "../../src/shared/api.ts";
 import { JAR_GROWS } from "../../src/shared/jar.ts";
 import { q, t, withTx } from "../db.ts";
 import { ApiError, BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
@@ -20,6 +20,7 @@ import {
 import { resolveDay } from "./challenges.ts";
 import { isElementId } from "./dto.ts";
 import { jarOffered, noJar, openJar, setJar } from "./jar.ts";
+import { keepOffered, noKeep } from "./keep.ts";
 import { ownedAmong, schoolWall, sweepOldNets } from "./school.ts";
 import { RESET_PAUSED_MESSAGE, labKeyFor, redeemLabKey, resetPausedByLabKey } from "./labKey.ts";
 
@@ -34,6 +35,7 @@ export const PlayerActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("school"), clientDate: z.string().max(32) }),
   z.object({ action: z.literal("jar-set"), id: z.string().refine(isElementId, "invalid element id"), clientDate: z.string().max(32) }),
   z.object({ action: z.literal("jar-open"), clientDate: z.string().max(32) }),
+  z.object({ action: z.literal("keep"), event: z.enum(KEEP_EVENTS) }),
 ]);
 
 /**
@@ -195,6 +197,17 @@ export async function playerAction(req: Request, context: Context): Promise<Resp
       const out = await openJar(player.id, resolveDay(body.clientDate));
       await Promise.all([bumpStat("jar:opened"), ...(out.granted.length < JAR_GROWS ? [bumpStat("jar:short")] : [])]);
       return json({ ok: true, action: "jar-open", jar: out.jar, granted: out.granted } satisfies PlayerResponse);
+    }
+    case "keep": {
+      // "Keep" (server/game/keep.ts): one of its moments, added to the day's total. Only the
+      // treatment arm has anything to count: anyone else gets 404 with no limit charged. Nothing
+      // about the player is written. The client sends each moment at most once per card or offer;
+      // the limit only bounds a page that misbehaves.
+      const player = await requirePlayer(req);
+      if (!keepOffered(player.public_id)) throw noKeep();
+      await enforce([{ limit: LIMITS.keepPlayer, subject: player.id }]);
+      await bumpStat(`keep:${body.event}`);
+      return json({ ok: true, action: "keep" } satisfies PlayerResponse);
     }
   }
 }
