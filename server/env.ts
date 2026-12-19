@@ -117,10 +117,12 @@ export const env = {
   /**
    * New-player proof-of-work difficulty (only player creation asks for it). 16 bits is ~0.05 s mean
    * (p90 ~0.14 s) at the ~1M hash/s of a fast machine and several times that on school Chromebooks,
-   * where 18 bits added ~2 s to the first visit.
-   * Lowering it is backward compatible (server/pow.ts checks solutions against the current
-   * value, and an 18-bit solution has 16 zero bits too); raising it rejects in-flight solutions
-   * for up to the 10-minute challenge TTL.
+   * where 18 bits added ~2 s to the first visit (16 bits still took a mean of ~2 s there).
+   * It is the upper value of the proof-of-work draw (server/pow.ts POW_DRAW: each challenge asks
+   * for 12 bits or this, at random), and the draw only runs while this is above 12, so at the
+   * E2E suite's 8 every challenge is 8 bits. The bits are signed into each salt and checked from
+   * there, and only the values handed out now are accepted: changing it sends a fresh challenge
+   * to the solutions in flight at the old value (for up to the 10-minute challenge TTL).
    */
   get powBits() {
     return int("POW_BITS", 16);

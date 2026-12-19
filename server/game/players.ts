@@ -29,6 +29,11 @@ export interface PlayerOrigin {
    * columns, acq_wide and acq_prior_local, keep their old rows and are no longer written.
    */
   touch?: boolean;
+  /**
+   * The bits of the proof-of-work challenge that created the player (server/pow.ts POW_DRAW,
+   * migration 0017): 12 or 16 while the draw runs. Unknown = NULL.
+   */
+  powBits?: number;
 }
 
 /** Postgres undefined_column: a migration this code writes to is not applied yet. */
@@ -36,16 +41,16 @@ const isUndefinedColumn = (e: unknown): boolean => (e as { code?: string } | nul
 
 /** Create a player (with its origin, if known) and give them the starters, in one statement. */
 export async function createPlayer(ipHash: string, origin: PlayerOrigin = {}): Promise<PlayerRow> {
-  const { acq, uaClass, touch } = origin;
-  const params = [ipHash, acq?.ref || null, acq?.path ?? null, acq?.src || null, acq?.med || null, acq?.cmp || null, uaClass ?? null];
-  const insert = (withTouch: boolean) =>
+  const { acq, uaClass, touch, powBits } = origin;
+  const params = [ipHash, acq?.ref || null, acq?.path ?? null, acq?.src || null, acq?.med || null, acq?.cmp || null, uaClass ?? null, touch ?? null];
+  const insert = (withPowBits: boolean) =>
     q1<PlayerRow>(
       `WITH p AS (
          INSERT INTO ${t("players")}
-           (created_ip_hash, last_seen_at, acq_referrer, acq_landing, acq_utm_source, acq_utm_medium, acq_utm_campaign, acq_ua_class${
-             withTouch ? ", acq_touch" : ""
+           (created_ip_hash, last_seen_at, acq_referrer, acq_landing, acq_utm_source, acq_utm_medium, acq_utm_campaign, acq_ua_class, acq_touch${
+             withPowBits ? ", pow_bits" : ""
            })
-         VALUES ($1, now(), $2, $3, $4, $5, $6, $7${withTouch ? ", $8::BOOL" : ""})
+         VALUES ($1, now(), $2, $3, $4, $5, $6, $7, $8::BOOL${withPowBits ? ", $9::INT2" : ""})
          RETURNING ${PLAYER_COLS}
        ), s AS (
          INSERT INTO ${t("discoveries")} (player_id, element_id, source)
@@ -54,14 +59,14 @@ export async function createPlayer(ipHash: string, origin: PlayerOrigin = {}): P
          RETURNING element_id -- CockroachDB requires RETURNING in data-modifying CTEs
        )
        SELECT * FROM p`,
-      withTouch ? [...params, touch ?? null] : params,
+      withPowBits ? [...params, powBits ?? null] : params,
     );
   let row: PlayerRow | undefined;
   try {
     row = await insert(true);
   } catch (e) {
-    // Migration 0009 not applied yet (a deploy that raced it): create the player without the
-    // hint rather than fail. One statement, so the failed attempt left nothing behind.
+    // Migration 0017 not applied yet (a deploy that raced it): create the player without its
+    // proof-of-work bits rather than fail. One statement, so the failed attempt left nothing behind.
     if (!isUndefinedColumn(e)) throw e;
     row = await insert(false);
   }

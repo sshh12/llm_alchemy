@@ -92,18 +92,27 @@ describe("createPlayer", () => {
     m.db.mockResolvedValue([row]);
     await createPlayer("ip", { uaClass: "mac", touch: true });
     const [sql, params] = m.db.mock.calls[0]!;
-    expect(String(sql)).toContain("acq_ua_class, acq_touch)");
+    expect(String(sql)).toContain("acq_ua_class, acq_touch, pow_bits)");
     expect(String(sql)).not.toMatch(/acq_wide|acq_prior_local/);
-    expect((params as unknown[]).slice(6)).toEqual(["mac", true]);
+    expect((params as unknown[]).slice(6)).toEqual(["mac", true, null]);
     await createPlayer("ip", { uaClass: "mac" });
-    expect((m.db.mock.calls[1]![1] as unknown[]).slice(6)).toEqual(["mac", null]); // unknown = NULL
+    expect((m.db.mock.calls[1]![1] as unknown[]).slice(6)).toEqual(["mac", null, null]); // unknown = NULL
   });
 
-  it("creates the player without it before migration 0009", async () => {
-    m.db.mockRejectedValueOnce(undefinedColumn()).mockResolvedValueOnce([row]);
-    expect(await createPlayer("ip", { touch: true })).toBe(row);
-    expect(sqls()[1]).not.toContain("acq_touch");
-    expect((m.db.mock.calls[1]![1] as unknown[]).length).toBe(7);
+  it("stores the bits of the proof-of-work challenge that created the player", async () => {
+    m.db.mockResolvedValue([row]);
+    await createPlayer("ip", { uaClass: "chromeos", powBits: 12 });
+    const [sql, params] = m.db.mock.calls[0]!;
+    expect(String(sql)).toContain("$9::INT2");
+    expect((params as unknown[]).slice(6)).toEqual(["chromeos", null, 12]);
+  });
+
+  it("creates the player without its bits before migration 0017", async () => {
+    m.db.mockRejectedValueOnce(Object.assign(new Error('column "pow_bits" does not exist'), { code: "42703" })).mockResolvedValueOnce([row]);
+    expect(await createPlayer("ip", { touch: true, powBits: 16 })).toBe(row);
+    expect(sqls()[1]).not.toContain("pow_bits");
+    expect(sqls()[1]).toContain("acq_touch");
+    expect((m.db.mock.calls[1]![1] as unknown[]).length).toBe(8);
   });
 
   it("does not hide other failures", async () => {

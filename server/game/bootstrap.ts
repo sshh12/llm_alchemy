@@ -5,7 +5,7 @@ import type { Context } from "@netlify/functions";
 import { z } from "zod";
 import { ACQ_MAX, BOOT_ENTRIES, type BootstrapResponse, type PowSolution } from "../../src/shared/api.ts";
 import { BODY_LIMIT_BOOTSTRAP, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
-import { checkPowSolution, issuePow, recordPowIssued, recordPowRedeemed, verifyPow, type PowCheck } from "../pow.ts";
+import { checkPowSolution, issuePow, recordPowIssued, recordPowRedeemed, saltBits, verifyPow, type PowCheck } from "../pow.ts";
 import { BUDGETS, LIMITS, bumpStat, enforce } from "../ratelimit.ts";
 import { encodeSession, sessionCookie, sessionPlayer, type PlayerRow } from "../session.ts";
 import { classifyUserAgent } from "../ua.ts";
@@ -92,12 +92,15 @@ function afterResponse(context: Context, p: Promise<unknown>): void {
  * global player budget is charged last, so a replayed salt or an over-limit IP never spends it.
  * Every challenge sent and every solution spent is counted (server/pow.ts, the PoW funnel). The
  * issue count finishes after the 401 is sent and the redemption count runs alongside the budget
- * charge, so neither adds a round trip to the boot.
+ * charge, so neither adds a round trip to the boot. Each challenge draws its difficulty (the
+ * proof-of-work draw, server/pow.ts POW_DRAW), and the new player keeps the bits its solved
+ * challenge asked for (players.pow_bits).
  */
 async function createWithPow(pow: PowSolution | undefined, ip: string, origin: PlayerOrigin, context: Context): Promise<PlayerRow> {
   const challenge = (message?: string) => {
-    afterResponse(context, recordPowIssued(origin.uaClass)); // bumpStat never throws
-    return errors.powRequired(issuePow(), message);
+    const issued = issuePow();
+    afterResponse(context, recordPowIssued(origin.uaClass, issued.bits)); // bumpStat never throws
+    return errors.powRequired(issued, message);
   };
   if (!pow) throw challenge();
   const stateless = checkPowSolution(pow);
@@ -108,8 +111,10 @@ async function createWithPow(pow: PowSolution | undefined, ip: string, origin: P
   ]);
   const spent = await verifyPow(pow);
   if (spent !== "ok") throw challenge(POW_MESSAGES[spent]);
-  await Promise.all([enforce([{ limit: BUDGETS.players, subject: "all" }]), recordPowRedeemed(origin.uaClass)]);
-  return createPlayer(ip, origin);
+  // The salt passed the checks above, so its bits are the ones this server signed.
+  const bits = saltBits(pow.salt) ?? undefined;
+  await Promise.all([enforce([{ limit: BUDGETS.players, subject: "all" }]), recordPowRedeemed(origin.uaClass, bits)]);
+  return createPlayer(ip, bits === undefined ? origin : { ...origin, powBits: bits });
 }
 
 export async function bootstrap(req: Request, context: Context): Promise<Response> {
