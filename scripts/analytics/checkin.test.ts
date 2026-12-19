@@ -6,6 +6,7 @@ import { FALLBACK_DAILY_MAX as SERVER_FALLBACK_DAILY_MAX } from "../../server/ga
 import { FALLBACK_CALL_WEIGHT as SERVER_FALLBACK_CALL_WEIGHT, FALLBACK_COUNTED_FROM, imageCapToday } from "../../server/ratelimit.ts";
 import {
   addDays,
+  adjustedGap,
   type ArmDay0,
   armDifference,
   type ArmYield,
@@ -22,17 +23,22 @@ import {
   FALLBACK_DAILY_MAX,
   FALLBACK_FROM,
   fallbackMaxOn,
+  followUpSchoolDays,
   gaDay,
   isSchoolDay,
   jarArms,
   type JarCohortCell,
+  type JarCovariateCell,
   type JarDay0,
   type JarMechanism,
   lastLocalDay,
   lastSchoolDays,
   llmDay,
   median,
+  olsArm,
   NEVER_EMPTY_FROM,
+  NEVER_EMPTY_REVERSAL,
+  NEVER_EMPTY_TO,
   NIGHT_JAR_FROM,
   outside,
   parseDayCounter,
@@ -106,9 +112,13 @@ describe("days and weeks", () => {
     expect(planWeeks("2026-11-12", 4)).toEqual({ reference: [], current: null, so_far: "2026-11-09" });
     // Over the winter break the last school week stays the latest; Thanksgiving week is never a reference.
     expect(planWeeks("2027-01-03", 4)).toEqual({ reference: ["2026-11-09", "2026-11-16", "2026-11-30", "2026-12-07"], current: "2026-12-14", so_far: null });
-    // Martin Luther King Jr. Day: the week in progress starts on its Tuesday.
-    expect(planWeeks("2027-01-18", 2)).toEqual({ reference: ["2026-12-14", "2027-01-04"], current: "2027-01-11", so_far: null });
-    expect(planWeeks("2027-01-20", 2)).toEqual({ reference: ["2026-12-14", "2027-01-04"], current: "2027-01-11", so_far: "2027-01-18" });
+    // Martin Luther King Jr. Day: the week in progress starts on its Tuesday. The first week back
+    // after the winter break runs low and is never a reference week, though it is a full one.
+    expect(planWeeks("2027-01-18", 2)).toEqual({ reference: ["2026-12-07", "2026-12-14"], current: "2027-01-11", so_far: null });
+    expect(planWeeks("2027-01-20", 2)).toEqual({ reference: ["2026-12-07", "2026-12-14"], current: "2027-01-11", so_far: "2027-01-18" });
+    expect(planWeeks("2027-01-10", 4)).toMatchObject({ reference: ["2026-11-16", "2026-11-30", "2026-12-07", "2026-12-14"], current: "2027-01-04" });
+    // The re-baseline of 01-30 reads 01-11 and 01-25 (the MLK week has four school days).
+    expect(planWeeks("2027-01-31", 4).reference).toEqual(["2026-11-30", "2026-12-07", "2026-12-14", "2027-01-11"]);
   });
 });
 
@@ -222,7 +232,9 @@ describe("the page", () => {
       cell("2026-12-07", "direct", "windows", 20, 10, 0),
       cell("2026-12-09", "google", "chromeos", 99, 99, 0), // today: left out
     ],
-    activity: lastSchoolDays("2026-12-08", 100).map((day) => ({ day, active: activeOn(day), returning: returningOn(day), loads: 2 * activeOn(day), combines: 100 * activeOn(day) })),
+    // One player in ten who loads does not mix.
+    activity: lastSchoolDays("2026-12-08", 100).map((day) => ({ day, active: activeOn(day), returning: returningOn(day), mixing: 0.9 * activeOn(day), loads: 2 * activeOn(day), combines: 100 * activeOn(day) })),
+    mixing: { through: "2026-12-08", wau: 300, mau28: 900, one_day: 600 },
     schools: [
       { week: "2026-11-09", schools: 5, players: 80 },
       { week: "2026-11-16", schools: 8, players: 120 },
@@ -363,7 +375,8 @@ describe("the page", () => {
       "Week of 11-09 11-16 11-30 12-07 Normal",
       "reference reference latest so far",
       "School days 5 5 5 2 of 5",
-      "1 Active players per school day 100 120 80 ! 130 at least 83",
+      "1 Players who loaded, per school day 100 120 80 ! 130 at least 83",
+      "who mixed (1+ combine) 90 108 72 117", // no range of its own yet
       "2 New activated players 250 260 240 64 204 to 306",
       "all new players 300 330 320 80",
       "Google-referred share 72% 73% 75% 84%",
@@ -383,6 +396,8 @@ describe("the page", () => {
       "8 Players given art (of those who met an unpainted tile) 95% 95% 95% 88% ! 50% at least 90%",
       "images used of 2,000 2,000 2,000 2,000 2,000 1,500",
       "",
+      // By local day, as row 1: 90% of 80 and of 130 players who loaded.
+      "Mixing players (1+ combine, local days): Wed 12-02 72, Thu 12-03 72, Fri 12-04 72, Mon 12-07 117, Tue 12-08 117; through Tue 12-08: WAU 300, MAU-28 900, 66.7% of whom mixed on one day only.",
       "Model hedging, 12-03 to 12-08: 2.0% of calls hedged, the hedge won 50% of those, 1.0% answered after 5 s.",
       "Server denials, 12-02 to 12-08 (users from GA, added up over the days): llm.player 40 events, 6 users; llm.player.day 90 events, 1 user. Art rules are in row 8.",
       "Element reports, last 7 days: 3, 2 marked inappropriate: Mud Pie.",
@@ -808,7 +823,7 @@ describe("the page", () => {
   });
 
   it("keeps the value columns in line", () => {
-    const table = render(checkin).split("\n").slice(4, 18);
+    const table = render(checkin).split("\n").slice(4, 19);
     // The four marked values of the latest week end in the same column, under the week's date.
     const marked = table.filter((l) => /^(1 |    direct|4 |6 )/.test(l));
     expect(marked.map((l) => l.indexOf(" !"))).toEqual(Array(4).fill(table[0]!.indexOf("11-30") + 5));
@@ -823,7 +838,7 @@ describe("the page", () => {
       ga: raw.ga!.map((g) => (g.day === "2026-12-04" ? { ...g, combining_users: 1_000, error_users: 353 } : g)),
     };
     const page = lines(render(build(edge, now, opts)));
-    expect(page).toContain("1 Active players per school day 100 122 83 130 at least 83");
+    expect(page).toContain("1 Players who loaded, per school day 100 122 83 130 at least 83");
     expect(page).toContain("GA users with a real error 10% 15% 35% 40%~ ! 22%~ up to 35%");
   });
 
@@ -946,8 +961,10 @@ describe("the queries", () => {
     const db = { query: async (sql: string) => (asked.push(sql), { rows: [] }) };
     const out = await collect(db as never, "alchemy", [], "2026-12-08");
     const columns = asked.map(returned);
-    // Never empty-handed adds its two queries once it has a start day, not saved its one and the Night Jar its three; the data checks are one.
-    expect(columns).toHaveLength(11 + (NEVER_EMPTY_FROM === null ? 0 : 2) + (SAVE_LAB_FROM === null ? 0 : 1) + (NIGHT_JAR_FROM === null ? 0 : 3));
+    // Never empty-handed adds its two queries once it has a start day (its reversal read one more
+    // from 12-19), not saved its one and the Night Jar its four; the mixing windows and the data
+    // checks are one each.
+    expect(columns).toHaveLength(12 + (NEVER_EMPTY_FROM === null ? 0 : 2) + (SAVE_LAB_FROM === null ? 0 : 1) + (NIGHT_JAR_FROM === null ? 0 : 4));
     expect(columns.filter((c) => c === "" || identifier.test(c))).toEqual([]);
     expect(returned("WITH c AS (SELECT 1) SELECT day, p.public_id, count(*) AS n FROM c")).toMatch(identifier); // the check can see one
     // Counter keys of per-player and per-address rules hold player ids and IP hashes: only the daily stats and the global budgets are read.
@@ -959,14 +976,14 @@ describe("the queries", () => {
     expect(none.neverEmpty).toBeNull();
     expect(none.saveLab).toBeNull();
     expect(none.nightJar).toBeNull();
-    expect(asked).toHaveLength(columns.length + 11);
-    // With the start day of not saved alone, its one query is the twelfth.
+    expect(asked).toHaveLength(columns.length + 12);
+    // With the start day of not saved alone, its one query is the thirteenth.
     await collect(db as never, "alchemy", [], "2026-12-08", null, "2026-12-15", null);
-    expect(asked).toHaveLength(columns.length + 11 + 12);
-    // With the start day of the Night Jar alone, its three follow the eleven, still as aggregates.
+    expect(asked).toHaveLength(columns.length + 12 + 13);
+    // With the start day of the Night Jar alone, its four follow the twelve, still as aggregates.
     await collect(db as never, "alchemy", [], "2026-12-17", null, null, "2026-12-16");
-    expect(asked).toHaveLength(columns.length + 11 + 12 + 14);
-    expect(asked.slice(-3).map(returned).filter((c) => c === "" || identifier.test(c))).toEqual([]);
+    expect(asked).toHaveLength(columns.length + 12 + 13 + 16);
+    expect(asked.slice(-4).map(returned).filter((c) => c === "" || identifier.test(c))).toEqual([]);
   });
 
   it("count moves to a fresh browser from players.switched_away_at, by UTC day", async () => {
@@ -995,19 +1012,24 @@ describe("the queries", () => {
 
   it("check the data in one statement that reads the elements once and asks three good targets of a day", async () => {
     const asked: string[] = [];
-    const row = { corrupt_cost: "0", broken_recipes: "2", bad_state: "0", challenge_gaps: "1", int4_max: "669254" };
+    const row = { corrupt_cost: "0", broken_recipes: "2", bad_state: "0", challenge_gaps: "1", int4_max: "669254", steps_at_cap: "6" };
     const db = { query: async (sql: string) => (asked.push(sql), { rows: sql.includes("AS challenge_gaps") ? [row] : [] }) };
     const out = await collect(db as never, "alchemy", [], "2026-12-08", null);
-    expect(out.dataChecks).toEqual({ corrupt_cost: 0, broken_recipes: 2, bad_state: 0, challenge_gaps: 1, int4_max: 669_254 });
+    expect(out.dataChecks).toEqual({ corrupt_cost: 0, broken_recipes: 2, bad_state: 0, challenge_gaps: 1, int4_max: 669_254, steps_at_cap: 6 });
     const mine = asked.filter((s) => s.includes("AS challenge_gaps"));
     expect(mine).toHaveLength(1);
     const sql = mine[0]!;
-    expect(returned(sql)).toBe("corrupt_cost, broken_recipes, bad_state, challenge_gaps, int4_max");
+    expect(returned(sql)).toBe("corrupt_cost, broken_recipes, bad_state, challenge_gaps, int4_max, steps_at_cap");
     // Elements: the lookups by id of a recipe's parts and of a day's targets, and one read of the
-    // whole table for both counts and both largest values.
+    // whole table for its three counts and its largest value.
     expect(sql.match(/\b(?:FROM|JOIN) alchemy\.elements\b( e\b)?/g)).toEqual(["JOIN alchemy.elements e", "FROM alchemy.elements e", "FROM alchemy.elements"]);
-    expect(sql).toMatch(/max\(steps\) AS max_steps,\s+max\(image_attempts\) AS max_image_attempts\s+FROM alchemy\.elements\) AS el\) AS d$/);
-    expect(sql.match(/count\(\*\) FILTER \(WHERE /g)).toHaveLength(2);
+    expect(sql).toMatch(/count\(\*\) FILTER \(WHERE steps = 2147483647\) AS steps_at_cap,\s+max\(image_attempts\) AS max_image_attempts\s+FROM alchemy\.elements\) AS el\) AS d$/);
+    expect(sql.match(/count\(\*\) FILTER \(WHERE /g)).toHaveLength(3);
+    // Steps saturate at their cap by design (STEPS_MAX), so they are counted apart and are not
+    // among the INT4 values: six capped rows would hold that line at "!" and hide the rest.
+    expect(sql).not.toContain("max(steps)");
+    expect(sql).toMatch(/el\.steps_at_cap::INT8 AS steps_at_cap,\s+greatest\(\s+\(SELECT max\(greatest\(loads, combines, sessions, active_secs\)\)/);
+    expect(sql).toMatch(/el\.max_image_attempts\)::INT8 AS int4_max/);
     // A day is complete only with three targets that are active, costed elements: a target id
     // with no element row is a gap, which "no target row is inactive or uncosted" let through.
     expect(sql).toContain("AND (SELECT count(*) FROM alchemy.elements e WHERE e.id IN (c.easy_id, c.hard_id, c.expert_id) AND e.status = 'active' AND e.steps IS NOT NULL) = 3))::INT8 AS challenge_gaps");
@@ -1026,7 +1048,7 @@ describe("the queries", () => {
     const db = failing("AS challenge_gaps");
     const out = await collect(db as never, "alchemy", [], "2026-12-08", "2026-12-04", "2026-12-15", "2026-12-16");
     expect(out.dataChecks).toEqual({ error: "canceling statement due to statement timeout" });
-    expect(db.asked).toHaveLength(17); // the six queries after it still ran
+    expect(db.asked).toHaveLength(19); // the seven queries after it still ran
     const c = build({ ...out, ga: null, gaNote: null }, at("2026-12-09T15:00:00Z"), { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 });
     expect(c.data_checks).toEqual({ error: "canceling statement due to statement timeout" });
     const page = render(c).split("\n");
@@ -1064,12 +1086,12 @@ describe("the queries", () => {
     const asked: { sql: string; params: unknown[] }[] = [];
     const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: [] }) };
     const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-08", "2026-12-04", null, null);
-    expect(asked).toHaveLength(13);
+    expect(asked).toHaveLength(14);
     expect(asked.map((a) => returned(a.sql)).filter((c) => c === "" || identifier.test(c))).toEqual([]);
     const mine = asked.slice(-2);
     expect(mine.map((a) => returned(a.sql).split(",")[0])).toEqual(["arm", "arm"]);
     expect(mine.map((a) => a.params)).toEqual(Array(2).fill([["internal-id"], "2026-12-04", "2026-12-08"]));
-    expect(out.neverEmpty).toEqual({ from: "2026-12-04", yield: [], day0: [] });
+    expect(out.neverEmpty).toEqual({ from: "2026-12-04", to: NEVER_EMPTY_TO, yield: [], day0: [], reversal: null });
     // The SQL splits players exactly as the server does (armOf): the same digit, the same odd values.
     for (const { sql } of mine) {
       const rule = /substr\(p\.public_id::STRING, (\d+), 1\) IN \(([^)]*)\) THEN 'treatment' ELSE 'control'/.exec(sql);
@@ -1082,6 +1104,41 @@ describe("the queries", () => {
     }
   });
 
+  it("have a last day for never empty-handed once it ships switched off after running, and a reversal read right after it", () => {
+    // Switched off for everyone after local day 12-18 (server/game/arm.ts).
+    expect(!SHIPPED_ON && NEVER_EMPTY_FROM !== null && NEVER_EMPTY_TO === null).toBe(false);
+    expect(SHIPPED_ON && NEVER_EMPTY_TO !== null).toBe(false);
+    expect(NEVER_EMPTY_TO).toBe("2026-12-18");
+    expect(NEVER_EMPTY_FROM! < NEVER_EMPTY_TO!).toBe(true);
+    expect(NEVER_EMPTY_REVERSAL).toEqual({ from: addDays(NEVER_EMPTY_TO!, 1), to: "2027-01-16" });
+  });
+
+  it("stop the reads of never empty-handed on its last day, and read the reversal with the same statement from its first complete day", async () => {
+    const asked: { sql: string; params: unknown[] }[] = [];
+    const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: [] }) };
+    const mine = () => asked.filter((a) => a.params[1] === "2026-12-07" || a.params[1] === "2026-12-19");
+    // Before the reversal's first day is complete: its two reads, to the last complete day.
+    const before = await collect(db as never, "alchemy", ["internal-id"], "2026-12-17", "2026-12-07", null, null, "2026-12-18");
+    expect(mine().map((a) => a.params)).toEqual(Array(2).fill([["internal-id"], "2026-12-07", "2026-12-17"]));
+    expect(before.neverEmpty).toEqual({ from: "2026-12-07", to: "2026-12-18", yield: [], day0: [], reversal: null });
+    // Later: the two reads stop on 12-18, and the third is the yields statement over the reversal's days so far.
+    asked.length = 0;
+    const later = await collect(db as never, "alchemy", ["internal-id"], "2026-12-22", "2026-12-07", null, null, "2026-12-18");
+    expect(mine().map((a) => a.params)).toEqual([...Array(2).fill([["internal-id"], "2026-12-07", "2026-12-18"]), [["internal-id"], "2026-12-19", "2026-12-22"]]);
+    const [yields, , reversal] = mine();
+    expect(reversal!.sql).toBe(yields!.sql);
+    expect(later.neverEmpty).toEqual({ from: "2026-12-07", to: "2026-12-18", yield: [], day0: [], reversal: { from: "2026-12-19", to: "2026-12-22", yield: [] } });
+    // After its last day, it reads to 01-16 and no further.
+    asked.length = 0;
+    const done = await collect(db as never, "alchemy", ["internal-id"], "2027-02-01", "2026-12-07", null, null, "2026-12-18");
+    expect(done.neverEmpty?.reversal).toEqual({ from: "2026-12-19", to: "2027-01-16", yield: [] });
+    // While it runs (no last day) there is no reversal read, whatever the day.
+    asked.length = 0;
+    const running = await collect(db as never, "alchemy", ["internal-id"], "2026-12-22", "2026-12-07", null, null, null);
+    expect(mine().map((a) => a.params)).toEqual(Array(2).fill([["internal-id"], "2026-12-07", "2026-12-22"]));
+    expect(running.neverEmpty).toMatchObject({ to: null, reversal: null });
+  });
+
   it("have a start day for not saved whenever it ships switched on", () => {
     // The flag and the day are set together (server/game/arm.ts); the day stays once it is off again.
     expect(SAVE_SHIPPED_ON && SAVE_LAB_FROM === null).toBe(false);
@@ -1091,26 +1148,24 @@ describe("the queries", () => {
   it("read not saved in one statement: the records of flagged network-days by arm, and the flagged networks", async () => {
     const asked: { sql: string; params: unknown[] }[] = [];
     const rows = [
-      { networks: 5, arm: "control", records: 150, keyed: 15, opened: 2, later: 6 },
-      { networks: 5, arm: "treatment", records: 160, keyed: 56, opened: 20, later: 28 },
+      { networks: 5, arm: "control", jar: "control", records: 70, keyed: 7, opened: 1, later: 3 },
+      { networks: 5, arm: "control", jar: "treatment", records: 80, keyed: 8, opened: 1, later: 3 },
+      { networks: 5, arm: "treatment", jar: "control", records: 75, keyed: 26, opened: 10, later: 8 },
+      { networks: 5, arm: "treatment", jar: "treatment", records: 85, keyed: 30, opened: 10, later: 20 },
     ];
     const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: sql.includes(".forgetful_nets") ? rows : [] }) };
     const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-17", null, "2026-12-15", null);
-    expect(asked).toHaveLength(12);
+    expect(asked).toHaveLength(13);
     const mine = asked.filter((a) => a.sql.includes(".forgetful_nets"));
     expect(mine).toHaveLength(1);
     const { sql, params } = mine[0]!;
     expect(params).toEqual([["internal-id"], "2026-12-15", "2026-12-17"]);
-    expect(out.saveLab).toEqual({
-      from: "2026-12-15",
-      networks: 5,
-      arms: [
-        { arm: "control", records: 150, keyed: 15, opened: 2, later: 6 },
-        { arm: "treatment", records: 160, keyed: 56, opened: 20, later: 28 },
-      ],
-    });
-    // Counts only: no player id, public id, IP hash or key.
-    expect(returned(sql)).toBe("n.networks::INT4 AS networks, a.arm, a.records::INT4 AS records, a.keyed::INT4 AS keyed, a.opened::INT4 AS opened, a.later::INT4 AS later");
+    expect(out.saveLab).toEqual({ from: "2026-12-15", networks: 5, arms: rows.map(({ networks: _, ...arm }) => arm) });
+    // Counts only: no player id, public id, IP hash or key. By arm, and by arm of the Night Jar.
+    expect(returned(sql)).toBe("n.networks::INT4 AS networks, a.arm, a.jar, a.records::INT4 AS records, a.keyed::INT4 AS keyed, a.opened::INT4 AS opened, a.later::INT4 AS later");
+    expect(sql).toContain(`ELSE 'control' END AS arm, CASE WHEN substr(p.public_id::STRING, ${NIGHT_JAR.digit + 1}, 1) IN`);
+    expect(sql).toMatch(/END AS jar, p\.lab_key IS NOT NULL AS keyed/);
+    expect(sql).toMatch(/FROM k GROUP BY 1, 2\s/);
     expect(returned(sql)).not.toMatch(identifier);
     // The records: created on a flagged network and UTC day, real and not legacy, with day 0 in
     // the span, a new player by the page's cohort rule, who combined on day 0.
@@ -1128,10 +1183,10 @@ describe("the queries", () => {
     expect(sql).toContain("SELECT count(DISTINCT net) AS networks FROM alchemy.forgetful_nets WHERE day >= $2::DATE");
     expect(sql.match(/count\(DISTINCT /g)).toHaveLength(1);
     expect(sql).not.toMatch(/percentile/);
-    expect(sql).toMatch(/FROM n LEFT JOIN a ON true ORDER BY 2$/);
+    expect(sql).toMatch(/FROM n LEFT JOIN a ON true ORDER BY 2, 3$/);
     // The SQL splits players exactly as the server does (armOf): the same digit, the same odd values.
     const rule = /substr\(p\.public_id::STRING, (\d+), 1\) IN \(([^)]*)\) THEN 'treatment' ELSE 'control'/.exec(sql);
-    expect(Number(rule?.[1])).toBe(SAVE_LAB.digit + 1); // substr counts from 1
+    expect(Number(rule?.[1])).toBe(SAVE_LAB.digit + 1); // substr counts from 1, and the arm of not saved comes first
     const odd = rule![2]!.split(",").map((x) => x.trim().replaceAll("'", ""));
     for (const d of "0123456789abcdef") {
       const id = "00000000-0000-4000-8000-000000000000".slice(0, SAVE_LAB.digit) + d + "0".repeat(35 - SAVE_LAB.digit);
@@ -1160,9 +1215,9 @@ describe("the queries", () => {
     });
     const missing = 'relation "alchemy.forgetful_nets" does not exist';
     const out = await collect(failing(".forgetful_nets", missing) as never, "alchemy", [], "2026-12-13", "2026-12-07", "2026-12-15", null);
-    expect(asked).toHaveLength(14); // every other query ran
+    expect(asked).toHaveLength(15); // every other query ran
     expect(out.saveLab).toEqual({ from: "2026-12-15", error: missing });
-    expect(out.neverEmpty).toEqual({ from: "2026-12-07", yield: [], day0: [] });
+    expect(out.neverEmpty).toEqual({ from: "2026-12-07", to: NEVER_EMPTY_TO, yield: [], day0: [], reversal: null });
     const opts = { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 };
     const now = at("2026-12-15T03:00:00Z");
     const c = build({ ...out, ga: null, gaNote: null }, now, opts);
@@ -1187,10 +1242,10 @@ describe("the queries", () => {
     expect(NIGHT_JAR_FROM ?? "2026-12-16").toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
-  it("read the night jar in three statements: the mechanism as it is now, the cohort by first day and arm, and the day-0 medians", async () => {
+  it("read the night jar in four statements: the mechanism as it is now, the cohort by first day and arm, the day-0 medians and the cohort by covariates", async () => {
     const asked: { sql: string; params: unknown[] }[] = [];
     const one = (sql: string) => sql.replace(/\s+/g, " ").trim();
-    const mechanism = { eligible: 400, planted: 180, jars_set: 230, jars_opened: 95, opened_early: 3, later: 110, later_opened: 88, openers: 90, again: 63, off: 1 };
+    const mechanism = { eligible: 400, planted: 180, jars_set: 230, jars_opened: 95, opened_early: 3, later: 110, later_opened: 88, decided_later: 0, decided_later_opened: 0, openers: 90, again: 63, off: 1 };
     const cells = [
       { day0: "2026-12-16", arm: "control", never_empty: "treatment", players: 65, later: 13, planted: 0 },
       { day0: "2026-12-16", arm: "treatment", never_empty: "control", players: 64, later: 16, planted: 30 },
@@ -1199,23 +1254,33 @@ describe("the queries", () => {
       { arm: "control", players: 330, found_median: 50 },
       { arm: "treatment", players: 340, found_median: 54.5 },
     ];
-    const rowsOf = (sql: string) => (sql.includes("AS off) AS m") ? [mechanism] : sql.includes("AS never_empty") ? cells : / AS found_median\s+FROM a /.test(sql) ? medians : []);
+    const covariates = [
+      { day0: "2026-12-16", arm: "control", device: "chromebook", school_hours: true, source: "search", net: 1, players: 40, later: 9 },
+      { day0: "2026-12-16", arm: "treatment", device: "ipad", school_hours: false, source: "classroom", net: 2, players: 3, later: 1 },
+    ];
+    const rowsOf = (sql: string) =>
+      sql.includes("AS off) AS m") ? [mechanism] : sql.includes("AS never_empty") ? cells : / AS found_median\s+FROM a /.test(sql) ? medians : sql.includes("AS school_hours") ? covariates : [];
     const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: rowsOf(sql) }) };
     const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-17", "2026-12-07", null, "2026-12-16");
-    expect(asked).toHaveLength(16); // the eleven, the two of never empty-handed and its three
+    expect(asked).toHaveLength(18); // the twelve, the two of never empty-handed and its four
     expect(out.nightJar).toEqual({
       from: "2026-12-16",
-      mechanism: { eligible: 400, planted: 180, set: 230, opened: 95, openedEarly: 3, later: 110, laterOpened: 88, openers: 90, again: 63, off: true },
+      mechanism: { eligible: 400, planted: 180, set: 230, opened: 95, openedEarly: 3, later: 110, laterOpened: 88, decidedLater: 0, decidedLaterOpened: 0, openers: 90, again: 63, off: true },
       cohort: [
         { day0: "2026-12-16", arm: "control", neverEmpty: "treatment", players: 65, later: 13, planted: 0 },
         { day0: "2026-12-16", arm: "treatment", neverEmpty: "control", players: 64, later: 16, planted: 30 },
       ],
       day0: medians,
+      covariates: [
+        { day0: "2026-12-16", arm: "control", device: "chromebook", schoolHours: true, source: "search", net: 1, players: 40, later: 9 },
+        { day0: "2026-12-16", arm: "treatment", device: "ipad", schoolHours: false, source: "classroom", net: 2, players: 3, later: 1 },
+      ],
     });
-    const [m, k, d] = asked.slice(-3).map((a) => ({ sql: one(a.sql), params: a.params })) as [{ sql: string; params: unknown[] }, { sql: string; params: unknown[] }, { sql: string; params: unknown[] }];
-    // The mechanism is counted as it is now, from the first day on; the other two over the complete local days.
+    type Asked = { sql: string; params: unknown[] };
+    const [m, k, d, v] = asked.slice(-4).map((a) => ({ sql: one(a.sql), params: a.params })) as [Asked, Asked, Asked, Asked];
+    // The mechanism is counted as it is now, from the first day on; the other three over the complete local days.
     expect(m.params).toEqual([["internal-id"], "2026-12-16"]);
-    expect([k.params, d.params]).toEqual(Array(2).fill([["internal-id"], "2026-12-16", "2026-12-17"]));
+    expect([k.params, d.params, v.params]).toEqual(Array(3).fill([["internal-id"], "2026-12-16", "2026-12-17"]));
     const real = "coalesce(p.acq_ua_class, '') <> 'bot' AND p.switched_away_at IS NULL AND NOT (p.public_id::STRING = ANY($1::STRING[]))";
     const treatment = `CASE WHEN substr(p.public_id::STRING, ${NIGHT_JAR.digit + 1}, 1) IN ('1', '3', '5', '7', '9', 'b', 'd', 'f') THEN 'treatment' ELSE 'control' END = 'treatment'`;
     // Not created on a flagged network-day: the jar is not shown on a computer that forgets the
@@ -1226,11 +1291,15 @@ describe("the queries", () => {
     // The mechanism: one row of counts, no player id, public id or element.
     expect(one(returned(m.sql))).toBe(
       "m.eligible::INT4 AS eligible, m.planted::INT4 AS planted, m.jars_set::INT4 AS jars_set, m.jars_opened::INT4 AS jars_opened, " +
-        "m.opened_early::INT4 AS opened_early, m.later::INT4 AS later, m.later_opened::INT4 AS later_opened, m.openers::INT4 AS openers, " +
+        "m.opened_early::INT4 AS opened_early, m.later::INT4 AS later, m.later_opened::INT4 AS later_opened, " +
+        "m.decided_later::INT4 AS decided_later, m.decided_later_opened::INT4 AS decided_later_opened, m.openers::INT4 AS openers, " +
         "m.again::INT4 AS again, m.off::INT4 AS off",
     );
+    // The January bar: the same two counts over the jars set from the decision's first day.
+    expect(m.sql).toContain("(SELECT count(*) FROM j WHERE later AND set_day >= '2027-01-04'::DATE) AS decided_later");
+    expect(m.sql).toContain("(SELECT count(*) FROM j WHERE later AND opened AND set_day >= '2027-01-04'::DATE) AS decided_later_opened");
     // Of a jar, never which element went in: element ids are read from the library alone, to count it.
-    for (const { sql } of [m, k, d]) expect(sql.match(/\b\w+\.element_id\b/g)?.filter((x) => x !== "v.element_id") ?? []).toEqual([]);
+    for (const { sql } of [m, k, d, v]) expect(sql.match(/\b\w+\.element_id\b/g)?.filter((x) => x !== "v.element_id") ?? []).toEqual([]);
     // Real treatment players with a day of play since the first day, those of a flagged
     // network-day aside, and those of them whose library holds 25 or more.
     expect(m.sql).toContain(`WHERE d.day >= $2::DATE AND ${real} AND ${treatment} AND ${unflagged} GROUP BY p.id`);
@@ -1290,16 +1359,16 @@ describe("the queries", () => {
     expect(steps(d.sql)).toBe(steps(k.sql));
     expect(steps(d.sql).length).toBeGreaterThan(600);
     expect(steps(d.sql)).toContain(unflagged);
-    // The three statements leave those players out four times: the players and the jars of the
-    // mechanism, and the first step of the other two.
-    expect([m, k, d].map(({ sql }) => sql.split(unflagged).length - 1)).toEqual([2, 1, 1]);
+    // The four statements leave those players out five times: the players and the jars of the
+    // mechanism, and the first step of the other three.
+    expect([m, k, d, v].map(({ sql }) => sql.split(unflagged).length - 1)).toEqual([2, 1, 1, 1]);
     // Day 0's discoveries are counted as the day-0 query of never empty-handed counts them: by
     // combining only (what the jar gives has source 'jar'), within two minutes of the day's play.
     const counting =
       "LEFT JOIN alchemy.discoveries v ON v.player_id = c.id AND v.source = 'combine' " +
       "AND v.discovered_at >= d0.first_at - INTERVAL '2 minutes' AND v.discovered_at <= d0.last_at + INTERVAL '2 minutes' " +
       "WHERE d0.combines > 0 AND d0.first_at IS NOT NULL";
-    for (const sql of [one(asked[12]!.sql), k.sql, d.sql]) {
+    for (const sql of [one(asked[13]!.sql), k.sql, d.sql, v.sql]) {
       expect(sql).toContain(counting);
       expect(sql).toContain("count(v.element_id)::FLOAT8 AS found");
     }
@@ -1319,10 +1388,25 @@ describe("the queries", () => {
     // A digit of its own: the three experiments split players independently.
     expect(new Set([NIGHT_JAR.digit, NEVER_EMPTY.digit, SAVE_LAB.digit]).size).toBe(3);
 
+    // The covariates, in a statement of their own over the same players as the cohort (the same
+    // steps, the same line of 20 and the same later day), by cell: first day, arm of the jar,
+    // device, school hours, source and network. Counts only: the network leaves the statement
+    // as a number of this run (dense_rank), never its hash.
+    expect(one(returned(v.sql))).toBe("day0::STRING AS day0, arm, device, school_hours, source, net::INT4 AS net, count::INT4 AS players, count FILTER ::INT4 AS later");
+    expect(steps(v.sql)).toBe(steps(k.sql));
+    expect(v.sql).toContain("FROM a JOIN alchemy.players p ON p.id = a.id WHERE a.found >= 20");
+    expect(v.sql).toContain("x.player_id = a.id AND x.combines > 0 AND x.day > a.day0 AND x.day <= a.day0 + 7 AND x.last_at >= a.first_at + INTERVAL '8 hours') AS later");
+    expect(v.sql).toContain("dense_rank() OVER (ORDER BY coalesce(p.created_ip_hash, p.id::STRING)) AS net");
+    expect(v.sql).toContain("extract(hour FROM a.first_at AT TIME ZONE 'UTC') >= 13 AND extract(hour FROM a.first_at AT TIME ZONE 'UTC') < 21 AS school_hours");
+    expect(v.sql).toContain("WHEN p.acq_ua_class = 'mac' AND p.acq_touch THEN 'ipad'");
+    expect(v.sql).toContain("CASE WHEN p.acq_referrer IS NULL THEN 'direct' WHEN p.acq_referrer IN ('classroom.google.com',");
+    expect(v.sql).toMatch(/FROM k GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6$/);
+    expect(v.sql).not.toMatch(/count\(DISTINCT|percentile|\.jars\b/);
+
     // Before anything is counted the statements answer with no row, or with zeros: both read as zeros.
     const quiet = await collect({ query: async () => ({ rows: [] }) } as never, "alchemy", [], "2026-12-15", null, null, "2026-12-16");
-    const zeros = { eligible: 0, planted: 0, set: 0, opened: 0, openedEarly: 0, later: 0, laterOpened: 0, openers: 0, again: 0, off: false };
-    expect(quiet.nightJar).toEqual({ from: "2026-12-16", mechanism: zeros, cohort: [], day0: [] });
+    const zeros = { eligible: 0, planted: 0, set: 0, opened: 0, openedEarly: 0, later: 0, laterOpened: 0, decidedLater: 0, decidedLaterOpened: 0, openers: 0, again: 0, off: false };
+    expect(quiet.nightJar).toEqual({ from: "2026-12-16", mechanism: zeros, cohort: [], day0: [], covariates: [] });
   });
 
   it("keep the page when the table of flagged networks is missing: the night jar reads it too", async () => {
@@ -1335,8 +1419,8 @@ describe("the queries", () => {
       },
     };
     const out = await collect(db as never, "alchemy", [], "2026-12-17", null, null, "2026-12-16");
-    // The eleven and the first of its three, which failed.
-    expect(asked).toHaveLength(12);
+    // The twelve and the first of its four, which failed.
+    expect(asked).toHaveLength(13);
     expect(out.nightJar).toEqual({ from: "2026-12-16", error: 'relation "alchemy.forgetful_nets" does not exist' });
     const page = render(build({ ...out, ga: null, gaNote: null }, at("2026-12-18T15:00:00Z"), { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 })).split("\n");
     expect(page.at(-1)).toBe('Experiment: night jar is not yet readable (relation "alchemy.forgetful_nets" does not exist).');
@@ -1353,11 +1437,11 @@ describe("the queries", () => {
     });
     const missing = 'relation "alchemy.jars" does not exist';
     const out = await collect(failing(".jars", missing) as never, "alchemy", [], "2026-12-14", "2026-12-07", "2026-12-15", "2026-12-16");
-    // Every other query ran. Of its own three only the first did: it is the one that reads the mechanism from the table.
-    expect(asked).toHaveLength(15);
+    // Every other query ran. Of its own four only the first did: it is the one that reads the mechanism from the table.
+    expect(asked).toHaveLength(16);
     expect(asked.at(-1)).toContain("AS off) AS m");
     expect(out.nightJar).toEqual({ from: "2026-12-16", error: missing });
-    expect(out.neverEmpty).toEqual({ from: "2026-12-07", yield: [], day0: [] });
+    expect(out.neverEmpty).toEqual({ from: "2026-12-07", to: NEVER_EMPTY_TO, yield: [], day0: [], reversal: null });
     expect(out.saveLab).toEqual({ from: "2026-12-15", networks: 0, arms: [] });
     const opts = { weeks: 4, imageCap: 2_000, openaiDailyUsd: 16.5 };
     const now = at("2026-12-15T17:00:00Z");
@@ -1369,14 +1453,18 @@ describe("the queries", () => {
     expect(page.at(-3)).toMatch(/^ {2}\S/); // the last line of that block
     const before = render(build({ ...out, nightJar: null, ga: null, gaNote: null }, now, opts)).split("\n");
     expect(page.slice(0, -1)).toEqual(before.slice(0, -1));
-    // An error of its second or of its third statement reads the same way, in one line.
+    // An error of its second, third or fourth statement reads the same way, in one line.
     asked.length = 0;
     const slow = await collect(failing("AS never_empty", "canceling statement due to\n  statement timeout ") as never, "alchemy", [], "2026-12-17", null, null, "2026-12-16");
-    expect(asked).toHaveLength(13);
+    expect(asked).toHaveLength(14);
     expect(slow.nightJar).toEqual({ from: "2026-12-16", error: "canceling statement due to statement timeout" });
     asked.length = 0;
-    const last = await collect(failing("AS found_median", "no such column") as never, "alchemy", [], "2026-12-17", null, null, "2026-12-16");
-    expect(asked).toHaveLength(14);
+    const third = await collect(failing("AS found_median", "no such column") as never, "alchemy", [], "2026-12-17", null, null, "2026-12-16");
+    expect(asked).toHaveLength(15);
+    expect(third.nightJar).toEqual({ from: "2026-12-16", error: "no such column" });
+    asked.length = 0;
+    const last = await collect(failing("AS school_hours", "no such column") as never, "alchemy", [], "2026-12-17", null, null, "2026-12-16");
+    expect(asked).toHaveLength(16);
     expect(last.nightJar).toEqual({ from: "2026-12-16", error: "no such column" });
   });
 });
@@ -1449,10 +1537,12 @@ describe("never empty-handed and the lab key", () => {
     expect(c.never_empty).toEqual({
       enabled: false,
       from: "2026-12-07",
+      to: null,
       stops: ["2026-12-18", "2027-02-26"],
       next_stop: "2026-12-18",
       school_days_left: 8,
       yield: { control: yields[0], treatment: yields[1], difference: { diff: expect.closeTo(0.1, 6), low: expect.closeTo(0.07228, 5), high: expect.closeTo(0.12772, 5) } },
+      reversal: null,
       day0: { control: day0[0], treatment: day0[1] },
       counters: { reask: 5_000, converted: 3_400, new: 1_200, kept: 1_800, not_asked: 200 },
     });
@@ -1498,6 +1588,31 @@ describe("never empty-handed and the lab key", () => {
     expect(block(lines(render(build(running, at("2027-03-01T15:00:00Z"), opts)))).at(-1)).toBe("Both stop dates have passed.");
     NEVER_EMPTY.enabled = false;
     expect(block(lines(render(build(running, now, opts)))).slice(-2)).toEqual(["8 school days left to 12-18.", "It is switched off now (NEVER_EMPTY.enabled in server/game/arm.ts)."]);
+  });
+
+  it("reads its final read and then the reversal read once it has a last day", () => {
+    // Sat 12-19 evening: local days through 12-18, the reversal has no complete day yet.
+    const ended: Raw = { ...running, neverEmpty: { from: "2026-12-07", to: "2026-12-18", yield: yields, day0, reversal: null } };
+    const first = build(ended, at("2026-12-19T20:00:00Z"), opts);
+    expect(first.never_empty).toMatchObject({ to: "2026-12-18", next_stop: null, school_days_left: null, reversal: null });
+    expect(block(lines(render(first)))).toEqual([
+      "Experiment: never empty-handed (off for everyone after 12-18; final read 12-07 to 12-18, reversal read 12-19 to 01-16)",
+      "12-07 to 12-18, on complete local days: 400 control and 400 treatment players combined.",
+      "Discoveries per answered combine, mean over players: 0.600 control, 0.700 treatment, difference +0.100 (95% interval +0.072 to +0.128).",
+      "Day 0 of activated new players (90 control, 96 treatment): discoveries median 21 and 26.5; active minutes median 9.5 and 10.",
+      "Second asks: 5,000 made, 3,400 of them used (68%), 1,200 of those for a brand-new element; 1,800 first answers kept, 200 of them with no second ask (a slow first answer).",
+      "Reversal read, digit 30 with the feature off (expected near zero): no complete local day yet.",
+      "It is switched off now (NEVER_EMPTY.enabled in server/game/arm.ts).",
+    ]);
+    // A page of a day before the last one reads to the last complete day.
+    expect(block(lines(render(build(ended, now, opts))))[1]).toBe("12-07 to 12-08, on complete local days: 400 control and 400 treatment players combined.");
+    // In January: the reversal's days so far, one line.
+    const reversal = { from: "2026-12-19", to: "2027-01-05", yield: [{ arm: "control", players: 300, mean: 0.7, sd: 0.2 }, { arm: "treatment", players: 300, mean: 0.705, sd: 0.2 }] };
+    const january = build({ ...ended, neverEmpty: { ...ended.neverEmpty!, reversal } }, at("2027-01-07T15:00:00Z"), opts);
+    expect(january.never_empty.reversal).toMatchObject({ from: "2026-12-19", to: "2027-01-05", difference: { diff: expect.closeTo(0.005, 6) } });
+    expect(block(lines(render(january))).at(-2)).toBe(
+      "Reversal read, digit 30 with the feature off (expected near zero): 12-19 to 01-05, 0.700 control, 0.705 treatment, difference +0.005 (95% interval -0.027 to +0.037).",
+    );
   });
 
   it("prints one line while the experiment has no start day", () => {
@@ -1589,6 +1704,9 @@ describe("not saved", () => {
   const withArms = (networks: number, ...rows: SaveLabArm[]): Raw => ({ ...empty, saveLab: { from: "2026-12-15", networks, arms: rows } });
   const running = withArms(5, ...arms);
   const TITLE = "Experiment: not saved (computers that forget the player; decided on records of 01-04 to 01-22, read Sat 01-30; hard stop 2027-02-26)";
+  /** The amended rule of the 01-30 read, the last line of the block. */
+  const RULE =
+    "Rule on Sat 01-30: keep at +8 points or more with 120+ records an arm; below +8, keep it as a small feature on flagged networks if the key-share gap is +10 points or more with 100+ records an arm; otherwise remove it. If the jar is switched off at its 01-23 read, use only the records created before that.";
   /** The experiment's lines: from its title to the next blank line or the next experiment. */
   const block = (page: string[]) => {
     const from = page.findIndex((l) => l.startsWith("Experiment: not saved"));
@@ -1636,7 +1754,22 @@ describe("not saved", () => {
       control: { records: 150, keyed: 15, keyed_pct: 10, opened: 2, later: 6, later_pct: 4 },
       treatment: { records: 160, keyed: 56, keyed_pct: 35, opened: 20, later: 28, later_pct: 17.5 },
       later_difference: { diff: expect.closeTo(13.5, 6), low: expect.closeTo(6.808, 3), high: expect.closeTo(20.192, 3) },
-      plan: { keyRead: "2026-12-19", keyBarPct: 30, decidedFrom: "2027-01-04", decidedTo: "2027-01-22", read: "2027-01-30", keepPoints: 8, minRecords: 120, hardStop: "2027-02-26" },
+      // The key-share gap of the small-feature branch: 35% against 10%.
+      keyed_difference: { diff: expect.closeTo(25, 6), low: expect.closeTo(16.16, 1), high: expect.closeTo(33.84, 1) },
+      // These rows carry no arm of the jar.
+      by_jar: null,
+      plan: {
+        keyRead: "2026-12-19",
+        keyBarPct: 30,
+        decidedFrom: "2027-01-04",
+        decidedTo: "2027-01-22",
+        read: "2027-01-30",
+        keepPoints: 8,
+        minRecords: 120,
+        smallKeyPoints: 10,
+        smallMinRecords: 100,
+        hardStop: "2027-02-26",
+      },
     });
     // An arm with no row has no records, and no share.
     const one = build(withArms(2, { arm: "treatment", records: 3, keyed: 1, opened: 0, later: 0 }), now, opts).save_lab;
@@ -1653,23 +1786,25 @@ describe("not saved", () => {
     expect(blockOf(running)).toEqual([
       TITLE,
       "Since 12-15 on 5 flagged networks: 150 control and 160 treatment activated new records.",
-      "Holding a lab key: 10.0% control, 35.0% treatment (this week's bar: 30% in treatment).",
+      "Holding a lab key: 10.0% control, 35.0% treatment, gap +25.0 points (this week's bar: 30% in treatment).",
       "Opened again by key: 2 control, 20 treatment.",
-      "Played on a later day within 7 days: 4.0% (6 of 150) control, 17.5% (28 of 160) treatment, difference +13.5 points (95% interval +6.8 to +20.2). Keep at +8 with 120 an arm, on January records.",
+      "Played on a later day within 7 days: 4.0% (6 of 150) control, 17.5% (28 of 160) treatment, difference +13.5 points (95% interval +6.8 to +20.2).",
+      RULE,
     ]);
     // Its own block after the one line of never empty-handed, which has no start day here.
     const page = render(build(running, now, opts)).split("\n");
     const title = page.indexOf(TITLE);
     expect(page.slice(title - 3, title)).toEqual(["Your school today, last 7 days: none yet.", "Experiment: never empty-handed is built and switched off.", ""]);
     expect(page[title + 1]).toBe("  Since 12-15 on 5 flagged networks: 150 control and 160 treatment activated new records.");
-    expect(page.slice(title + 5)).toEqual(["", JAR_OFF]); // after the block, only the one line of the Night Jar
+    expect(page.slice(title + 6)).toEqual(["", JAR_OFF]); // after the block, only the one line of the Night Jar
     // Thousands get their comma, and a difference below zero its sign.
     const worse = withArms(1, { arm: "control", records: 1_200, keyed: 120, opened: 0, later: 120 }, { arm: "treatment", records: 1_000, keyed: 300, opened: 31, later: 50 });
     expect(blockOf(worse).slice(1)).toEqual([
       "Since 12-15 on 1 flagged network: 1,200 control and 1,000 treatment activated new records.",
-      "Holding a lab key: 10.0% control, 30.0% treatment (this week's bar: 30% in treatment).",
+      "Holding a lab key: 10.0% control, 30.0% treatment, gap +20.0 points (this week's bar: 30% in treatment).",
       "Opened again by key: 0 control, 31 treatment.",
-      "Played on a later day within 7 days: 10.0% (120 of 1,200) control, 5.0% (50 of 1,000) treatment, difference -5.0 points (95% interval -7.2 to -2.8). Keep at +8 with 120 an arm, on January records.",
+      "Played on a later day within 7 days: 10.0% (120 of 1,200) control, 5.0% (50 of 1,000) treatment, difference -5.0 points (95% interval -7.2 to -2.8).",
+      RULE,
     ]);
   });
 
@@ -1701,6 +1836,35 @@ describe("not saved", () => {
     ]);
   });
 
+  it("reads the later-day gap within each arm of the Night Jar as well as pooled", () => {
+    // The rows of the query are by arm and arm of the jar: the arm's numbers add them up.
+    const split = withArms(
+      5,
+      { arm: "control", jar: "control", records: 25, keyed: 2, opened: 1, later: 2 },
+      { arm: "control", jar: "treatment", records: 30, keyed: 7, opened: 4, later: 3 },
+      { arm: "treatment", jar: "control", records: 24, keyed: 8, opened: 3, later: 1 },
+      { arm: "treatment", jar: "treatment", records: 39, keyed: 15, opened: 12, later: 14 },
+    );
+    const c = build(split, now, opts).save_lab;
+    expect(c.control).toEqual({ records: 55, keyed: 9, keyed_pct: 16.4, opened: 5, later: 5, later_pct: 9.1 });
+    expect(c.treatment).toEqual({ records: 63, keyed: 23, keyed_pct: 36.5, opened: 15, later: 15, later_pct: 23.8 });
+    expect(c.by_jar!.control!.treatment).toEqual({ records: 24, keyed: 8, keyed_pct: 33.3, opened: 3, later: 1, later_pct: 4.2 });
+    expect(c.by_jar!.treatment!.later_difference!.diff).toBeCloseTo(100 * (14 / 39 - 3 / 30), 6);
+    expect(blockOf(split)).toEqual([
+      TITLE,
+      "Since 12-15 on 5 flagged networks: 55 control and 63 treatment activated new records.",
+      "Holding a lab key: 16.4% control, 36.5% treatment, gap +20.1 points (this week's bar: 30% in treatment).",
+      "Opened again by key: 5 control, 15 treatment.",
+      "Played on a later day within 7 days: 9.1% (5 of 55) control, 23.8% (15 of 63) treatment, difference +14.7 points (95% interval +1.6 to +27.8).",
+      "Within the jar's control arm: later day 8.0% (2 of 25) control, 4.2% (1 of 24) treatment, difference -3.8 points (95% interval -17.4 to +9.7).",
+      "Within the jar's treatment arm: later day 10.0% (3 of 30) control, 35.9% (14 of 39) treatment, difference +25.9 points (95% interval +7.1 to +44.7).",
+      RULE,
+    ]);
+    // An arm of the jar with no record reads dashes and no difference.
+    const half = withArms(1, { arm: "control", jar: "treatment", records: 4, keyed: 0, opened: 0, later: 1 }, { arm: "treatment", jar: "treatment", records: 5, keyed: 2, opened: 0, later: 2 });
+    expect(blockOf(half)[5]).toBe("Within the jar's control arm: later day - (0 of 0) control, - (0 of 0) treatment.");
+  });
+
   it("says so while there is no record yet, with the networks flagged so far", () => {
     expect(blockOf(withArms(0))).toEqual([TITLE, "Since 12-15 on 0 flagged networks: no records yet."]);
     expect(blockOf(withArms(3))).toEqual([TITLE, "Since 12-15 on 3 flagged networks: no records yet."]);
@@ -1709,30 +1873,31 @@ describe("not saved", () => {
   });
 
   it("leaves the difference out until an arm has a share between 0 and 100%", () => {
-    const tail = (raw: Raw) => blockOf(raw).at(-1);
+    const tail = (raw: Raw) => blockOf(raw).at(-2);
     // One arm alone: the other has no share at all.
     expect(blockOf(withArms(2, { arm: "treatment", records: 3, keyed: 1, opened: 0, later: 0 })).slice(1)).toEqual([
       "Since 12-15 on 2 flagged networks: 0 control and 3 treatment activated new records.",
       "Holding a lab key: - control, 33.3% treatment (this week's bar: 30% in treatment).",
       "Opened again by key: 0 control, 0 treatment.",
-      "Played on a later day within 7 days: - (0 of 0) control, 0.0% (0 of 3) treatment. Keep at +8 with 120 an arm, on January records.",
+      "Played on a later day within 7 days: - (0 of 0) control, 0.0% (0 of 3) treatment.",
+      RULE,
     ]);
     // On the first days no record has a later day: 0% in both arms is not a difference of exactly 0.
     const first = withArms(4, { arm: "control", records: 25, keyed: 2, opened: 0, later: 0 }, { arm: "treatment", records: 30, keyed: 9, opened: 0, later: 0 });
-    expect(tail(first)).toBe("Played on a later day within 7 days: 0.0% (0 of 25) control, 0.0% (0 of 30) treatment. Keep at +8 with 120 an arm, on January records.");
+    expect(tail(first)).toBe("Played on a later day within 7 days: 0.0% (0 of 25) control, 0.0% (0 of 30) treatment.");
     expect(build(first, now, opts).save_lab.later_difference).toBeNull();
     // One record with a later day is enough for an interval, a wide one.
     const second = withArms(4, { arm: "control", records: 25, keyed: 2, opened: 0, later: 0 }, { arm: "treatment", records: 30, keyed: 9, opened: 1, later: 1 });
-    expect(tail(second)).toBe("Played on a later day within 7 days: 0.0% (0 of 25) control, 3.3% (1 of 30) treatment, difference +3.3 points (95% interval -3.2 to +9.9). Keep at +8 with 120 an arm, on January records.");
+    expect(tail(second)).toBe("Played on a later day within 7 days: 0.0% (0 of 25) control, 3.3% (1 of 30) treatment, difference +3.3 points (95% interval -3.2 to +9.9).");
   });
 
   it("names the 30% bar as this week's through the first week, and as the first week's after it", () => {
     const keys = (nowMs: number) => blockOf(running, nowMs)[2];
-    expect(keys(at("2026-12-16T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment (this week's bar: 30% in treatment).");
+    expect(keys(at("2026-12-16T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment, gap +25.0 points (this week's bar: 30% in treatment).");
     // Sunday 12-20: local days are complete through Saturday 12-19, the day of the read.
-    expect(keys(at("2026-12-20T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment (this week's bar: 30% in treatment).");
-    expect(keys(at("2026-12-21T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment (the first week's bar was 30% in treatment).");
-    expect(keys(at("2027-01-30T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment (the first week's bar was 30% in treatment).");
+    expect(keys(at("2026-12-20T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment, gap +25.0 points (this week's bar: 30% in treatment).");
+    expect(keys(at("2026-12-21T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment, gap +25.0 points (the first week's bar was 30% in treatment).");
+    expect(keys(at("2027-01-30T15:00:00Z"))).toBe("Holding a lab key: 10.0% control, 35.0% treatment, gap +25.0 points (the first week's bar was 30% in treatment).");
   });
 
   it("prints one line while it has no start day or cannot be read, and says when it is switched off", () => {
@@ -1740,12 +1905,13 @@ describe("not saved", () => {
     expect(build(empty, now, opts).save_lab).toMatchObject({ enabled: true, from: null });
     const unread: Raw = { ...empty, saveLab: { from: "2026-12-15", error: 'relation "alchemy.forgetful_nets" does not exist' } };
     expect(blockOf(unread)).toEqual(['Experiment: not saved is not yet readable (relation "alchemy.forgetful_nets" does not exist).']);
-    expect(blockOf(running)).toHaveLength(5);
+    expect(blockOf(running)).toHaveLength(6);
     SAVE_LAB.enabled = false;
     expect(blockOf(empty)).toEqual(["Experiment: not saved is built and switched off."]);
     // The start day stays once it is off again, and so do its reads.
-    expect(blockOf(running).slice(-2)).toEqual([
-      "Played on a later day within 7 days: 4.0% (6 of 150) control, 17.5% (28 of 160) treatment, difference +13.5 points (95% interval +6.8 to +20.2). Keep at +8 with 120 an arm, on January records.",
+    expect(blockOf(running).slice(-3)).toEqual([
+      "Played on a later day within 7 days: 4.0% (6 of 150) control, 17.5% (28 of 160) treatment, difference +13.5 points (95% interval +6.8 to +20.2).",
+      RULE,
       "It is switched off now (SAVE_LAB.enabled in server/game/arm.ts).",
     ]);
     expect(blockOf(withArms(2))).toEqual([TITLE, "Since 12-15 on 2 flagged networks: no records yet.", "It is switched off now (SAVE_LAB.enabled in server/game/arm.ts)."]);
@@ -1780,7 +1946,7 @@ describe("the night jar", () => {
   ];
   // 245 jars set and 5 plantings refused; 100 jars opened, 4 of them short.
   const counted = [stat("jar:set", "2026-12-16", 100), stat("jar:set", "2026-12-17", 145), stat("jar:refused", "2026-12-16", 5), stat("jar:opened", "2026-12-17", 100), stat("jar:short", "2026-12-17", 4)];
-  const withJar = (jar: Partial<{ mechanism: JarMechanism; cohort: JarCohortCell[]; day0: JarDay0[] }> = {}, counters: Raw["counters"] = counted): Raw => ({
+  const withJar = (jar: Partial<{ mechanism: JarMechanism; cohort: JarCohortCell[]; day0: JarDay0[]; covariates: JarCovariateCell[] }> = {}, counters: Raw["counters"] = counted): Raw => ({
     ...empty,
     counters,
     nightJar: { from: "2026-12-16", mechanism, cohort, day0, ...jar },
@@ -1788,12 +1954,21 @@ describe("the night jar", () => {
   const running = withJar();
   const none = { players: 0, later: 0, later_pct: null, planted_day0: 0, planted_day0_pct: null };
   const TITLE = "Experiment: night jar (decided on new players of 01-04 to 02-12, read Sat 02-27; futility read Sat 01-23)";
+  /** The rule of the decision (amended 2026-12-19), the last line of the block. */
+  const RULE =
+    "Rule on Sat 02-27: keep at an adjusted difference of +1.5 points or more, if 40%+ of treatment players planted on day 0 and 80%+ of returning owners opened; otherwise remove it. " +
+    "Harm stop from Sat 01-23, each Saturday: stop at -2.0 or lower. Adjusted for device, a first day begun in US school hours (13-21 UTC), source (search, classroom platform, direct, other) and weekday; " +
+    "least squares, errors clustered by creation network (HC1 under 30 networks). First days with under 4 school days of follow-up are read apart.";
+  /** The day-0 line of a block. */
+  const day0Line = (lines: string[]) => lines.find((l) => l.startsWith("Day 0 discoveries"));
   const LINES = [
     TITLE,
     "Since 12-16: 400 treatment players with 25+ elements, 180 planted (45.0%; this week's bar 40%).",
     "Jars: 230 set, 95 opened (opened within 6 hours: 3); of 110 whose owner combined on a later day, 88 opened (80.0%; bar 80%); 63 players planted again after opening (70.0% of 90 who opened; bar 60%); refused 5 of 250 plantings (2.0%; bar under 3%), short 4 of 100 openings (4.0%).",
-    "New players with 20+ discoveries on day 0 (250 control, 260 treatment): a later combining day within 7 days 20.0% and 25.0%, difference +5.0 points (95% interval -2.2 to +12.2). Keep at +3.0, on January cohorts.",
+    "New players with 20+ discoveries on day 0 (250 control, 260 treatment): a later combining day within 7 days 20.0% and 25.0%, difference +5.0 points (95% interval -2.2 to +12.2).",
     "Day 0 discoveries by combining, median: 50 control, 54 treatment (treatment +8.0%; harm screen: within 15%).",
+    "Decision cohort: no first day of 01-04 to 02-12 yet.",
+    RULE,
   ];
   /** The experiment's lines: from its title to the next blank line or the next experiment. */
   const block = (page: string[]) => {
@@ -1849,9 +2024,13 @@ describe("the night jar", () => {
       control: { players: 250, later: 50, later_pct: 20, planted_day0: 0, planted_day0_pct: 0 },
       treatment: { players: 260, later: 65, later_pct: 25, planted_day0: 126, planted_day0_pct: 48.5 },
       later_difference: { diff: expect.closeTo(5, 6), low: expect.closeTo(-2.245, 3), high: expect.closeTo(12.245, 3) },
+      // These cells carry no covariates: no adjusted difference.
+      later_adjusted: null,
       day0: { control: day0[0], treatment: day0[1], median_gap_pct: 8 },
       // No first day of December is one the decision is read on.
-      decided: { ...noArms, never_empty_control: noArms, never_empty_treatment: noArms },
+      decided: { ...noArms, later_adjusted: null, never_empty_control: noArms, never_empty_treatment: noArms, short_follow_up: { days: [], ...noArms } },
+      // Nothing to read the rule on yet; the harm stop is not read before 01-23.
+      rule: { planted_pct: null, opened_pct: null, bars_met: false, keep: null, harm_stop: false },
       cohort_days: cohort.map((x) => ({ day0: x.day0, arm: x.arm, never_empty: x.neverEmpty, players: x.players, later: x.later, planted_day0: x.planted })),
       plan: {
         mechanismRead: "2026-12-19",
@@ -1863,13 +2042,18 @@ describe("the night jar", () => {
         harmMedianPct: 15,
         futilityRead: "2027-01-23",
         futilityPlantedPct: 40,
-        futilityPoints: -4,
+        // The rule of 2026-12-19: +1.5 adjusted to keep, -2.0 adjusted to stop from 01-23.
+        harmStopFrom: "2027-01-23",
+        harmStopPoints: -2,
         cohortFound: 20,
         decidedFrom: "2027-01-04",
         decidedTo: "2027-02-12",
         stop: "2027-02-26",
         read: "2027-02-27",
-        keepPoints: 3,
+        keepPoints: 1.5,
+        schoolHoursUtc: [13, 21],
+        minClusters: 30,
+        minFollowUpSchoolDays: 4,
         // A later day counts 8 hours on by the server's clock; the tripwire is a jar opened within 6.
         laterHours: 8,
         tripwireHours: 6,
@@ -1886,7 +2070,7 @@ describe("the night jar", () => {
     // While it has no start day, or could not be read, there are no reads.
     const unread = build({ ...empty, nightJar: { from: "2026-12-16", error: "no such table" } }, now, opts).night_jar;
     for (const [jar, from, why] of [[build(empty, now, opts).night_jar, null, null], [unread, "2026-12-16", "no such table"]] as const) {
-      expect(jar).toMatchObject({ from, unread: why, switched_off: null, mechanism: null, control: null, treatment: null, later_difference: null, decided: null, cohort_days: null });
+      expect(jar).toMatchObject({ from, unread: why, switched_off: null, mechanism: null, control: null, treatment: null, later_difference: null, later_adjusted: null, decided: null, rule: null, cohort_days: null });
       expect(jar.day0).toEqual({ control: null, treatment: null, median_gap_pct: null });
     }
   });
@@ -1900,12 +2084,12 @@ describe("the night jar", () => {
     expect(gap(50, 50)).toBe(0);
     expect(gap(0, 3)).toBeNull();
     expect(gap(50, null)).toBeNull();
-    expect(blockOf(withJar({ day0: medians(48.5, 41) })).at(-1)).toBe("Day 0 discoveries by combining, median: 48.5 control, 41 treatment (treatment -15.5%; harm screen: within 15%).");
-    expect(blockOf(withJar({ day0: medians(50, 50) })).at(-1)).toBe("Day 0 discoveries by combining, median: 50 control, 50 treatment (treatment +0.0%; harm screen: within 15%).");
+    expect(blockOf(withJar({ day0: medians(48.5, 41) })).find((l) => l.startsWith("Day 0"))).toBe("Day 0 discoveries by combining, median: 48.5 control, 41 treatment (treatment -15.5%; harm screen: within 15%).");
+    expect(blockOf(withJar({ day0: medians(50, 50) })).find((l) => l.startsWith("Day 0"))).toBe("Day 0 discoveries by combining, median: 50 control, 50 treatment (treatment +0.0%; harm screen: within 15%).");
     // An arm with no activated new player has no row.
     const alone = withJar({ day0: [day0[1]!] });
     expect(build(alone, now, opts).night_jar.day0).toEqual({ control: null, treatment: day0[1], median_gap_pct: null });
-    expect(blockOf(alone).at(-1)).toBe("Day 0 discoveries by combining, median: - control, 54 treatment.");
+    expect(blockOf(alone).find((l) => l.startsWith("Day 0"))).toBe("Day 0 discoveries by combining, median: - control, 54 treatment.");
   });
 
   it("reads the decision on the school-day first days of 01-04 to 02-12 only, also within each arm of never empty-handed", () => {
@@ -1916,18 +2100,20 @@ describe("the night jar", () => {
       cell("2027-01-04", "treatment", "control", 105, 36, 50),
       cell("2027-01-09", "treatment", "control", 7, 7, 7), // a Saturday
       cell("2027-01-18", "control", "treatment", 8, 8), // Martin Luther King Jr. Day
-      cell("2027-02-12", "treatment", "treatment", 115, 41, 60),
+      cell("2027-02-08", "treatment", "treatment", 115, 41, 60), // its 7 days hold 4 school days before Presidents' week
+      cell("2027-02-10", "control", "control", 12, 2), // its 7 days hold 2: read apart
       cell("2027-02-16", "treatment", "treatment", 6, 6, 6), // a school day after the last of them
     ];
     const c = build(withJar({ cohort: january }), at("2027-02-27T15:00:00Z"), opts).night_jar;
     // The page's line reads every first day since the experiment's first.
-    expect(c.control).toMatchObject({ players: 217, later: 77 });
+    expect(c.control).toMatchObject({ players: 229, later: 79 });
     expect(c.treatment).toMatchObject({ players: 233, later: 90, planted_day0: 123 });
-    expect(c.cohort_days).toHaveLength(8);
+    expect(c.cohort_days).toHaveLength(9);
     expect(c.decided).toEqual({
       control: { players: 200, later: 60, later_pct: 30, planted_day0: 0, planted_day0_pct: 0 },
       treatment: { players: 220, later: 77, later_pct: 35, planted_day0: 110, planted_day0_pct: 50 },
       later_difference: { diff: expect.closeTo(5, 6), low: expect.closeTo(-3.969, 3), high: expect.closeTo(13.969, 3) },
+      later_adjusted: null, // these cells carry no covariates
       never_empty_control: {
         control: { players: 100, later: 28, later_pct: 28, planted_day0: 0, planted_day0_pct: 0 },
         treatment: { players: 105, later: 36, later_pct: 34.3, planted_day0: 50, planted_day0_pct: 47.6 },
@@ -1938,7 +2124,25 @@ describe("the night jar", () => {
         treatment: { players: 115, later: 41, later_pct: 35.7, planted_day0: 60, planted_day0_pct: 52.2 },
         later_difference: { diff: expect.closeTo(3.652, 3), low: expect.closeTo(-9.066, 3), high: expect.closeTo(16.37, 3) },
       },
+      // Presidents' week: some districts break 02-15 to 02-19, so a first day of 02-09 to 02-12 is read apart.
+      short_follow_up: {
+        days: ["2027-02-10"],
+        control: { players: 12, later: 2, later_pct: 16.7, planted_day0: 0, planted_day0_pct: 0 },
+        treatment: { players: 0, later: 0, later_pct: null, planted_day0: 0, planted_day0_pct: null },
+        later_difference: null,
+      },
     });
+    expect(blockOf(withJar({ cohort: january }), at("2027-02-27T15:00:00Z"))).toContain(
+      "Read apart (under 4 school days in the 7 after day 0: 02-10): later day 16.7% control, - treatment (12 and 0 players).",
+    );
+  });
+
+  it("counts the school days of a first day's follow-up, a break of some districts aside", () => {
+    expect(followUpSchoolDays("2027-01-04")).toBe(5); // Tue to Fri, then Mon
+    expect(followUpSchoolDays("2027-01-12")).toBe(4); // Martin Luther King Jr. Day is closed
+    expect(followUpSchoolDays("2027-02-08")).toBe(4); // 02-09 to 02-12; 02-15 is closed
+    expect(["2027-02-09", "2027-02-10", "2027-02-11", "2027-02-12"].map(followUpSchoolDays)).toEqual([3, 2, 1, 0]);
+    expect(followUpSchoolDays("2026-12-17")).toBe(1); // the winter break: 12-18 only
   });
 
   it("prints the block: the players who planted, the jars, the later days by arm and the day-0 medians", () => {
@@ -1966,8 +2170,10 @@ describe("the night jar", () => {
     expect(blockOf(worse).slice(1)).toEqual([
       "Since 12-16: 2,400 treatment players with 25+ elements, 480 planted (20.0%; this week's bar 40%).",
       "Jars: 1,500 set, 1,100 opened (opened within 6 hours: 1,050); of 1,250 whose owner combined on a later day, 500 opened (40.0%; bar 80%); 1 player planted again after opening (0.1% of 1,000 who opened; bar 60%); refused 0 of 1 planting (0.0%; bar under 3%), short 1 of 1 opening (100.0%).",
-      "New players with 20+ discoveries on day 0 (1,200 control, 1,000 treatment): a later combining day within 7 days 25.0% and 20.0%, difference -5.0 points (95% interval -8.5 to -1.5). Keep at +3.0, on January cohorts.",
+      "New players with 20+ discoveries on day 0 (1,200 control, 1,000 treatment): a later combining day within 7 days 25.0% and 20.0%, difference -5.0 points (95% interval -8.5 to -1.5).",
       "Day 0 discoveries by combining, median: 48.5 control, 47 treatment (treatment -3.1%; harm screen: within 15%).",
+      "Decision cohort: no first day of 01-04 to 02-12 yet.",
+      RULE,
     ]);
   });
 
@@ -1978,7 +2184,7 @@ describe("the night jar", () => {
     const title = page.indexOf(TITLE);
     expect(page.slice(title - 3, title)).toEqual(["  Since 12-15 on 2 flagged networks: no records yet.", "  It is switched off now (SAVE_LAB.enabled in server/game/arm.ts).", ""]);
     // The notes follow it, after a blank line.
-    expect(page.slice(title + 5)).toEqual(["", "Note: No Google key, so the two GA rows are left out."]);
+    expect(page.slice(title + 7)).toEqual(["", "Note: No Google key, so the two GA rows are left out."]);
     // One line of it stands apart from a block before it, and joins the list when the others have one line each.
     const unread: Raw = { ...all, nightJar: { from: "2026-12-16", error: "no such table" } };
     expect(render(build(unread, now, opts)).split("\n").slice(-5)).toEqual([
@@ -2001,19 +2207,21 @@ describe("the night jar", () => {
       TITLE,
       "Since 12-16: 0 treatment players with 25+ elements, 0 planted (-; this week's bar 40%).",
       "Jars: 0 set, 0 opened (opened within 6 hours: 0); of 0 whose owner combined on a later day, 0 opened (-; bar 80%); 0 players planted again after opening (- of 0 who opened; bar 60%); refused 0 of 0 plantings (-; bar under 3%), short 0 of 0 openings (-).",
-      "New players with 20+ discoveries on day 0 (0 control, 0 treatment): a later combining day within 7 days - and -. Keep at +3.0, on January cohorts.",
+      "New players with 20+ discoveries on day 0 (0 control, 0 treatment): a later combining day within 7 days - and -.",
       "Day 0 discoveries by combining, median: - control, - treatment.",
+      "Decision cohort: no first day of 01-04 to 02-12 yet.",
+      RULE,
     ]);
     const cohortLine = (cells: JarCohortCell[]) => blockOf(withJar({ cohort: cells }))[3];
     // One arm alone: the other has no share at all.
     expect(cohortLine([cell("2026-12-16", "treatment", "control", 3, 0, 2)])).toBe(
-      "New players with 20+ discoveries on day 0 (0 control, 3 treatment): a later combining day within 7 days - and 0.0%. Keep at +3.0, on January cohorts.",
+      "New players with 20+ discoveries on day 0 (0 control, 3 treatment): a later combining day within 7 days - and 0.0%.",
     );
     // On the first days no player has a later day yet.
     const first = [cell("2026-12-16", "control", "control", 25, 0), cell("2026-12-16", "treatment", "control", 30, 0, 12)];
-    expect(cohortLine(first)).toBe("New players with 20+ discoveries on day 0 (25 control, 30 treatment): a later combining day within 7 days 0.0% and 0.0%. Keep at +3.0, on January cohorts.");
+    expect(cohortLine(first)).toBe("New players with 20+ discoveries on day 0 (25 control, 30 treatment): a later combining day within 7 days 0.0% and 0.0%.");
     expect(cohortLine([first[0]!, { ...first[1]!, later: 1 }])).toBe(
-      "New players with 20+ discoveries on day 0 (25 control, 30 treatment): a later combining day within 7 days 0.0% and 3.3%, difference +3.3 points (95% interval -3.2 to +9.9). Keep at +3.0, on January cohorts.",
+      "New players with 20+ discoveries on day 0 (25 control, 30 treatment): a later combining day within 7 days 0.0% and 3.3%, difference +3.3 points (95% interval -3.2 to +9.9).",
     );
   });
 
@@ -2041,6 +2249,135 @@ describe("the night jar", () => {
     expect(blockOf(running)).toEqual([...LINES, "It is switched off now (NIGHT_JAR.enabled in server/game/arm.ts)."]);
     expect(blockOf(byRow).slice(-2)).toEqual(["It is switched off now (NIGHT_JAR.enabled in server/game/arm.ts).", "It is switched off now (the row 'jar:off' in the meta table)."]);
   });
+
+  describe("the rule of 2026-12-19: an adjusted difference, the January bars and a harm stop", () => {
+    it("is the raw difference when no covariate varies, with HC1 errors under 30 networks", () => {
+      const fit = olsArm([{ x: [1, 0], n: 200, ones: 40, cluster: 1 }, { x: [1, 1], n: 200, ones: 60, cluster: 2 }], 30)!;
+      expect(fit.diff).toBeCloseTo(10, 10);
+      // HC1 of a 0/1 arm: N / (N − 2) × (p₁q₁ / n₁ + p₀q₀ / n₀), in points.
+      expect(fit.se).toBeCloseTo(100 * Math.sqrt((400 / 398) * ((0.2 * 0.8) / 200 + (0.3 * 0.7) / 200)), 8);
+      expect(fit).toMatchObject({ errors: "hc1", players: 400, clusters: 2, columns: 2 });
+      // No arm, or no player in one: nothing to fit.
+      expect(olsArm([{ x: [1, 0], n: 200, ones: 40, cluster: 1 }], 30)).toBeNull();
+      expect(olsArm([], 30)).toBeNull();
+    });
+
+    it("finds the effect within strata when the arms are spread unevenly across them, and drops a column the others fix", () => {
+      // Stratum A: 20% to 30%; stratum B: 60% to 70%. Treatment sits mostly in B, so the raw gap is +30.
+      const cells = [
+        { x: [1, 0, 0], n: 300, ones: 60, cluster: 1 },
+        { x: [1, 1, 0], n: 100, ones: 30, cluster: 2 },
+        { x: [1, 0, 1], n: 100, ones: 60, cluster: 3 },
+        { x: [1, 1, 1], n: 300, ones: 210, cluster: 4 },
+      ];
+      expect(olsArm(cells.map((c) => ({ ...c, x: c.x.slice(0, 2) })), 30)!.diff).toBeCloseTo(30, 8);
+      expect(olsArm(cells, 30)!.diff).toBeCloseTo(10, 8);
+      // A dummy for A beside the one for B is the intercept again: it drops out, and nothing changes.
+      const both = olsArm(cells.map((c) => ({ ...c, x: [...c.x, 1 - c.x[2]!] })), 30)!;
+      expect(both.columns).toBe(3);
+      expect(both.diff).toBeCloseTo(10, 8);
+      expect(both.se).toBeCloseTo(olsArm(cells, 30)!.se, 8);
+      // A level nobody has is a column of zeros: it drops out too.
+      expect(olsArm(cells.map((c) => ({ ...c, x: [...c.x, 0] })), 30)).toMatchObject({ columns: 3, diff: expect.closeTo(10, 8) });
+    });
+
+    it("clusters by network from 30 networks: one player a network reads as HC1, a class that moves together reads wider", () => {
+      // 40 players in each arm, a quarter of control and half of treatment with the outcome.
+      const players = Array.from({ length: 80 }, (_, i) => ({ x: [1, i < 40 ? 0 : 1], n: 1, ones: i < 40 ? Number(i % 4 === 0) : Number(i % 2 === 0), cluster: i }));
+      const alone = olsArm(players, 30)!;
+      const unclustered = olsArm(players.map((p) => ({ ...p, cluster: 0 })), 30)!;
+      expect([alone.errors, unclustered.errors]).toEqual(["network", "hc1"]);
+      expect(alone.diff).toBeCloseTo(25, 8);
+      expect(alone.se).toBeCloseTo(unclustered.se, 8);
+      // Two players a network with the same outcome: 40 networks, each a pair that moves together.
+      const sorted = [...players].sort((a, b) => a.x[1]! - b.x[1]! || a.ones - b.ones);
+      const pairs = olsArm(sorted.map((p, i) => ({ ...p, cluster: Math.floor(i / 2) })), 30)!;
+      expect(pairs).toMatchObject({ errors: "network", clusters: 40, diff: expect.closeTo(25, 8) });
+      expect(pairs.se / alone.se).toBeGreaterThan(1.3);
+    });
+
+    /** A January cohort: 40 networks of 5 players in each arm, half on each of two first days. */
+    const january = (treatmentOnes: (i: number) => number) => {
+      const covariates: JarCovariateCell[] = [];
+      for (const arm of ["control", "treatment"]) {
+        for (let i = 0; i < 40; i++) {
+          const odd = i % 2 === 1;
+          const ones = arm === "control" ? (i < 20 ? 2 : 1) : treatmentOnes(i);
+          covariates.push({ day0: odd ? "2027-01-05" : "2027-01-04", arm, device: odd ? "ipad" : "chromebook", schoolHours: !odd, source: odd ? "direct" : "search", net: covariates.length, players: 5, later: ones });
+        }
+      }
+      const cells = covariates.map((x) => cell(x.day0, x.arm, "control", x.players, x.later, x.arm === "treatment" ? 3 : 0));
+      return { covariates, cohort: cells };
+    };
+
+    it("adjusts for device, school hours, source and weekday, and is null until both arms have two players", () => {
+      // Control 30%, treatment 35% (2 of 5 in 30 networks, 1 in 10), the same in every covariate.
+      const { covariates } = january((i) => (Math.floor(i / 2) < 15 ? 2 : 1));
+      const fit = adjustedGap(covariates)!;
+      expect(fit).toMatchObject({ diff: expect.closeTo(5, 8), errors: "network", players: 400, clusters: 80 });
+      // The two first days, devices, hours and sources go together here: one column stands for all.
+      expect(fit.columns).toBe(3);
+      expect([fit.low, fit.high]).toEqual([expect.closeTo(5 - 1.96 * fit.se, 8), expect.closeTo(5 + 1.96 * fit.se, 8)]);
+      // A device that sends the arms apart: chromebooks 20% to 30%, iPads 60% to 70%, treatment mostly on iPads.
+      const confounded: JarCovariateCell[] = [
+        { day0: "2027-01-04", arm: "control", device: "chromebook", schoolHours: true, source: "search", net: 1, players: 300, later: 60 },
+        { day0: "2027-01-04", arm: "treatment", device: "chromebook", schoolHours: true, source: "search", net: 2, players: 100, later: 30 },
+        { day0: "2027-01-04", arm: "control", device: "ipad", schoolHours: true, source: "search", net: 3, players: 100, later: 60 },
+        { day0: "2027-01-04", arm: "treatment", device: "ipad", schoolHours: true, source: "search", net: 4, players: 300, later: 210 },
+      ];
+      expect(jarArms(confounded.map((x) => cell(x.day0, x.arm, "control", x.players, x.later))).later_difference!.diff).toBeCloseTo(30, 8);
+      expect(adjustedGap(confounded)).toMatchObject({ diff: expect.closeTo(10, 8), errors: "hc1", clusters: 4 });
+      expect(adjustedGap(confounded.filter((x) => x.arm === "control"))).toBeNull();
+      expect(adjustedGap([...confounded.filter((x) => x.arm === "control"), { ...confounded[1]!, players: 1, later: 1 }])).toBeNull();
+      expect(adjustedGap([])).toBeNull();
+    });
+
+    it("keeps at +1.5 adjusted when both January bars pass, prints both differences, and stops at -2.0 from 01-23", () => {
+      const keepable = january((i) => (Math.floor(i / 2) < 15 ? 2 : 1));
+      const bars = { ...mechanism, decidedLater: 50, decidedLaterOpened: 45 };
+      const read = at("2027-02-27T15:00:00Z");
+      const c = build(withJar({ mechanism: bars, ...keepable }), read, opts).night_jar;
+      // 3 of 5 planted in each treatment network: 60%; 45 of 50 returning owners opened: 90%.
+      expect(c.rule).toEqual({ planted_pct: 60, opened_pct: 90, bars_met: true, keep: true, harm_stop: false });
+      expect(c.decided!.later_adjusted).toMatchObject({ diff: expect.closeTo(5, 8) });
+      const se = c.decided!.later_adjusted!.se;
+      const block = blockOf(withJar({ mechanism: bars, ...keepable }), read);
+      const p = (v: number) => `${v < 0 ? "-" : "+"}${Math.abs(v).toFixed(1)}`;
+      expect(block).toContain(
+        `Decision cohort so far (200 control, 200 treatment): later day 30.0% and 35.0%, raw +5.0 points (95% interval -4.2 to +14.2), adjusted +5.0 points (95% interval ${p(5 - 1.96 * se)} to ${p(5 + 1.96 * se)}); ` +
+          "planted on day 0 60.0% (bar 40%), returning owners opened 90.0% (bar 80%).",
+      );
+      // The page's line has the adjusted difference too, over every first day.
+      expect(block.find((l) => l.startsWith("New players with 20+"))).toMatch(/, difference \+5\.0 points \(95% interval -4\.2 to \+14\.2\), adjusted \+5\.0 points \(95% interval /);
+      expect(block.at(-1)).toBe(RULE);
+      // A bar missed: 30 of 50 opened. Then no keep, whatever the difference.
+      const missed = build(withJar({ mechanism: { ...bars, decidedLaterOpened: 30 }, ...keepable }), read, opts).night_jar.rule;
+      expect(missed).toEqual({ planted_pct: 60, opened_pct: 60, bars_met: false, keep: false, harm_stop: false });
+      // Harm: treatment 20% against 30%. The stop is read from Sat 01-23 on, not before.
+      const harmful = january(() => 1);
+      expect(build(withJar({ mechanism: bars, ...harmful }), at("2027-01-22T15:00:00Z"), opts).night_jar.rule).toMatchObject({ keep: false, harm_stop: false });
+      const saturday = build(withJar({ mechanism: bars, ...harmful }), at("2027-01-23T15:00:00Z"), opts);
+      expect(saturday.night_jar.rule).toMatchObject({ keep: false, harm_stop: true });
+      expect(saturday.night_jar.decided!.later_adjusted!.diff).toBeCloseTo(-10, 8);
+      expect(lines(render(saturday)).find((l) => l.startsWith("Decision cohort"))).toMatch(/, adjusted -10\.0 points \(95% interval -\d+\.\d to -\d+\.\d\) !; planted on day 0/);
+    });
+
+    it("compares the adjusted difference with the line as the page prints it, to one decimal", () => {
+      // +1.5 keeps and +1.4 does not; a gap just under 1.5 that prints as +1.5 keeps too, as the page reads it.
+      const keepAt = (gap: number) => {
+        const cells: JarCovariateCell[] = [
+          { day0: "2027-01-04", arm: "control", device: "chromebook", schoolHours: true, source: "search", net: 1, players: 1_000, later: 300 },
+          { day0: "2027-01-04", arm: "treatment", device: "chromebook", schoolHours: true, source: "search", net: 2, players: 1_000, later: 300 + 10 * gap },
+        ];
+        const cohort = cells.map((x) => cell(x.day0, x.arm, "control", x.players, x.later, x.arm === "treatment" ? 500 : 0));
+        const mech = { ...mechanism, decidedLater: 10, decidedLaterOpened: 9 };
+        return build(withJar({ mechanism: mech, cohort, covariates: cells }), at("2027-02-27T15:00:00Z"), opts).night_jar.rule!.keep;
+      };
+      expect(keepAt(1.5)).toBe(true);
+      expect(keepAt(1.4)).toBe(false);
+      expect(keepAt(1.46)).toBe(true);
+    });
+  });
 });
 
 describe("dataChecksLine", () => {
@@ -2049,6 +2386,15 @@ describe("dataChecksLine", () => {
     expect(dataChecksLine(clean)).toBe(
       "Data checks: corrupt element costs 0, active recipes with a missing part 0, bad states 0, incomplete challenge days in the next 7 0; largest INT4 value 63,364 (limit 2,147,483,647).",
     );
+  });
+  it("counts the steps at their designed cap apart, with no mark: they saturate and cannot overflow", () => {
+    expect(dataChecksLine({ ...clean, int4_max: 56_838, steps_at_cap: 6 })).toBe(
+      "Data checks: corrupt element costs 0, active recipes with a missing part 0, bad states 0, incomplete challenge days in the next 7 0; largest INT4 value 56,838 (limit 2,147,483,647); steps at the cap: 6 rows.",
+    );
+    expect(dataChecksLine({ ...clean, steps_at_cap: 1 })).toMatch(/; steps at the cap: 1 row\.$/);
+    expect(dataChecksLine({ ...clean, steps_at_cap: 0 })).toMatch(/; steps at the cap: 0 rows\.$/);
+    // A real overflow in another column is still marked beside them.
+    expect(dataChecksLine({ ...clean, int4_max: 300_000_000, steps_at_cap: 6 })).toContain("largest INT4 value 300,000,000 ! (limit 2,147,483,647); steps at the cap: 6 rows.");
   });
   it("marks a failing count and an INT4 value past a tenth of the range", () => {
     const line = dataChecksLine({ ...clean, corrupt_cost: 3_747, int4_max: 2_094_889_539 });

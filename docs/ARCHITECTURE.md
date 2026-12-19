@@ -272,8 +272,15 @@ or that has failed, is rescued by one call to another model (`ask` in `server/ai
   and its names read natural and suitable. So the identical hedge at 3 s and the third call
   at 6 s are gone, and with them the events `third`, `third_won` and `uncached`. The comment
   on `FALLBACK_MODEL` has the same counts and probe.
-- **Second ask** ("never empty-handed", an experiment, **switched on** since the deploy of 2026-12-06 UTC, read from local day 2026-12-07: `NEVER_EMPTY` in
-  `server/game/arm.ts`). When on, for players whose public id has an odd hex digit at index 30
+- **Second ask** ("never empty-handed", an experiment, on from the deploy of 2026-12-06 UTC,
+  read from local day 2026-12-07, and **switched off for everyone** from the deploy of
+  2026-12-19 UTC: `NEVER_EMPTY` in `server/game/arm.ts`). Its 12-18 read found no gain in
+  day-0 depth, play or return, a possible harm to reaching 20 discoveries on day 0, and a cost
+  of 190-310 images a school day; failed calls were over 1% on two school days, the registered
+  trigger. The check-in reads local days 12-07 to 12-18 (`NEVER_EMPTY_TO`) as its final read,
+  and then a reversal read on the same digit over 12-19 to 2027-01-16
+  (`NEVER_EMPTY_REVERSAL`), which should come out near zero; digit 30 is not given to another
+  experiment before that. The code path below stays until a later change removes it. When on, for players whose public id has an odd hex digit at index 30
   (`armOf`; a pure function of the id, so nothing is stored), a never-tried mix whose answer is
   an element the player already owns is asked once more with that answer on the avoid list
   (`neverEmpty`, `server/game/combine.ts`). Only a mix with no recipe row at all qualifies: a
@@ -311,7 +318,8 @@ or that has failed, is rescued by one call to another model (`ask` in `server/ai
   shipped state ("ships switched on" or "off", on the digit at index 30) in `server/game/arm.test.ts`.
   `scripts/analytics/checkin.test.ts` fails when the flag is on with no start day. Switching
   it off again is the first and third edit: the start day stays, so the check-in keeps its
-  reads.
+  reads; switching it off for good also sets `NEVER_EMPTY_TO` to the last local day it was on
+  (a test fails when the flag is off after a run with no last day).
 
 Daily stats `llm:<event>` (counters as in "Abuse & cost defenses"; `CombineEvent` in
 `server/ai/llm.ts`): `hedged` (the fallback call was started because the first call was still
@@ -1090,8 +1098,13 @@ button. `SAVE_LAB` in `server/game/arm.ts` is its switch and holds its digit.
   network-days, the share with a combining day after day 0 within 7 days, treatment minus
   control. It is decided on the records created 2027-01-04 to 2027-01-22 and read on Sat
   01-30: keep it on those networks at +8 points or more with 120 or more activated records in
-  each arm; below +8, remove it; with fewer than 120 in an arm, run on to the hard stop, Fri
-  2027-02-26. The first week (live from local day 2026-12-15) reads only the mechanism, on Sat
+  each arm. Below +8 (amended 2026-12-19, before the January records): keep it as a small
+  feature on the flagged networks if the share of records holding a lab key is 10 points or
+  more higher in treatment, with 100 or more records in each arm; otherwise remove it. With
+  fewer than 120 in an arm, run on to the hard stop, Fri 2027-02-26. If the Night Jar is
+  switched off at its futility read of 01-23, the 01-30 read uses only the records created
+  before that. The gap is read within each arm of the jar as well as pooled: in December 14 of
+  the 15 returning treatment records were jar-treatment records too. The first week (live from local day 2026-12-15) reads only the mechanism, on Sat
   12-19: the share of treatment records that hold a lab key, against a bar of 30% (about 10%
   is expected in control).
   Two notes for that read, also on `SAVE_LAB_PLAN` in `scripts/analytics/checkin.ts`. The
@@ -1372,11 +1385,24 @@ shows), `JAR_GROWS` (3) and `jarReady(setDay, today)` (any later local day, with
   0 and made 20 or more discoveries by combining that day, the share with a combining day
   after day 0 within 7 days, treatment minus control. That line of 20 is where the jar appears
   for a new player (25 elements with the five starters), so the jar cannot change who is in
-  the cohort. Keep it for everyone at +3.0 points or more; otherwise remove the jar, its
-  flag, its table and its check-in block in one change. It stops Fri 2027-02-26 and is read
-  Sat 02-27. Futility, read Sat 2027-01-23: remove it if under 40% of the treatment players
-  who reached 20 discoveries on day 0 planted that day, or if the difference is below -4
-  points and negative on most cohort days. This week (live from local day 2026-12-16) only
+  the cohort. The rule (amended 2026-12-19, before the January cohorts; it was a raw point
+  estimate of +3.0, which at a standard error of about 1.6 points keeps a true +3 only half
+  the time): keep it for everyone at a covariate-adjusted difference of +1.5 points or more, if
+  both January mechanism bars pass (40% or more of the cohort's treatment players planted on
+  day 0; 80% or more of the jars set from 01-04 whose owner combined on a later day were
+  opened); otherwise remove the jar, its flag, its table and its check-in block in one change.
+  A jar with no true effect is kept about 15-17% of the time under it, a cost the owner
+  accepted. The adjustment is a linear probability model (least squares of the 0/1 outcome on
+  the arm and covariates fixed at creation or at day 0's first event, before the jar can act:
+  device class, a first event in US school hours 13:00-21:00 UTC, the referrer's source class
+  search / classroom platform / direct / other, and day 0's weekday), with a standard error
+  clustered by creation network (CR1; HC1 under 30 networks). First days whose 7 days of
+  follow-up hold fewer than 4 school days (a mid-winter break in Presidents' week, 02-15 to
+  02-19, counted for this rule only) are read apart and left out. It stops Fri 2027-02-26 and
+  is read Sat 02-27. Harm stop: from Sat 2027-01-23, on each Saturday read, stop if the
+  adjusted difference of the decision cohort so far is -2.0 points or lower. Futility, read
+  Sat 2027-01-23: remove it if under 40% of the treatment players who reached 20 discoveries
+  on day 0 planted that day. This week (live from local day 2026-12-16) only
   the mechanism is read, on Sat 12-19: the planted share of treatment players with 25 or more
   elements (go at 40%; rework it over the winter break at 25 to 40%; stop under 25%), the
   jars opened by owners who combined on a later day (bar 80%), the players who planted again
@@ -1385,8 +1411,8 @@ shows), `JAR_GROWS` (3) and `jarReady(setDay, today)` (any later local day, with
   Five notes for those reads, also on `NIGHT_JAR_PLAN` in `scripts/analytics/checkin.ts`.
   The decision is read on school-day first days 2027-01-04 to 2027-02-12 only, while the
   page's line reads every first day since 2026-12-16, the last school days of December
-  included, whose 7 days run into the winter break: the decision's own numbers are
-  `night_jar.decided` in `--json`. The cohort's line is a count, and never empty-handed gives
+  included, whose 7 days run into the winter break: the decision's own numbers are the
+  block's "Decision cohort" line and `night_jar.decided` in `--json`. The cohort's line is a count, and never empty-handed gives
   its treatment arm more discoveries per combine, so a player there reaches 20 a little
   sooner; the two split players on different digits, so both arms of the jar hold the same
   mix, but the January read should also be made within each never-empty arm
@@ -1452,7 +1478,12 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
 
 - **Reading them.** `npm run checkin` (`scripts/analytics/checkin.ts`, read-only) prints one
   page: the latest school week against the four before it, by week, with a "!" on a value
-  outside its normal range (`NORMAL`). Its eight rows: active players per school day; new
+  outside its normal range (`NORMAL`). The first week back after the winter break (2027-01-04)
+  is never a reference week, though it is a full one (`NOT_REFERENCE_WEEKS`): earlier winters
+  ran it at 65-85% of the week before the break. Its eight rows: players who loaded, per
+  school day ("1 Players who loaded, per school day"; it was "Active players", which read as
+  players who played), with "who mixed (1+ combine)" under it, those with a combine that day,
+  no range of its own yet; new
   players who combined on day 0, with the Google-referred share; day-0 activation of
   Google-referred and of direct new players; new players back on any of days 1-7; players first
   seen 7 or more days earlier, per school day; schools (networks with 10 or more players who
@@ -1464,7 +1495,13 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   fall as players grow; it is still in the `--json` output (`art_by_day`), unmarked.
   Then the last two for the latest school days (with GA's users who saw a real combine error or
   were refused by the platform rule, when the Google key in `.env` exists) and a line each for
-  the model fallback (shares of the shown school days' `budget.llm` calls. A window that
+  mixing players ("Mixing players (1+ combine, local days): Mon 12-14 483, ...; through Thu
+  12-17: WAU 1,751, MAU-28 4,106, 67.6% of whom mixed on one day only.": real players with a
+  combine on each of the last school days by local day, the `mixing` column of the activity
+  query; WAU and MAU-28 are the real players with a combine on one of the 7 or the 28 local
+  days that end on the last complete one, and the share is of those 28-day players who mixed on
+  exactly one of the 28, in one statement that counts each player's days before it counts
+  players, so it needs no `count(DISTINCT)`), the model fallback (shares of the shown school days' `budget.llm` calls. A window that
   starts on or after UTC day 2026-12-16, `FALLBACK_FROM`, the first full day with the
   fallback model, reads "Model fallback, <from> to <to>: X% of calls got a fallback call at
   5 s, the fallback won Y% of those, Z% answered after 5 s." A window that holds an earlier
@@ -1490,7 +1527,11 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   costs, active recipes with a missing or inactive part, bad image/counter/player_days states,
   incomplete challenge days in the next 7, a day being complete with its three step counts and
   three targets that are each an active, costed element, so a target id with no element row is
-  a gap; and the largest value in a growing INT4 column, marked past a tenth of the range. One
+  a gap; and the largest value in a growing INT4 column, marked past a tenth of the range.
+  `elements.steps` is not among those columns: combine saturates it at 2,147,483,647
+  (`STEPS_MAX`), so it cannot overflow, and its rows at the cap are counted apart with no mark,
+  "; steps at the cap: N rows." Six such rows from one player's chain held the line at "!"
+  every day until 2026-12-19, which would have hidden a real overflow elsewhere. One
   statement, which reads the elements table once. If it fails, the rest of the page still
   prints and the line reads "Data checks: could not be read ! (<the error>)."),
   the lab key (daily stats `labkey:*` over the last 7 finished UTC days; the labs those
@@ -1510,7 +1551,13 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   interval, day 0 of activated new players as medians only, the `neh:*` counters and the
   school days left to the next stop date). Day 0 has no means because discoveries and active
   minutes are heavy-tailed: with no treatment at all the two arms' means were about a fifth
-  apart (16-29 Nov) while the medians agreed. The counters line reads "Second asks: N made, N
+  apart (16-29 Nov) while the medians agreed. Once `NEVER_EMPTY_TO` is set (2026-12-18, the
+  last local day it was on) its reads stop on that day, the title reads "Experiment: never
+  empty-handed (off for everyone after 12-18; final read 12-07 to 12-18, reversal read 12-19
+  to 01-16)", and the stop line gives way to "Reversal read, digit 30 with the feature off
+  (expected near zero): 12-19 to <last day>, x control, y treatment, difference +d (95%
+  interval lo to hi)." (or "no complete local day yet."): the yields statement again, over the
+  complete local days of `NEVER_EMPTY_REVERSAL` so far, one query more from the first of them. The counters line reads "Second asks: N made, N
   of them used (X%), N of those for a brand-new element; N first answers kept, N of them with
   no second ask (a slow first answer)". After it comes the not saved experiment (see "Not
   saved"): one line while `SAVE_LAB_FROM` is null or its one query fails ("Experiment: not
@@ -1520,10 +1567,16 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   is a complete local day since `SAVE_LAB_FROM` and who combined on it, split by the digit at
   index 28 of the public id: "Since 12-15 on N flagged networks: A control and B treatment
   activated new records." (or "no records yet."), "Holding a lab key: x% control, y%
-  treatment (this week's bar: 30% in treatment).", "Opened again by key: a control, b
-  treatment." and "Played on a later day within 7 days: x% (a of A) control, y% (b of B)
-  treatment, difference +d points (95% interval lo to hi). Keep at +8 with 120 an arm, on
-  January records." A later day is a day with a combine among the 7 after day 0. A record has
+  treatment, gap +g points (this week's bar: 30% in treatment).", "Opened again by key: a
+  control, b treatment.", "Played on a later day within 7 days: x% (a of A) control, y% (b of
+  B) treatment, difference +d points (95% interval lo to hi).", the same later days within
+  each arm of the Night Jar ("Within the jar's control arm: later day ..." and "Within the
+  jar's treatment arm: ..."; the statement groups the records by both arms, and the pooled
+  numbers add them up), and the rule of the 01-30 read ("Rule on Sat 01-30: keep at +8 points
+  or more with 120+ records an arm; below +8, keep it as a small feature on flagged networks
+  if the key-share gap is +10 points or more with 100+ records an arm; otherwise remove it. If
+  the jar is switched off at its 01-23 read, use only the records created before that."). A
+  later day is a day with a combine among the 7 after day 0. A record has
   those 7 days to gain one, so the shares of recent records are still rising, in both arms
   alike. The interval is the normal approximation for two shares (`shareOfArm` into
   `armDifference`), left out until an arm has a share between 0 and 100%. After the first
@@ -1567,21 +1620,38 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   of `jar:opened`. Then the metric's cohort
   over the complete local days since `NIGHT_JAR_FROM`: "New players with 20+ discoveries on
   day 0 (A control, B treatment): a later combining day within 7 days x% and y%, difference
-  +d points (95% interval lo to hi). Keep at +3.0, on January cohorts." These are the real
+  +d points (95% interval lo to hi), adjusted +a points (95% interval lo to hi)." The adjusted
+  difference is the rule's (see "The Night Jar"): a fourth statement counts the same players
+  by first day, arm, device class, school hours, source class and creation network (the
+  network leaves it only as a `dense_rank` number of that run), and `adjustedGap` fits the
+  linear probability model on those cells, exactly as on the players (`olsArm`: least squares
+  by Cholesky, a column the others fix dropped, the sandwich clustered by network). These are the real
   new players, legacy excluded, who combined on day 0 and made 20 or more discoveries by
   combining that day, counted as the day-0 query of never empty-handed counts them; a later
   day is one of the 7 days after day 0 with a combine, by the rule above; the
   interval is the one of not saved, left out until an arm has a share between 0 and 100%; and
   a player has 7 days to gain a later day, so the shares of recent players are still rising,
-  in both arms alike. Last "Day 0 discoveries by combining, median: c control, t treatment
+  in both arms alike. Then "Day 0 discoveries by combining, median: c control, t treatment
   (treatment +g%; harm screen: within 15%)." over every activated new player of the same
   days, whatever they found, in a statement of its own (on this database `count(DISTINCT
   ...)` beside a percentile returns the row count). In its first week that screen is inside
   ordinary noise: before the jar existed the two arms of digit 33 stood at 48 and 56 (see
-  the test's record under "The Night Jar"). The block ends with "It is switched off
+  the test's record under "The Night Jar"). Then the decision's cohort so far, the school-day
+  first days 01-04 to 02-12 whose follow-up holds 4 school days or more ("Decision cohort so
+  far (A control, B treatment): later day x% and y%, raw +d points (95% interval lo to hi),
+  adjusted +a points (95% interval lo to hi); planted on day 0 p% (bar 40%), returning owners
+  opened o% (bar 80%)." with "!" after the adjusted interval on a harm stop, or "Decision
+  cohort: no first day of 01-04 to 02-12 yet."), a line for the first days read apart when
+  there are any ("Read apart (under 4 school days in the 7 after day 0: <days>): ..."), and the
+  rule in one line ("Rule on Sat 02-27: keep at an adjusted difference of +1.5 points or more,
+  if 40%+ of treatment players planted on day 0 and 80%+ of returning owners opened; otherwise
+  remove it. Harm stop from Sat 01-23, each Saturday: stop at -2.0 or lower. Adjusted for
+  ..."). The rule compares the adjusted difference as the page prints it, to one decimal. The
+  opened bar counts the jars set from 01-04 (`decided_later` and `decided_later_opened` in the
+  mechanism statement). The block ends with "It is switched off
   now (...)" when the flag is off or the meta row `'jar:off'` exists. Its cohort line reads
-  every first day since `NIGHT_JAR_FROM`; the cohort the decision is on is in `--json` only
-  (see `night_jar` below). The cost line counts second asks as model calls, since
+  every first day since `NIGHT_JAR_FROM`; the cohort the decision is on is its "Decision
+  cohort" line and `night_jar.decided` in `--json` (see `night_jar` below). The cost line counts second asks as model calls, since
   `budget.llm` does not. Fallback calls, corrective retries and the hedges of earlier days
   are in neither its model calls nor its total: when the 7 days have any (`llm:hedged` +
   `llm:retried` + `llm:third` + `llm:corrected`; a stat that does not exist reads as 0, and
@@ -1639,7 +1709,15 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   `never_empty_treatment`), `cohort_days` (the cohort by first day, arm of the jar and arm
   of never empty-handed, which the futility read's "negative on most cohort days" is read
   from), `switched_off` (the meta row `'jar:off'` exists), `unread` and `plan` (the record,
-  with `laterHours` and `tripwireHours`, the 8 and the 6 of the two rules above)).
+  with `laterHours` and `tripwireHours`, the 8 and the 6 of the two rules above), and from
+  2026-12-19 `later_adjusted` (the adjusted difference with `se`, `errors` ("network" or
+  "hc1"), `players`, `clusters` and `columns`), `decided.later_adjusted`,
+  `decided.short_follow_up` (the first days read apart, with both arms) and `rule`
+  (`planted_pct`, `opened_pct`, `bars_met`, `keep`, `harm_stop`). Also from 2026-12-19:
+  `mixing` (`school_days`, `through`, `wau`, `mau28`, `one_day`, `one_day_pct`),
+  `weeks[].mixing_per_school_day`, `data_checks.steps_at_cap`, `never_empty.to` and
+  `never_empty.reversal`, and `save_lab.keyed_difference` and `save_lab.by_jar` (both arms of
+  not saved and the two differences within each arm of the jar)).
   `npm run analytics:pull` is the on-demand deep
   dive: GA4, Search Console and Bing into about a dozen JSON files under the gitignored
   `.analytics/`, for a question that needs traffic, funnel or search detail.
