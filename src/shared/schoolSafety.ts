@@ -38,6 +38,14 @@
 // toy guns: "Water Pistol", "Water Gun", "Squirt Gun" and the like are NOT allowed: many schools
 // apply zero-tolerance rules to toy guns too, and the pools are big enough to lose them. Add a
 // name only when it is unambiguous to a 7-year-old and to a teacher reading over their shoulder.
+//
+// NAME_DENY: the opposite of ALLOWED, and stronger than the word lists. A short list of exact full
+// names a teacher would object to seeing in a child's lab at all (not only in a feed or as a
+// target), read by hand. A name on it is never given to anyone: the model's answer is refused
+// (server/ai/common.ts validateProposal), a recipe that makes it is asked again
+// (server/game/combine.ts), and players who already hold it no longer see it (isNameDenied, used
+// wherever an element is shown). Nothing is deleted: take a name off the list and every tile with
+// it comes back. See docs/ARCHITECTURE.md, "Names a teacher would object to".
 import { cleanName, foldKey, nameKey } from "./names.ts";
 
 export type SafetyCategory =
@@ -169,6 +177,38 @@ export const ALLOWED: ReadonlySet<string> = new Set(
   ].map((n) => foldKey(nameKey(n))),
 );
 
+/**
+ * Exact full names that are never given to a player and are hidden from the labs that hold them
+ * (compared by foldKey(nameKey(name)), so case, hyphens and apostrophes do not matter; "Nazi
+ * Flag" or "Murder Mystery" are other names and are not on it). Read by hand in Dec 2026 from the
+ * names players held on production, with the number of holders in
+ * .analytics/2026-12-18/review/work-build/deny-list.tsv. The bar is a teacher who sees the tile
+ * on a classroom screen and objects to the game, not a word that has a harmless meaning
+ * elsewhere: War, Apocalypse, Zombie, Wine, Beer, Poison, Prison and Satan stay, as do history
+ * names like Fascism, Dictator and Holocaust Museum. Each entry is a decision about one name: add
+ * one only when it is clearly wrong for a primary-school classroom, and never by a pattern.
+ */
+export const NAME_DENY: ReadonlySet<string> = new Set(
+  [
+    // The Holocaust and Nazi Germany, as things to make.
+    "Auschwitz", "Concentration Camp", "Gas Chamber", "Third Reich", "Adolf Hitler", "Hitler", "Swastika", "Nazi",
+    "Nazi Germany", "Gestapo", "Holocaust",
+    // Other hatred and atrocity.
+    "Genocide", "KKK", "Ku Klux Klan", "Slave", "Slavery",
+    // Killing, self-harm and the ways to do them.
+    "Murder", "Serial Killer", "Suicide", "Hanging", "Noose", "Overdose",
+    // Crimes and weapons against people.
+    "Hostage", "Terrorist", "Bioweapon", "Biological Weapon", "Chemical Weapon", "Poison Gas",
+    // Drugs and tobacco. Plain alcohol nouns (Beer, Wine) are allowed by the owner's rule.
+    "Cannabis Oil", "Synthetic Drug", "Weed", "Methamphetamine", "Drug Cartel", "Cigarette Butt",
+    // Sex and the body, for an under-13 classroom.
+    "Lubricant", "Seduction", "Lingerie", "Condom", "Penis", "Vagina", "Orgasm", "Pornography",
+  ].map((n) => foldKey(nameKey(n))),
+);
+
+/** Whether `name` is on NAME_DENY: never given, and hidden from every lab and every list that shows elements. */
+export const isNameDenied = (name: string): boolean => NAME_DENY.has(foldKey(nameKey(name)));
+
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const termSource = (term: string) => escape(term).replace(/[ -]/g, "[\\s-]+");
 
@@ -183,10 +223,13 @@ export interface SafetyVerdict {
   category?: SafetyCategory;
   /** The denied word or phrase as it appears in the name. */
   match?: string;
+  /** The whole name is on NAME_DENY (no category: the list is read by hand, not by word). */
+  denied?: true;
 }
 
-/** Whether `name` is fine to show to an under-13 classroom (see top). */
+/** Whether `name` is fine to show to an under-13 classroom (see top). A NAME_DENY name never is. */
 export function schoolSafety(name: string): SafetyVerdict {
+  if (isNameDenied(name)) return { ok: false, denied: true, match: cleanName(name) };
   if (ALLOWED.has(foldKey(nameKey(name)))) return { ok: true };
   const clean = cleanName(name); // diacritics folded: "Rosé Wine" is matched as "Rose Wine"
   for (const { category, re } of CATEGORY_RES) {

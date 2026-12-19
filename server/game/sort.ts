@@ -7,6 +7,7 @@
 // invent() in combine.ts.
 import type { Context } from "@netlify/functions";
 import { SORT_MAX_ELEMENTS, type SortResponse, type SortSpec } from "../../src/shared/api.ts";
+import { isNameDenied } from "../../src/shared/schoolSafety.ts";
 import { questionsPer } from "../../src/shared/sortSpec.ts";
 import { AiUnavailable, scoreElements, sortEngineId, type ScoreItem, type ScoreOutcome } from "../ai/index.ts";
 import { q, t } from "../db.ts";
@@ -66,7 +67,8 @@ export async function sortLibrary(req: Request, context: Context): Promise<Respo
 /**
  * The player's owned, active elements: the requested ones (unowned or inactive ids are dropped
  * silently: a stale tab or a purge must not fail the sort), or the whole library newest first,
- * one row past SORT_MAX_ELEMENTS so the caller can tell it was cut.
+ * one row past SORT_MAX_ELEMENTS so the caller can tell it was cut. A name on NAME_DENY
+ * (src/shared/schoolSafety.ts) is left out, as the library leaves it out.
  */
 export async function scorable(playerId: string, ids?: readonly string[]): Promise<ScoreItem[]> {
   const rows = ids
@@ -87,7 +89,7 @@ export async function scorable(playerId: string, ids?: readonly string[]): Promi
         [playerId, SORT_MAX_ELEMENTS + 1],
       );
   // INT8 ids stay strings (they exceed 2^53): never Number() them.
-  return rows.map((r) => ({ id: String(r.id), name: r.name }));
+  return rows.filter((r) => !isNameDenied(r.name)).map((r) => ({ id: String(r.id), name: r.name }));
 }
 
 const permille = (v: unknown): number | null =>

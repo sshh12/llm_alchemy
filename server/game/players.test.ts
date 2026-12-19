@@ -8,7 +8,7 @@ vi.mock("../db.ts", async (orig) => ({
   q1: async (text: string, params: unknown[] = []) => ((await m.db(text, params)) as unknown[])[0],
 }));
 
-const { activitySql, countActivity, createPlayer, recentElements, touchPlayer } = await import("./players.ts");
+const { activitySql, countActivity, createPlayer, library, recentElements, touchPlayer } = await import("./players.ts");
 
 const undefinedColumn = () => Object.assign(new Error('column "first_at" does not exist'), { code: "42703" });
 const sqls = () => m.db.mock.calls.map((c) => String(c[0]));
@@ -155,6 +155,12 @@ describe("fresh feed", () => {
     expect(hidden()).toEqual([4]);
   });
 
+  it("never shows a name on NAME_DENY, also one the word lists let through", async () => {
+    newest([el(1, "Volcano"), el(2, "Concentration Camp"), el(3, "auschwitz"), el(4, "Geyser")]);
+    expect(await names()).toEqual(["Volcano", "Geyser"]);
+    expect(hidden()).toEqual([2]);
+  });
+
   it("never shows an alcohol, tobacco, coffin or headstone emoji, whatever the name", async () => {
     newest([
       el(1, "Volcano", "🌋"),
@@ -270,5 +276,18 @@ describe("player_days.net (the day's network, for \"Your school today\")", () =>
   it("a resumed-tab refresh writes no network (it writes no row)", async () => {
     await touchPlayer("7", "2026-11-30", { refresh: true, net: NET });
     expect(sqls().some((s) => s.includes("player_days"))).toBe(false);
+  });
+});
+
+describe("library", () => {
+  const entry = (id: number, name: string) => ({ id: String(id), name, emoji: "✨", status: "active", discovered_at: new Date(1_700_000_000_000 + id) });
+
+  it("leaves out an element whose name is on NAME_DENY, in any case, and keeps everything else in order", async () => {
+    m.db.mockResolvedValue([entry(1, "Water"), entry(2, "Murder"), entry(3, "Murder Mystery"), entry(4, "GAS CHAMBER"), entry(5, "Zombie"), entry(6, "War")]);
+    expect((await library("77")).map((r) => r.name)).toEqual(["Water", "Murder Mystery", "Zombie", "War"]);
+    // Read-only: the discovery rows stay, so the tiles come back if a name leaves the list.
+    expect(sqls()).toHaveLength(1);
+    expect(sqls()[0]).toMatch(/^\s*SELECT/);
+    expect(sqls()[0]).toContain("e.status = 'active'");
   });
 });

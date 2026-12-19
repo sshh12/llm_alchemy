@@ -2,7 +2,7 @@ import type { Context } from "@netlify/functions";
 import type pg from "pg";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CombineResponse, SortSpec } from "../../src/shared/api.ts";
-import { AiUnavailable, Fizzled, type ElementProposal, type ScoreOutcome } from "../ai/index.ts";
+import { AiUnavailable, Fizzled, NAME_DENIED, type ElementProposal, type ScoreOutcome } from "../ai/index.ts";
 import { HEDGE_AFTER_MS } from "../ai/llm.ts";
 import { BUDGETS } from "../ratelimit.ts";
 import { encodeSession, type PlayerRow } from "../session.ts";
@@ -487,6 +487,8 @@ describe("fizzle reasons", () => {
     expect(fizzleKind('"Fire" is one of the ingredients; the result must be something new')).toBe("validation");
     expect(fizzleKind("the name just glues ingredient words together")).toBe("validation");
     expect(fizzleKind("mock fizzle hook")).toBe("mock");
+    expect(fizzleKind(`"Murder": ${NAME_DENIED}`)).toBe("denied");
+    expect(fizzleKind(`"Murder": ${NAME_DENIED}; the name just glues ingredient words together`)).toBe("denied");
   });
 
 });
@@ -978,5 +980,110 @@ describe("never empty-handed", () => {
     expect(asks()).toBe(1);
     expect(lookups).toEqual([]);
     expect(m.bumpStat).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------- names a teacher would object to
+
+describe("names on NAME_DENY", () => {
+  /** What the recipe lookup finds for the mix, and the player's two ingredients. */
+  let recipe: Record<string, unknown>[];
+  let owned: Record<string, unknown>[];
+  /** SQL the store transaction ran, in order. */
+  let stored: string[];
+
+  const mix = () =>
+    combineElements(
+      new Request("https://alchemy.test/api/combine", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-ia-client": "1", cookie: `ia_session=${encodeSession("77", 1)}` },
+        body: JSON.stringify({ ids: ["1", "2"], clientDate: "2026-12-21" }),
+      }),
+      { ip: "203.0.113.7" } as Context,
+    );
+
+  beforeEach(() => {
+    process.env.SESSION_SECRET = "test-secret-".padEnd(48, "x");
+    vi.clearAllMocks();
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    m.playerForClaims.mockResolvedValue({ id: "77", public_id: "pub-77", legacy_user_id: null, created_at: new Date(), session_version: 1, legacy_import_count: 0 });
+    m.completeTiers.mockResolvedValue({ completed: [], done: [] });
+    m.bumpStat.mockResolvedValue(undefined);
+    m.proposeElement.mockReset();
+    m.proposeElement.mockResolvedValue(proposal);
+    recipe = [];
+    owned = [row({ id: "1", name: "Human", status: "active" }), row({ id: "2", name: "Poison", status: "active" })];
+    stored = [];
+    m.db.mockImplementation(async (sql: string) => {
+      if (/FROM \S+discoveries d\s+JOIN/.test(sql)) return owned;
+      if (/SELECT r\.id AS recipe_id/.test(sql)) return recipe;
+      if (/SELECT r\.ingredient_ids, e\.name_key/.test(sql)) return [];
+      if (/INSERT INTO \S+discoveries/.test(sql)) return [{ discovered_at: new Date("2026-12-21T15:00:00Z") }];
+      if (/INSERT INTO \S+player_days/.test(sql)) return [];
+      throw new Error(`unexpected query: ${sql}`);
+    });
+    // The store runs for real: the recipe it finds is the one the lookup found.
+    m.withTx.mockImplementation((fn: (c: pg.PoolClient) => Promise<unknown>) => {
+      const fake = fakeClient([
+        [/SELECT r\.id AS recipe_id/, () => recipe],
+        [byKey, () => []],
+        [/e\.fold_key = \$1/, () => []],
+        [/INSERT INTO \S+elements/, (p) => [row({ id: "900", name: p[0], status: "active" })]],
+        [/UPDATE \S+recipes SET result_id/, () => [{ id: "500" }]],
+        [/INSERT INTO \S+recipes/, () => [{ id: "700" }]],
+        [/INSERT INTO \S+discoveries/, () => [{ discovered_at: new Date("2026-12-21T15:00:00Z") }]],
+      ]);
+      stored = fake.seen;
+      return fn(fake.client);
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("asks the model again for a known recipe whose result is denied, as for a quarantined result, and keeps the element", async () => {
+    recipe = [{ recipe_id: "500", recipe_status: "active", protected: false, ...row({ id: "800", name: "Murder", status: "active" }) }];
+    const res = await mix();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ result: { name: "Rain Forest" }, recipeNew: true, firstEver: true });
+    expect(m.proposeElement).toHaveBeenCalledTimes(1);
+    // The recipe row now makes the new answer; the denied element itself is never written.
+    expect(stored.some((q) => /UPDATE \S+recipes SET result_id/.test(q))).toBe(true);
+    expect(stored.some((q) => /UPDATE \S+elements/.test(q) || /DELETE/.test(q))).toBe(false);
+  });
+
+  it("matches the result's name in any case", async () => {
+    recipe = [{ recipe_id: "500", recipe_status: "active", protected: false, ...row({ id: "800", name: "GAS CHAMBER", status: "active" }) }];
+    expect((await mix()).status).toBe(200);
+    expect(m.proposeElement).toHaveBeenCalledTimes(1);
+  });
+
+  it("still serves a known recipe whose result is not denied, without asking the model", async () => {
+    recipe = [{ recipe_id: "500", recipe_status: "active", protected: false, ...row({ id: "800", name: "Murder Mystery", status: "active" }) }];
+    const res = await mix();
+    expect(await res.json()).toMatchObject({ result: { name: "Murder Mystery" }, recipeNew: false });
+    expect(m.proposeElement).not.toHaveBeenCalled();
+  });
+
+  it("makes nothing from a protected recipe whose result is denied, and logs it as expected", async () => {
+    recipe = [{ recipe_id: "501", recipe_status: "active", protected: true, ...row({ id: "801", name: "Poison Gas", status: "active" }) }];
+    await expect(mix()).rejects.toMatchObject({ status: 422, code: "fizzled" });
+    expect(m.proposeElement).not.toHaveBeenCalled();
+    expect(m.bumpStat).toHaveBeenCalledWith("fizzle:protected_unusable");
+    expect(console.info).toHaveBeenCalledWith("[combine] protected recipe makes a denied name", "501");
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("treats a denied element in the player's library as not owned, so it cannot be mixed", async () => {
+    owned = [row({ id: "1", name: "Human", status: "active" }), row({ id: "2", name: "Overdose", status: "active" })];
+    await expect(mix()).rejects.toMatchObject({ status: 403, code: "not_owned" });
+    expect(m.proposeElement).not.toHaveBeenCalled();
+  });
+
+  it("counts a denied answer whose corrective retry was denied too as fizzle:denied", async () => {
+    m.proposeElement.mockRejectedValue(new Fizzled(`"Murder": ${NAME_DENIED}`));
+    await expect(mix()).rejects.toMatchObject({ status: 422, code: "fizzled" });
+    expect(m.bumpStat).toHaveBeenCalledWith("fizzle:denied");
   });
 });

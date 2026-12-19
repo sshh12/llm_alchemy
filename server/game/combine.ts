@@ -4,6 +4,9 @@
 // also scored for it (best-effort, capped at SORT_PIGGYBACK_MS) so the client needs no extra call.
 // The "never empty-handed" experiment (neverEmpty; its switch is in ./arm.ts) asks the model a
 // second time when a never-tried mix answers with something the player already owns.
+// Names a teacher would object to (NAME_DENY, src/shared/schoolSafety.ts) are never given: the
+// model's answer is refused like any invalid answer, a recipe that makes one is asked again as a
+// recipe with a quarantined result is, and such an element in the player's library cannot be used.
 import type { Context } from "@netlify/functions";
 import type pg from "pg";
 import { z } from "zod";
@@ -14,12 +17,14 @@ import {
   type SortScore,
   type SortSpec,
 } from "../../src/shared/api.ts";
+import { isNameDenied } from "../../src/shared/schoolSafety.ts";
 import { questionsPer } from "../../src/shared/sortSpec.ts";
 import { q, q1, t, withTx, type Queryable } from "../db.ts";
 import {
   AiUnavailable,
   DEADLINE_MS,
   Fizzled,
+  NAME_DENIED,
   proposeElement,
   scoreElements,
   type AvoidResult,
@@ -119,18 +124,28 @@ async function findRecipe(key: string[], client?: Queryable): Promise<RecipeRow 
   return { recipe_id, recipe_status, protected: isProtected, result: element.id ? element : null };
 }
 
-/** A recipe can be served as-is only if it and its result are active. */
+/**
+ * A recipe can be served as-is only if it and its result are active and the result's name is not
+ * on NAME_DENY. Otherwise it is re-rolled like a recipe whose result was quarantined (the heal in
+ * storeInvention), unless it is protected. The element itself is untouched.
+ */
 const usable = (r: RecipeRow): r is RecipeRow & { result: ResultRow } =>
-  r.recipe_status === "active" && r.result?.status === "active";
+  r.recipe_status === "active" && r.result?.status === "active" && !isNameDenied(r.result.name);
 
+/**
+ * The player's active elements among `ids`. One whose name is on NAME_DENY is left out, so it is
+ * "not owned" here as it is missing from the library (only a tab opened before the list changed
+ * can still send it).
+ */
 async function ownedIngredients(playerId: string, ids: string[]): Promise<ElementRow[]> {
-  return q<ElementRow>(
+  const rows = await q<ElementRow>(
     `SELECT ${ELEMENT_COLS}
        FROM ${t("discoveries")} d
        JOIN ${t("elements")} e ON e.id = d.element_id
       WHERE d.player_id = $1 AND d.element_id = ANY($2::INT8[]) AND e.status = 'active'`,
     [playerId, ids],
   );
+  return rows.filter((e) => !isNameDenied(e.name));
 }
 
 /**
@@ -386,16 +401,19 @@ async function resultsToAvoid(key: string[], owned: ElementRow[]): Promise<Avoid
  * Stable name for why a combine fizzled, for the daily "fizzle:<reason>" stats (Fizzled.reason is
  * free text written as feedback for the model's corrective retry, server/ai/llm.ts):
  *   quarantined_collision  the model named a quarantined element (resolveElement; no retry)
+ *   denied                 the answer and its corrective retry were names on NAME_DENY
  *   subset_collision       the answer is what a smaller combination of these already makes
  *   truncation / refusal   the answer was cut off (max_output_tokens) / stopped by a filter
  *   empty                  a completed answer with no text
  *   not_json               the answer was not the JSON object the schema asks for
  *   validation             any other game rule (name rules, ingredient echoes, starters)
  *   mock                   the mock AI's "Mock Fizzle" hook (local dev, e2e)
- * protected_unusable is counted where a protected recipe's result is unusable (combineElements).
+ * protected_unusable is counted where a protected recipe's result is unusable (combineElements),
+ * a result whose name is on NAME_DENY among them.
  */
 export function fizzleKind(reason: string): string {
   if (/ is quarantined$/.test(reason)) return "quarantined_collision";
+  if (reason.includes(NAME_DENIED)) return "denied";
   if (reason.includes("already makes")) return "subset_collision";
   if (reason.startsWith("the answer was incomplete")) return /max_output_tokens/.test(reason) ? "truncation" : "refusal";
   if (reason === "the answer was empty") return "empty";
@@ -625,8 +643,11 @@ export async function combineElements(req: Request, context: Context): Promise<R
     const discoveredAt = await addDiscovery(player.id, recipe.result.id, recipe.recipe_id);
     outcome = { result: recipe.result, recipeNew: false, firstEver: false, discoveredAt };
   } else if (recipe?.protected) {
-    // Protected recipes (challenge paths) are never re-rolled; the backfill keeps their results active.
-    console.error("[combine] protected recipe has an unusable result", recipe.recipe_id);
+    // Protected recipes (challenge paths) are never re-rolled; the backfill keeps their results
+    // active. Three of them (old challenge days) make a NAME_DENY name: those mixes make nothing,
+    // which is expected and logged as such.
+    if (recipe.result && isNameDenied(recipe.result.name)) console.info("[combine] protected recipe makes a denied name", recipe.recipe_id);
+    else console.error("[combine] protected recipe has an unusable result", recipe.recipe_id);
     await bumpStat("fizzle:protected_unusable");
     throw errors.fizzled();
   } else {

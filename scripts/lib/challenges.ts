@@ -308,7 +308,7 @@ export function hardFailures(ctx: Ctx, id: string): { code: HardFailure; detail:
   if (e.imageStatus === "blocked") out.push({ code: "art-blocked", detail: "image_status blocked" });
   const safety = schoolSafety(e.name);
   const emoji = emojiSafety(e.emoji);
-  if (!safety.ok) out.push({ code: "unsafe", detail: `${safety.category}: "${safety.match}"` });
+  if (!safety.ok) out.push({ code: "unsafe", detail: `${safety.denied ? "NAME_DENY" : safety.category}: "${safety.match}"` });
   else if (!emoji.ok) out.push({ code: "unsafe", detail: `${emoji.category}: emoji ${emoji.match}` });
   if (isChallengeDenied(e.name)) out.push({ code: "challenge-deny", detail: "in CHALLENGE_DENY" });
   // C5b: only meaningful for a safe target (an unsafe one already fails above).

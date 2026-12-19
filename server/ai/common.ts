@@ -1,5 +1,6 @@
 // Types, errors and output validation shared by the live and mock AI backends.
 import { checkName, cleanName, foldKey, nameKey, titleCase } from "../../src/shared/names.ts";
+import { isNameDenied } from "../../src/shared/schoolSafety.ts";
 import { ALREADY_OWNED } from "./prompts.ts";
 
 /** A validated element proposal, ready to be stored. */
@@ -304,8 +305,15 @@ export function ruleViolations(name: string, ingredientNames: string[], opts: { 
 }
 
 /**
+ * The feedback for an answer whose name is on NAME_DENY (src/shared/schoolSafety.ts), which
+ * combine.ts fizzleKind also reads ("denied") when the corrective retry is refused as well.
+ */
+export const NAME_DENIED = "that name is not allowed in a game played in primary-school classrooms; give a result a teacher would be happy to see";
+
+/**
  * Validate a raw model answer against the game rules: name quality (checkName; notable
- * names may have 4 words), the ingredient-echo rules, and results that other recipes
+ * names may have 4 words), names a teacher would object to (NAME_DENY, as NAME_DENIED), the
+ * ingredient-echo rules, and results that other recipes
  * already produce from a subset of these ingredients (`avoid`). Private reasoning fields
  * (link, famous_candidate, famous_fit) are dropped here.
  * `reason` is phrased as feedback for the model's corrective retry.
@@ -328,6 +336,7 @@ export function validateProposal(raw: unknown, ingredientNames: string[], avoid:
     return { ok: false, reason: `"${o.name}" is one of the ingredients; the result must be something new` };
   }
   const problems = ruleViolations(o.name, ingredientNames, { notable });
+  if (isNameDenied(o.name)) problems.unshift(`"${o.name.slice(0, 60)}": ${NAME_DENIED}`);
   const collision = avoid.find((a) => foldKey(a.key) === fold);
   // A result the player already owns did need every ingredient: that reason goes out as it is.
   if (collision) problems.push(collision.because === ALREADY_OWNED ? ALREADY_OWNED : `${collision.because}; the result must need every ingredient`);

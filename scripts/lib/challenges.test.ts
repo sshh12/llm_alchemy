@@ -483,6 +483,12 @@ describe("Nov 2026 review rules", () => {
     expect(issues.some((i) => i.tier === "hard" && i.problem === "unsafe-path" && i.severity === "broken")).toBe(true);
   });
 
+  it("C5 NAME_DENY: a name on the hand-read deny list is unsafe, also one the word lists let through", () => {
+    const { ctx } = makeWorld([...gridSpecs(40), { id: "9301", name: "Concentration Camp", steps: 2, reach: 0.4 }]);
+    expect(hardFailures(ctx, "9301")).toContainEqual({ code: "unsafe", detail: 'NAME_DENY: "Concentration Camp"' });
+    expect(buildCandidates(ctx).cands.has("9301")).toBe(false);
+  });
+
   it("C5 emoji and C1 emoji: a denied emoji is unsafe, a missing emoji keeps a name out of the candidates", () => {
     const { ctx } = makeWorld([...gridSpecs(40), { id: "9201", name: "Fizzwater", steps: 2, reach: 0.4, emoji: "🍺" }, { id: "9202", name: "Plainname", steps: 2, reach: 0.4, emoji: null }]);
     expect(codes(ctx, "9201")).toContain("unsafe");
