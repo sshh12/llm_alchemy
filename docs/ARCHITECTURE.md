@@ -1284,9 +1284,16 @@ shows), `JAR_GROWS` (3) and `jarReady(setDay, today)` (any later local day, with
   holds the decisions (what the jar shows, what a tap or a drop does, what a failed request
   says); the button is `features/workbench/NightJar.tsx`, the requests are in
   `features/workbench/actions.ts`.
-  1. *The jar*: a round button at the top right of the workbench, 56 px on a phone, where it
-     sits below the top toasts and shows no caption, and 64 to 72 px from 640 px, with two
-     caption lines under it. It is a real button: Tab reaches it, Enter and Space tap it, and
+  1. *The jar*: a round button at the top right of the workbench, with two caption lines under
+     it at every width ("Night Jar" and its state, item 3 on): 56 px on a phone, where it sits
+     below the top toasts, and 64 to 72 px from 640 px. The box is 124 px wide and the jar, 4 px
+     and the 36 px caption tall (96 px on a phone), and all of it is the button, so a finger has
+     a comfortable target. Until 2026-12-19 a phone showed the jar alone, with no caption, and
+     phones planted at 8 of 36 against 205 of 352 on computers (EXP-8 of the 12-18 review): the
+     caption is what a computer shows the first time, so a phone shows it too. On a phone
+     standing up, the empty-workbench hint (as wide as the space between the 68 px margins, so
+     it would reach under the caption) starts 8 px below the jar's box instead of centring on
+     the whole workbench. It is a real button: Tab reaches it, Enter and Space tap it, and
      its spoken name says what is in it ("Night Jar. Drop an element in."). It sits under the
      tile layer, so it never covers a tile, and its box is one of the workbench's obstacles
      like the toolbar: no tile comes to rest on it, Tidy lays its rows around it, and a tile
@@ -1363,8 +1370,8 @@ shows), `JAR_GROWS` (3) and `jarReady(setDay, today)` (any later local day, with
   came out), `jar:refused` (nothing could grow from the element, so nothing was stored),
   `jar:opened` (a jar was opened on a later day) and `jar:short` (an opened jar gave fewer
   than three; also counted under `jar:opened`). They are counted after the transaction has
-  committed. The GA event `jar` with `action` = shown | set | refused | open (see
-  "Analytics"), never an element name. The check-in has a block for the experiment (see
+  committed. The GA event `jar` with `action` = shown | set | refused | open, and by device
+  `jar_shown` and `jar_planted` (see "Analytics"), never an element name. The check-in has a block for the experiment (see
   "Reading them" under "Analytics").
 - **The test's record.** Randomized by player on digit 33, new and returning players,
   alongside never empty-handed (digit 30) and not saved (digit 28). One metric: among the new
@@ -1374,7 +1381,10 @@ shows), `JAR_GROWS` (3) and `jarReady(setDay, today)` (any later local day, with
   for a new player (25 elements with the five starters), so the jar cannot change who is in
   the cohort. Keep it for everyone at +3.0 points or more; otherwise remove the jar, its
   flag, its table and its check-in block in one change. It stops Fri 2027-02-26 and is read
-  Sat 02-27. Futility, read Sat 2027-01-23: remove it if under 40% of the treatment players
+  Sat 02-27. **The jar's code is frozen from 2027-01-04 to 02-12**, the decision cohort's first
+  days, except for the off switch: a change to what a child sees or gets in that time would make
+  the read a mixture of two jars. The phone caption and the GA events by device (2026-12-19) are
+  the last change before it. Futility, read Sat 2027-01-23: remove it if under 40% of the treatment players
   who reached 20 discoveries on day 0 planted that day, or if the difference is below -4
   points and negative on most cohort days. This week (live from local day 2026-12-16) only
   the mechanism is read, on Sat 12-19: the planted share of treatment players with 25 or more
@@ -1422,7 +1432,8 @@ shows), `JAR_GROWS` (3) and `jarReady(setDay, today)` (any later local day, with
   Without a deploy it is the row `'jar:off'` above. **Removing it** is one change: the flag,
   `server/game/jar.ts`, the two actions with the limit `jar.player`, the bootstrap field, the
   client's jar (`lib/nightJar.ts`, `NightJar.tsx`, `styles/jar.css`, the jar cases of
-  `dropKind.ts` and `drag.ts`, the goal line, the GA event, the dev fake's modes; the header
+  `dropKind.ts` and `drag.ts`, the goal line, the GA events `jar`, `jar_shown` and
+  `jar_planted`, the dev fake's modes; the header
   of `lib/nightJar.ts` lists every place), `src/shared/jar.ts`, the table `jars`, the
   check-in block and the three places of the public pages (below). The rows of `discoveries`
   with the source `'jar'` stay: they are elements in children's libraries.
@@ -1746,6 +1757,20 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     out) | refused (nothing can grow from the element offered) | open (a ready jar was
     opened, whatever it gave). Never an element name. The elements a jar gives fire no
     `combine` and no `discovery`.
+  - `jar_shown` and `jar_planted` (since 2026-12-19; `lib/nightJar.ts`), the Night Jar by
+    device, from its treatment arm only, beside `jar`, which they do not replace. Their one
+    param is `device`, the device class (`deviceClass` in `lib/analytics.ts`, the rule
+    `deviceClassOf` in `src/shared/ua.ts`): the user-agent class the server stores as
+    `players.acq_ua_class` (chromeos | android | ios | windows | mac | linux | other | unknown |
+    bot), except that a "mac" with a touch screen (`navigator.maxTouchPoints > 1`) is `ipad`,
+    as the check-in reads `acq_ua_class` and `acq_touch`. GA's own device category cannot be
+    used for this: it files an iPad under "desktop". Never the User-Agent itself.
+    `jar_shown` = the jar was drawn on the workbench, once per page load (a jar on the page but
+    not drawn, on a phone on its side or under the phone's open library sheet, sends it when
+    it is drawn); `jar_planted` = a planting succeeded (the moment of `jar` set; a refused
+    element sends none). Planted share by device = users with `jar_planted` ÷ users with
+    `jar_shown`, split by `device`: why iPads plant less (25 of 60 against 205 of 352 on
+    computers, EXP-8) was not measured before them.
   - `challenge_complete_easy|hard|expert`, `element_combined` and `element_cleared` come from the
     2023 app (replaced 2026-11-06), not this code; they only appear in history.
 - **Feed.** The "fresh from the lab" feed (`recentElements`) lists the 20 newest active elements
@@ -1814,7 +1839,8 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
 - The Night Jar asks no model, so it needs no mock. `server/game/jar.test.ts` pins the pure
   part of the pick rule and the text of its statements, and `server/game/player.jar.test.ts`
   runs the two actions over an in-memory world that answers each statement with what it
-  means. In the client: `lib/nightJar.test.ts` (the copy and the decisions),
+  means. In the client: `lib/nightJar.test.ts` (the copy, the decisions and the GA events by
+  device; `src/shared/ua.test.ts` the device class),
   `features/workbench/dropKind.test.ts` (off the jar, a drop does what it did before the jar
   existed), `features/workbench/actions.jar.test.ts`, `state/canvas.test.ts` (tiles keep out
   from under the jar's box) and `styles/jar.test.ts` (the sheet touches nothing but the jar,
@@ -1835,9 +1861,12 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   onto the jar is planted while every other drag does what it did; a jar request answered
   404 takes the jar off the workbench and play goes on, and a reload has it back. Control: no
   jar at 24, at 25 or after, and the goal toast is today's. A layout test fits the jar on a
-  360 px phone and on its turned workbench, clear of the hint, the toolbar and every tile. A
-  recording `gtag` stands in for Google Analytics, which is not loaded on localhost: the
-  `jar` events are checked, and that the jar's elements fire no `combine`.
+  360 px phone and on its turned workbench, clear of the hint, the toolbar and every tile; on
+  the phone its two caption lines show, whole and inside its box, and the box is a tap of 100
+  by 90 px or more. A recording `gtag` stands in for Google Analytics, which is not loaded on
+  localhost: the `jar` events are checked, `jar_shown` and `jar_planted` once each with their
+  `device`, and that the jar's elements fire no `combine`. `styles/jar.test.ts` pins the
+  caption at every width, the box and the phone's hint below the jar.
 - Mock sort hooks (`server/ai/mock.ts`, AI_MODE=mock): a rank prompt or a group containing
   `mock unavailable` throws `AiUnavailable` (503), `mock slow` answers after 2.5 s, and
   `mock partial` sends every third element to `retry`. Live Jev is checked only by the manual
