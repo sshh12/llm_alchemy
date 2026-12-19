@@ -7,7 +7,7 @@ import { engineId, jevScore, type ScoreItem, type ScoreOpts, type ScoreOutcome }
 import { combine, type CombineEvent, type CombineRun, type FallbackGate } from "./llm.ts";
 import { MOCK_SORT_ENGINE, mockCombine, mockImage, mockScore } from "./mock.ts";
 
-export { AiUnavailable, Blocked, Fizzled } from "./common.ts";
+export { AiUnavailable, Blocked, Fizzled, NAME_DENIED } from "./common.ts";
 export type { AvoidResult, ElementProposal, GeneratedImage } from "./common.ts";
 export type { ScoreItem, ScoreOpts, ScoreOutcome } from "./jev.ts";
 export { DEADLINE_MS } from "./llm.ts";

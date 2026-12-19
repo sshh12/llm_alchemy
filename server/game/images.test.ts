@@ -138,6 +138,14 @@ describe("POST /api/image lanes", () => {
     expect(m.hit).not.toHaveBeenCalled();
   });
 
+  it("answers 404 for an element whose name is on NAME_DENY, and paints nothing", async () => {
+    const base = m.db.getMockImplementation()!;
+    m.db.mockImplementation(async (sql: string, params: unknown[]) => (/SELECT e\.id, e\.name/.test(sql) ? [{ ...row(), name: "Gas Chamber" }] : base(sql, params)));
+    await expect(ask()).rejects.toMatchObject({ status: 404, code: "not_found" });
+    expect(m.hit).not.toHaveBeenCalled();
+    expect(m.paintElement).not.toHaveBeenCalled();
+  });
+
   it("defers over-pace art with the lane and reason, and gives the lease back", async () => {
     discoveredAt = new Date(Date.now() - 2 * FRESH_MS);
     m.hit.mockResolvedValue({ ok: false, limit: BUDGETS.image, retryAfterMs: 120_000, paced: true });

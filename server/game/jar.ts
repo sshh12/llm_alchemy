@@ -44,7 +44,7 @@ import crypto from "node:crypto";
 import type { ElementDTO, JarState, LibraryEntry } from "../../src/shared/api.ts";
 import { JAR_GROWS, JAR_MIN_LIBRARY, jarReady } from "../../src/shared/jar.ts";
 import { rarityForDepth } from "../../src/shared/rarity.ts";
-import { emojiKey, emojiSafety, isSchoolSafe } from "../../src/shared/schoolSafety.ts";
+import { emojiKey, emojiSafety, isNameDenied, isSchoolSafe } from "../../src/shared/schoolSafety.ts";
 import { q, q1, t, withTx, type Queryable } from "../db.ts";
 import { ApiError, errors } from "../http.ts";
 import type { PlayerRow } from "../session.ts";
@@ -102,7 +102,8 @@ const JAR_EMOJI_DENY: ReadonlySet<string> = new Set(["\u{1F480}", "\u2620"]);
 /**
  * Whether a jar may hand this element to a child: active, with its art ready (both also in the
  * statements), a name and an emoji fine to show in a classroom (src/shared/schoolSafety.ts), and
- * an emoji that is not one of the jar's own two (JAR_EMOJI_DENY).
+ * an emoji that is not one of the jar's own two (JAR_EMOJI_DENY). A NAME_DENY name fails
+ * isSchoolSafe, so a jar never gives one.
  */
 export function giveable(row: Pick<ElementRow, "name" | "emoji" | "status" | "image_status" | "image_key">): boolean {
   if (row.status !== "active" || artState(row) !== "ready") return false;
@@ -337,10 +338,12 @@ export const openSql = (): string =>
  * stand-in: the same id, the name the client's own copy uses for an element without one
  * (src/app/lib/nightJar.ts jarPopover), no emoji, no picture now or later (art "blocked": the
  * client shows its placeholder and never asks /api/image), no description, and nothing else that
- * tells one element from another.
+ * tells one element from another. An element whose name is on NAME_DENY
+ * (src/shared/schoolSafety.ts) is hidden from the library in the same way, and gets the same
+ * stand-in.
  */
 export function plantedDTO(row: ElementRow): ElementDTO {
-  if (row.status === "active") return toElementDTO(row);
+  if (row.status === "active" && !isNameDenied(row.name)) return toElementDTO(row);
   return { id: row.id, name: "Your element", emoji: null, img: null, art: "blocked", description: null, notable: false, depth: null, rarity: rarityForDepth(null), starter: false };
 }
 

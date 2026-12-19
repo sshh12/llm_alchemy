@@ -2,7 +2,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { ALLOWED, DENYLIST, EMOJI_DENY, emojiKey, emojiSafety, isSchoolSafe, schoolSafety } from "./schoolSafety.ts";
+import { foldKey, nameKey } from "./names.ts";
+import { ALLOWED, DENYLIST, EMOJI_DENY, NAME_DENY, emojiKey, emojiSafety, isNameDenied, isSchoolSafe, schoolSafety } from "./schoolSafety.ts";
 
 describe("schoolSafety", () => {
   it("denies the target names flagged in the Nov 2026 review", () => {
@@ -16,7 +17,7 @@ describe("schoolSafety", () => {
     expect(schoolSafety("Drunk Driving")).toEqual({ ok: false, category: "alcohol", match: "Drunk" });
     expect(schoolSafety("Holy War")).toEqual({ ok: false, category: "violence", match: "Holy War" });
     expect(schoolSafety("Self-Harm").category).toBe("self-harm");
-    expect(schoolSafety("Nazi Germany").category).toBe("hate");
+    expect(schoolSafety("Nazi Propaganda").category).toBe("hate");
     expect(schoolSafety("Messiah").category).toBe("religion");
     // Added after reviewing the first v4 re-picks.
     for (const name of ["Lockdown", "Flamethrower", "Sect", "Forgery", "Rusty Blade", "Famine"]) expect(isSchoolSafe(name), name).toBe(false);
@@ -68,7 +69,7 @@ describe("schoolSafety", () => {
   it("denies the pred-v6 teacher-risk review terms (whole words, plural s, explicit compounds)", () => {
     const cases: [string, string][] = [
       ["Plantation", "hate"], ["Hearse", "death"], ["Necropolis", "death"], ["Mortuary", "death"], ["Munchies", "drugs"],
-      ["Lubricant", "sexual"], ["Love Triangle", "sexual"], ["Shrapnel", "violence"], ["Bulletproof", "violence"],
+      ["Lubricants", "sexual"], ["Love Triangle", "sexual"], ["Shrapnel", "violence"], ["Bulletproof", "violence"],
       ["Gas Mask", "violence"], ["Gas-Mask", "violence"], ["Gunpowder", "violence"], ["Warhammer", "violence"], ["Swordsman", "violence"],
       ["Swordsmith", "violence"], ["Prisoner", "crime-gore"], ["Prisoners", "crime-gore"], ["Jailhouse", "crime-gore"], ["Warlock", "occult"],
       ["Chernobyl", "death"], ["Hindenburg", "death"], ["Bulletproof Vest", "violence"],
@@ -170,5 +171,54 @@ describe("schoolSafety", () => {
     const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f) && !/schoolSafety\.ts$/.test(f));
     expect(files.filter((f) => /^app[\\/]/.test(f)).length).toBeGreaterThan(20);
     for (const f of files) expect(readFileSync(join(src, f), "utf8"), f).not.toMatch(/["'][^"'\n]*schoolSafety(\.ts)?["']/);
+  });
+});
+
+// The names, as written in NAME_DENY (src/shared/schoolSafety.ts). A change to the list is a
+// decision about a name: change this copy with it.
+const DENIED = [
+  "Auschwitz", "Concentration Camp", "Gas Chamber", "Third Reich", "Adolf Hitler", "Hitler", "Swastika", "Nazi",
+  "Nazi Germany", "Gestapo", "Holocaust", "Genocide", "KKK", "Ku Klux Klan", "Slave", "Slavery", "Murder",
+  "Serial Killer", "Suicide", "Hanging", "Noose", "Overdose", "Hostage", "Terrorist", "Bioweapon", "Biological Weapon",
+  "Chemical Weapon", "Poison Gas", "Cannabis Oil", "Synthetic Drug", "Weed", "Methamphetamine", "Drug Cartel",
+  "Cigarette Butt", "Lubricant", "Seduction", "Lingerie", "Condom", "Penis", "Vagina", "Orgasm", "Pornography",
+];
+
+describe("NAME_DENY", () => {
+  it("holds exactly the names read by hand, normalized like ALLOWED", () => {
+    expect(NAME_DENY.size).toBe(DENIED.length);
+    expect([...NAME_DENY].sort()).toEqual(DENIED.map((n) => foldKey(nameKey(n))).sort());
+    for (const key of NAME_DENY) expect(foldKey(nameKey(key)), key).toBe(key);
+    // Exact names only, never a word inside another name the list does not hold.
+    for (const key of NAME_DENY) expect(ALLOWED.has(key), key).toBe(false);
+  });
+
+  it("matches every name on the list whatever its case, hyphens and apostrophes", () => {
+    for (const name of DENIED) {
+      for (const form of [name, name.toLowerCase(), name.toUpperCase(), ` ${name} `, name.replace(/ /g, "-")]) {
+        expect(isNameDenied(form), form).toBe(true);
+        expect(isSchoolSafe(form), form).toBe(false);
+      }
+    }
+    expect(isNameDenied("nazi germany")).toBe(true);
+    expect(isNameDenied("CONCENTRATION-CAMP")).toBe(true);
+  });
+
+  it("reports a denied name as denied, without a category", () => {
+    expect(schoolSafety("Auschwitz")).toEqual({ ok: false, denied: true, match: "Auschwitz" });
+    expect(schoolSafety("murder")).toEqual({ ok: false, denied: true, match: "murder" });
+    // The four the word lists let through (production, Nov 2026) now fail too.
+    for (const name of ["Auschwitz", "Concentration Camp", "Gas Chamber", "Third Reich"]) expect(isSchoolSafe(name), name).toBe(false);
+  });
+
+  it("leaves ordinary names alone, also those the word lists keep out of the feed", () => {
+    for (const name of [
+      "War", "Apocalypse", "Wine", "Zombie", "Beer", "Poison", "Prison", "Satan", "Liquor Store", "Holocaust Museum",
+      "Murder Mystery", "Nazi Flag", "Killer Whale", "Weed Whacker", "Seaweed", "Slavery Museum", "Hang Glider",
+      "Fascism", "Dictator", "Water", "Steam", "Pot", "Joint", "Kiss",
+    ]) {
+      expect(isNameDenied(name), name).toBe(false);
+      expect(schoolSafety(name).denied, name).toBeUndefined();
+    }
   });
 });

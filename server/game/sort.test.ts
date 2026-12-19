@@ -168,6 +168,14 @@ describe("POST /api/sort scoring", () => {
     expect(res.retry).toEqual([]);
   });
 
+  it("never scores an element whose name is on NAME_DENY: the library leaves it out too", async () => {
+    m.q.mockResolvedValue([{ id: id(0), name: "Volcano" }, { id: id(1), name: "Murder" }, { id: id(2), name: "weed" }]);
+    const res = await ok({ spec: rank });
+    expect((m.scoreElements.mock.calls[0]![1] as ScoreItem[]).map((it) => it.name)).toEqual(["Volcano"]);
+    expect(res.ids).toEqual([id(0)]);
+    expect(res.retry).toEqual([]);
+  });
+
   it("loads only the player's owned, active elements through t()", async () => {
     await ok({ spec: rank, ids: [id(5), id(5), id(6)] });
     await ok({ spec: rank });

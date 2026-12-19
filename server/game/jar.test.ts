@@ -173,6 +173,11 @@ describe("the pick order", () => {
     expect(giveable(cand("50", { name: "Swordfish" }))).toBe(true);
   });
 
+  it("never gives a name on NAME_DENY, also one the word lists let through", () => {
+    for (const name of ["Concentration Camp", "Third Reich", "Lubricant", "cigarette butt"]) expect(giveable(cand("10", { name })), name).toBe(false);
+    expect(ids(ranked(PLAYER, PLANTED, [cand("10", { name: "Gas Chamber", depth: 1 }), cand("20", { name: "Lantern", depth: 2 })]))).toEqual(["20"]);
+  });
+
   it("never gives an element whose emoji is a skull or a skull and crossbones: the jar's own, stricter rule", () => {
     const SKULL = "\u{1F480}";
     const CROSSBONES = "\u2620";
@@ -503,6 +508,9 @@ describe("jarFor (what bootstrap sends as jar)", () => {
     const standIn = { id: "30", name: "Your element", emoji: null, img: null, art: "blocked", description: null, notable: false, depth: null, rarity: "common", starter: false };
     // The schema knows "active" and "quarantined": whatever is not active is hidden.
     for (const status of ["quarantined", "anything-else", ""]) expect(plantedDTO({ ...growing, status }), status).toEqual(standIn);
+    // An active element whose name is on NAME_DENY is hidden from the library, and so from the jar.
+    expect(plantedDTO({ ...growing, name: "Overdose" })).toEqual(standIn);
+    expect(plantedDTO({ ...growing, name: "Overdose Mystery" })).toMatchObject({ name: "Overdose Mystery" });
     for (const image_status of ["none", "pending", "failed", "blocked", "ready"]) {
       // "blocked" is the art state of an element that will never have a picture: the client keeps
       // its placeholder and never asks for one.

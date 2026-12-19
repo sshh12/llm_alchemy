@@ -1,6 +1,6 @@
 // Player lifecycle: creation, legacy adoption + inventory import, library, stats.
 import { MAX_LEGACY_IDS, type Acquisition, type BootEntry } from "../../src/shared/api.ts";
-import { emojiSafety, isSchoolSafe } from "../../src/shared/schoolSafety.ts";
+import { emojiSafety, isNameDenied, isSchoolSafe } from "../../src/shared/schoolSafety.ts";
 import type { UaClass } from "../ua.ts";
 import { q, q1, t, withTx } from "../db.ts";
 import { bumpStat } from "../ratelimit.ts";
@@ -308,8 +308,13 @@ export async function importLegacy(playerId: string, legacyIds: readonly unknown
   });
 }
 
+/**
+ * The player's library: active elements, oldest discovery first. An element whose name is on
+ * NAME_DENY (src/shared/schoolSafety.ts) is left out, so the player no longer sees it; the
+ * discovery row stays and the tile comes back if the name leaves the list.
+ */
 export async function library(playerId: string): Promise<LibraryRow[]> {
-  return q<LibraryRow>(
+  const rows = await q<LibraryRow>(
     `SELECT ${ELEMENT_COLS}, e.discovered_by, d.discovered_at
        FROM ${t("discoveries")} d
        JOIN ${t("elements")} e ON e.id = d.element_id
@@ -317,6 +322,7 @@ export async function library(playerId: string): Promise<LibraryRow[]> {
       ORDER BY d.discovered_at, e.id`,
     [playerId],
   );
+  return rows.filter((row) => !isNameDenied(row.name));
 }
 
 export async function countFirsts(playerId: string): Promise<number> {
@@ -382,8 +388,8 @@ let recentCache: { rows: ElementRow[]; until: number } | null = null;
  * full scan of elements (the 20 newest painted ones sit ~1,700 rows into elements_created_at_idx).
  *
  * School-safe elements only: the feed shows every player, classrooms included, what strangers
- * just made, so an element whose name fails isSchoolSafe or whose emoji fails emojiSafety
- * (src/shared/schoolSafety.ts; the emoji shows until the art loads) is skipped and the next
+ * just made, so an element whose name fails isSchoolSafe (a NAME_DENY name among them) or whose
+ * emoji fails emojiSafety (src/shared/schoolSafety.ts; the emoji shows until the art loads) is skipped and the next
  * newest takes its place. The daily stat "feed:hidden" adds up the skipped elements on every
  * refresh, so one that stays among the newest is counted again each minute on each instance:
  * it tells whether the filter does anything, not how many elements it hid.

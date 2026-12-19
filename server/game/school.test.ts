@@ -264,12 +264,22 @@ describe("schoolWall", () => {
   it("shows only names that pass the school-safety filter", async () => {
     serve({
       fleet: school,
-      wall: [{ id: "1", name: "Machine Gun" }, { id: "2", name: "Rainbow" }, { id: "3", name: "Beer" }, { id: "4", name: "Root Beer" }, { id: "5", name: "Zombie" }],
-      discoveries: 5,
+      wall: [
+        { id: "1", name: "Machine Gun" },
+        { id: "2", name: "Rainbow" },
+        { id: "3", name: "Beer" },
+        { id: "4", name: "Root Beer" },
+        { id: "5", name: "Zombie" },
+        // NAME_DENY names, two of which the word lists let through.
+        { id: "6", name: "Third Reich" },
+        { id: "7", name: "Gas Chamber" },
+        { id: "8", name: "Overdose" },
+      ],
+      discoveries: 8,
     });
     const wall = await schoolWall(MONDAY, NET, T0);
     expect(wall!.elements.map((e) => e.name)).toEqual(["Rainbow", "Root Beer"]);
-    expect(wall!.discoveries).toBe(5); // the totals count every discovery
+    expect(wall!.discoveries).toBe(8); // the totals count every discovery
   });
 
   it("hides tiles whose emoji is alcohol, tobacco, a coffin or a headstone, whatever the name", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type AvoidResult, ruleViolations, sanitizeDescription, sanitizeEmoji, validateProposal } from "./common.ts";
+import { type AvoidResult, NAME_DENIED, ruleViolations, sanitizeDescription, sanitizeEmoji, validateProposal } from "./common.ts";
 import { ALREADY_OWNED, buildCombineInput, buildCombineRetry, buildImagePrompt, buildImagePromptFromHint, genericImageHint } from "./prompts.ts";
 
 const ok = (raw: unknown, ingredients = ["Fire", "Water"]) => {
@@ -76,6 +76,18 @@ describe("prompts", () => {
     expect(prompt).toContain("stylized storm");
     expect(prompt).toContain("natural phenomenon");
     expect(prompt).not.toContain("${");
+  });
+
+  it("refuses a name on NAME_DENY, in any case, so the corrective retry asks for another", () => {
+    expect(reason({ name: "Murder", emoji: "🔪", description: "", notable: false }, ["Human", "Poison"])).toBe(`"Murder": ${NAME_DENIED}`);
+    expect(reason({ name: "concentration camp", emoji: "", description: "", notable: false }, ["Prison", "War"])).toContain(NAME_DENIED);
+    expect(reason({ name: "Adolf Hitler", emoji: "", description: "", notable: true }, ["Germany", "Dictator"])).toContain(NAME_DENIED);
+    const retry = buildCombineRetry([reason({ name: "Gas Chamber", emoji: "", description: "", notable: false }, ["Gas", "Room"])!], buildCombineInput(["Gas", "Room"]));
+    expect(retry).toMatch(/^Rejected by the game's checker: "Gas Chamber": that name is not allowed in a game played in primary-school classrooms/);
+    // An echo of an ingredient is refused as it always was.
+    expect(reason({ name: "Weed", emoji: "🌿", description: "", notable: false }, ["Weed", "Garden"])).toMatch(/ingredient/);
+    // Ordinary names, also those the word lists keep out of the feed, pass.
+    for (const name of ["War", "Apocalypse", "Wine", "Zombie", "Murder Mystery"]) expect(reason({ name, emoji: "", description: "", notable: false }, ["Fire", "Water"]), name).toBeNull();
   });
 
   it("rejects results that only restate ingredients or ignore one", () => {

@@ -132,6 +132,8 @@ All ids are INT8 and travel as decimal strings (they exceed JS safe integers).
   ingredients glued with a shared letter (Dreamachine). An allowlist keeps established terms
   (Double Rainbow, Twins, Supernova, Steampunk, Tornado); proper nouns skip all but the
   multiplier check. Prompt rule 8 asks for the same up front.
+- A name on `NAME_DENY` is refused the same way, and is never given or shown (see "Names a
+  teacher would object to").
 - The first player to create an element is its discoverer ("First discovery").
 - Daily challenge: producing a target via any combine on that day completes the tier.
   Legacy days took their tiers from BFS depth (easy = tier 2, hard = tier 4, expert = tier 6,
@@ -372,6 +374,11 @@ exist for 2026-12-15 alone, and nothing writes them, or `uncached`, any more.
   date; `/` uses `index.html`'s last commit; `/daily` has none (it changes every UTC midnight).
   `/teachers.html` and `/privacy.html` 301 to the clean paths; there is no catch-all, so anything
   else is a real 404.
+- **`/` (`index.html`) and the web manifest.** The description (meta, Open Graph, Twitter) and
+  the manifest's `description` are plain game wording with one plain disclosure ("New results
+  are made with AI."), since December 2026: what a parent, a teacher or a school filter reads
+  first is a crafting puzzle game, not an AI tool. The title, the app name and the content
+  pages are unchanged. A description stays 50-160 characters (`head-meta` e2e).
 - **`/daily`** (`daily.mts`, `GET`): today's three targets by UTC day, existing art only, CDN-cached
   until the next UTC midnight; never reveals another day.
 - **`/teachers`** (wave 1): the classroom guide. Its QR code and Google Classroom button share
@@ -553,7 +560,8 @@ exist for 2026-12-15 alone, and nothing writes them, or `uncached`, any more.
    are kept 90 days past their window, as spending history.
    Daily stats (counters `stat:<name>:<UTC day index>`, kept 90 days, `bumpStat`):
    `denied:<rule>` for every limit or budget denial, `fizzle:<reason>` (`fizzleKind` in
-   `server/game/combine.ts`), `llm:<event>` and `llm:fail:<kind>` (see "The model call"),
+   `server/game/combine.ts`; `fizzle:denied` is a model answer on `NAME_DENY` whose corrective
+   retry was denied too), `llm:<event>` and `llm:fail:<kind>` (see "The model call"),
    `art:<lane>:started` / `art:<lane>:deferred_<reason>`, the PoW funnel
    (`pow:issued:<browser|bot>`, `pow:redeemed:<browser|bot>`), `feed:hidden` (see "Feed" under
    "Analytics"), `labkey:issued` / `labkey:redeemed` / `labkey:failed` (a key was created; a
@@ -827,6 +835,57 @@ two review passes of small models and never by the script itself:
 
 Combine reactivates an `orphaned` element when the model names it again; any other quarantined
 name still fizzles.
+
+## Names a teacher would object to (`NAME_DENY`, `src/shared/schoolSafety.ts`)
+
+The word lists of `schoolSafety` decide what the feed, the school wall, the Night Jar and the
+challenge targets show to players who did not make an element; they over-catch on purpose (War,
+Apocalypse, Zombie, Wine are ordinary content and stay playable) and they under-catch exact
+names: Auschwitz, Concentration Camp, Gas Chamber and Third Reich, made by the model in
+November 2026, passed them. `NAME_DENY` is the other tool: a short list of exact full names
+(about 40, read by hand from what players held on production in December 2026; compared by
+`foldKey(nameKey(name))`, so case, hyphens and apostrophes do not matter) that no child is ever
+given and no lab shows. It is never built from a pattern or a category: each entry is a
+decision about one name, and "Murder Mystery" or "Holocaust Museum" are other names. One
+predicate, `isNameDenied`, is used everywhere:
+
+- **New answers.** `validateProposal` (`server/ai/common.ts`) refuses a denied name with the
+  reason `NAME_DENIED`, so the model's corrective retry asks for another result; a retry that is
+  denied too fizzles as any invalid answer does, counted as `fizzle:denied`.
+- **Known recipes.** A recipe whose result is denied is not served (`usable` in
+  `server/game/combine.ts`): it is re-rolled like a recipe whose result was quarantined (the heal
+  in "Data model": one model call, inside the usual limits and budget, then the recipe row makes
+  the new answer). A protected recipe is never re-rolled: the three that make a denied name (old
+  challenge days) make nothing (`fizzle:protected_unusable`, logged with `console.info`, not as
+  an error).
+- **What players hold.** `library` (`server/game/players.ts`, the library of bootstrap and of a
+  refresh) leaves denied elements out, so the tile disappears at the next load; combine treats
+  one as not owned (`ownedIngredients`: a tab opened before the list changed gets "You don't
+  have one of those yet"), custom sort never scores one (`scorable`), and `/api/image` answers
+  404 for one. Share cards and element details are drawn from the library, so they follow.
+- **What other players see.** `schoolSafety` fails a denied name (`denied: true`, no category),
+  so the fresh feed, the school wall, what a jar gives (`giveable`) and challenge candidates and
+  checks (`hardFailures` code `unsafe`, detail `NAME_DENY`) leave it out. A growing jar whose
+  element is denied shows the same neutral stand-in as a quarantined one (`plantedDTO`).
+
+Nothing is written or deleted: elements, discoveries and recipe rows stay as they are (only a
+re-rolled recipe changes its result, as a healed one does). Take a name off the list and every
+tile with it comes back at the next load. Counts (`stats.mine`, firsts, the world's known
+count) are not adjusted. The list with the holders of each name when it was made is in
+`.analytics/2026-12-18/review/work-build/deny-list.tsv` (not in git). To read how many active
+players still hold a listed name (the check-in signal is "0 on 01-04" for newly made ones):
+
+```sql
+SELECT e.name, count(*) AS holders
+  FROM alchemy.discoveries d
+  JOIN alchemy.elements e ON e.id = d.element_id
+  JOIN alchemy.players p ON p.id = d.player_id
+ WHERE lower(e.name) IN (/* NAME_DENY, lowercase */) AND p.last_seen_at > now() - INTERVAL '14 days'
+ GROUP BY e.name ORDER BY holders DESC;
+```
+
+Holders are expected to stay (the rows are kept); what should be 0 is new rows:
+`d.discovered_at` after the deploy.
 
 ## Custom sort ("Sort by anything")
 
@@ -1750,9 +1809,9 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     2023 app (replaced 2026-11-06), not this code; they only appear in history.
 - **Feed.** The "fresh from the lab" feed (`recentElements`) lists the 20 newest active elements
   whose art is ready, not the raw newest (which almost never had art yet), whose name passes
-  `isSchoolSafe` and whose emoji passes `emojiSafety` (`src/shared/schoolSafety.ts`; the emoji
-  shows until the art loads): every player, classrooms included, sees what strangers just
-  made. It reads 60 rows from the partial covering index `elements_fresh_idx` (migration 0009;
+  `isSchoolSafe` (which fails every `NAME_DENY` name) and whose emoji passes `emojiSafety`
+  (`src/shared/schoolSafety.ts`; the emoji shows until the art loads): every player,
+  classrooms included, sees what strangers just made. It reads 60 rows from the partial covering index `elements_fresh_idx` (migration 0009;
   without it, a full scan of `elements`) and keeps the newest 20 that pass, cached 60 s per
   instance; a skipped element stays fully playable. The daily stat `feed:hidden` adds up the
   elements skipped on each cache refresh, by name or by emoji, so one that stays among the

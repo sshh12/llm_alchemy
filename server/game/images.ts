@@ -13,6 +13,7 @@
 import type { Context } from "@netlify/functions";
 import { z } from "zod";
 import type { ArtDeferReason, ArtLane, ImageResponse } from "../../src/shared/api.ts";
+import { isNameDenied } from "../../src/shared/schoolSafety.ts";
 import { Blocked, paintElement } from "../ai/index.ts";
 import { imgPath, newImageKey, putArt } from "../blobs.ts";
 import { safetyId } from "../crypto.ts";
@@ -101,7 +102,8 @@ export async function requestImage(req: Request, context: Context): Promise<Resp
        FROM ${t("elements")} e WHERE e.id = $1`,
     [id, player.id, counterKey(LIMITS.imagePlayerDay, player.id, Date.now())],
   );
-  if (!el || el.status !== "active") throw errors.notFound("No such element.");
+  // A NAME_DENY name (src/shared/schoolSafety.ts) is hidden everywhere, so it gets no picture either.
+  if (!el || el.status !== "active" || isNameDenied(el.name)) throw errors.notFound("No such element.");
   if (el.image_status === "ready" && el.image_key) return reply({ state: "ready", img: imgPath(el.id, el.image_key) });
   if (el.image_status === "blocked") return reply({ state: "blocked" });
   // Freshness comes from the server's discovery time, so a client can't jump the queue.
