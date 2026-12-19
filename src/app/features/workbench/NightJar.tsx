@@ -94,7 +94,9 @@ export function NightJar() {
   useEffect(() => trackOncePerSession("jar", { action: "shown" }), []);
 
   // jar_shown, once per page load, when the jar is first drawn: now, or once the phone turns
-  // back (its box comes back) or its library sheet closes (`shelf`).
+  // back (its box comes back) or its library sheet closes (`shelf`). The jar fades back in after
+  // the sheet closes, and its visibility reads "hidden" until that transition starts, so the end
+  // of the transition is looked at too.
   useEffect(() => {
     const el = button.current;
     if (!el) return;
@@ -102,7 +104,11 @@ export function NightJar() {
     look();
     const ro = new ResizeObserver(look);
     ro.observe(el);
-    return () => ro.disconnect();
+    el.addEventListener("transitionend", look);
+    return () => {
+      ro.disconnect();
+      el.removeEventListener("transitionend", look);
+    };
   }, [shelf]);
 
   // The ready toast, once for each planting (actions.ts keeps count by its day): a tab that
