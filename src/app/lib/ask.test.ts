@@ -87,7 +87,7 @@ describe("the Ask's copy", () => {
   });
 
   it("pins the times and the counter", () => {
-    expect([ASK_SESSION_MIN_MS, ASK_SESSION_FINDS, ASK_IDLE_MS, ASK_CARD_MS]).toEqual([180_000, 2, 6_000, 25_000]);
+    expect([ASK_SESSION_MIN_MS, ASK_SESSION_FINDS, ASK_IDLE_MS, ASK_CARD_MS]).toEqual([180_000, 2, 6_000, 45_000]);
     expect([ASK_COUNT_FROM, ASK_MAX_LEN]).toEqual([900, 1000]);
   });
 });

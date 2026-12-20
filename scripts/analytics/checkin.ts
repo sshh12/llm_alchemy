@@ -425,7 +425,8 @@ export const variantSql = (digit: number, arms: readonly string[]): string =>
  * 2026-12-20 on the assumption that it lands then: if the deploy is later, move it to the
  * deploy's local day. Null while it has never run.
  */
-export const ASK_FROM: string | null = "2026-12-20";
+// 2026-12-21: chips ask a follow-up and the card waits 45 s (from 25); 12-20's 23 shown are read apart.
+export const ASK_FROM: string | null = "2026-12-21";
 /**
  * The Ask's read: the arms' counters since ASK_FROM, and who is over the bar now. The decision
  * waits for `shownPerArm` shown in every arm and is made on the table feedback by

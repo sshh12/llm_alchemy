@@ -1,11 +1,11 @@
 // The Ask (lib/ask.ts, state/ask.ts), step 2: the writing sheet. The arm's headline as its
 // title, the hint (always on screen, never only a placeholder), the box with the arm's
-// placeholder (started with the chip's words when a chip opened it), the reassurance, a counter
+// placeholder (a chip's follow-up question above an empty box when a chip opened it), the reassurance, a counter
 // from ASK_COUNT_FROM characters, Send and "No thanks". It never closes by itself. Closing it
 // unsent (No thanks, Escape, a swipe, the overlay) is a dismiss, and final. The text is sent once,
 // to the server, and is kept nowhere on this device.
 import { useState } from "react";
-import { ASK_COUNT_FROM, ASK_HINT, ASK_MAX_LEN, ASK_NO_THANKS, ASK_REASSURE, ASK_SEND, askWords, chipPrefill } from "../../lib/ask.ts";
+import { ASK_COUNT_FROM, ASK_HINT, ASK_MAX_LEN, ASK_NO_THANKS, ASK_REASSURE, ASK_SEND, ASK_CHIP_COPY, ASK_CHIP_FOLLOW, askWords } from "../../lib/ask.ts";
 import { dismissAsk, sendAsk, useAsk } from "../../state/ask.ts";
 import { Sheet } from "./Sheet.tsx";
 
@@ -17,15 +17,16 @@ export default function AskSheet({ open }: { open: boolean }) {
   const failed = useAsk((s) => s.failed);
   const [text, setText] = useState("");
 
-  // Each opening starts from the chip's words (or an empty box); a closing sheet lets go of the text.
+  // Each opening starts from an empty box; a closing sheet lets go of the text.
   const [wasOpen, setWasOpen] = useState(false);
   if (open !== wasOpen) {
     setWasOpen(open);
-    setText(open ? chipPrefill(chip) : "");
+    setText("");
   }
 
   if (!arm) return null;
   const words = askWords(arm, found);
+  const follow = chip ? ASK_CHIP_FOLLOW[chip] : null;
   const canSend = !sending && (chip !== null || text.trim() !== "");
   const send = () => {
     if (canSend) void sendAsk(text);
@@ -46,15 +47,25 @@ export default function AskSheet({ open }: { open: boolean }) {
           send();
         }}
       >
+        {chip && follow && (
+          <div className="mb-3" data-testid="ask-follow">
+            <span className="inline-block rounded-full border px-2.5 py-0.5 text-[13px] font-semibold text-ink-muted" style={{ borderColor: "var(--border)" }} data-testid="ask-follow-chip">
+              {ASK_CHIP_COPY[chip]}
+            </span>
+            <p className="mt-1 text-[16px] font-semibold text-ink" id="ask-follow">
+              {follow.question}
+            </p>
+          </div>
+        )}
         <p className="text-[14px] font-semibold text-ink" data-testid="ask-hint" id="ask-hint">
           {ASK_HINT}
         </p>
         <textarea
           className="field ask-box mt-2"
           data-testid="ask-text"
-          aria-label={words.headline}
+          aria-label={follow ? follow.question : words.headline}
           aria-describedby="ask-hint"
-          placeholder={words.placeholder}
+          placeholder={follow ? follow.placeholder : words.placeholder}
           maxLength={ASK_MAX_LEN}
           rows={4}
           value={text}

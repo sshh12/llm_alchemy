@@ -115,11 +115,15 @@ test.describe("the Ask", () => {
     await expect(page.getByTestId("ask-hint")).toBeVisible();
     await expect(page.getByTestId("ask-hint")).toHaveText("Don't write your name, email or where you live.");
     const box = page.getByTestId("ask-text");
-    await expect(box).toHaveValue("Play with friends: ");
-    // The sheet never closes by itself (the card's 25 s is the card's only: state/ask.test.ts).
+    // The chip asks its follow-up above an empty box.
+    await expect(box).toHaveValue("");
+    await expect(page.getByTestId("ask-follow-chip")).toHaveText("Play with friends");
+    await expect(page.getByTestId("ask-follow")).toContainText("How would you play together?");
+    await expect(box).toHaveAttribute("placeholder", "My friends and I would…");
+    // The sheet never closes by itself (the card's 45 s is the card's only: state/ask.test.ts).
     await calm(page);
     await expect(sheet).toBeVisible();
-    await box.fill("Play with friends: a race mode where my class gets the same elements");
+    await box.fill("a race mode where my class gets the same elements");
     await tap(page.getByTestId("ask-send"), device.touch);
     await expect(page.getByTestId("ask-thanks")).toBeVisible();
     await expect(sheet).toBeHidden();
@@ -127,7 +131,7 @@ test.describe("the Ask", () => {
       action: "ask-sent",
       clientDate: expect.any(String),
       chip: "friends",
-      text: "Play with friends: a race mode where my class gets the same elements",
+      text: "a race mode where my class gets the same elements",
     });
 
     // GA: shown, chip, sent; the arm and the length band, never the text.

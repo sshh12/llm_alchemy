@@ -1,7 +1,7 @@
 // POST /api/player {action: "ask-shown" | "ask-sent" | "ask-dismiss"}: the Ask (server/game/feedback.ts),
 // against an in-memory feedback table and meta switch.
 import type { Context } from "@netlify/functions";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlayerResponse } from "../../src/shared/api.ts";
 import { errors } from "../http.ts";
 import { encodeSession } from "../session.ts";
@@ -102,7 +102,14 @@ beforeAll(() => {
   process.env.SESSION_SECRET = "test-secret-".padEnd(48, "x");
 });
 
+// The tests' client day is 2026-12-19: the server checks a client's day against its own clock.
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-19T18:00:00Z"));
   vi.clearAllMocks();
   ASK.enabled = true;
   m.feedback.clear();

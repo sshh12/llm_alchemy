@@ -39,6 +39,18 @@ export const ASK_COPY: Readonly<Record<AskArm, AskWords>> = {
 export const ASK_CHIP_ORDER: readonly AskChip[] = ["make", "harder", "friends", "show"];
 export const ASK_CHIP_COPY: Readonly<Record<AskChip, string>> = ASK_CHIP_LABELS;
 export const ASK_OTHER = "Something else";
+
+/**
+ * A chip opens the box with its own follow-up question (shown above the box, and as the
+ * placeholder's start), never pre-filled text: a tap alone is a vote, the follow-up asks for the
+ * specific idea behind it. "make" asks for a recipe that did not work: a concrete gap to fill.
+ */
+export const ASK_CHIP_FOLLOW: Readonly<Record<AskChip, { question: string; placeholder: string }>> = {
+  make: { question: "What's something you tried to make that didn't work?", placeholder: "I tried to make…" },
+  harder: { question: "What would make it harder in a fun way?", placeholder: "It would be fun if…" },
+  friends: { question: "How would you play together? Race, trade, build something?", placeholder: "My friends and I would…" },
+  show: { question: "How would you want to show off your finds?", placeholder: "I'd like to…" },
+};
 /** Always on screen above the box, never only a placeholder. */
 export const ASK_HINT = "Don't write your name, email or where you live.";
 /** Under the box. */
@@ -78,8 +90,8 @@ export const ASK_SESSION_MIN_MS = 180_000;
 export const ASK_SESSION_FINDS = 2;
 /** The calm spell after the last combine, press or key before the card opens. */
 export const ASK_IDLE_MS = 6_000;
-/** The card closes itself after this long, only while untouched. */
-export const ASK_CARD_MS = 25_000;
+/** The card closes itself after this long, only while untouched (25 s until 12-20: half the cards timed out). */
+export const ASK_CARD_MS = 45_000;
 
 /** GA's `len_band` of an answer's length in characters. */
 export type AskLenBand = "0" | "1-20" | "21-100" | "101-300" | "301-1000";

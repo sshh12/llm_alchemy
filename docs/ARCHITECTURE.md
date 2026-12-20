@@ -1837,7 +1837,11 @@ sent to GA and never to a model (no new OpenAI spend).
   which the server's bar rules out), d "What would make you show this game to a friend?" (the
   growth question as a condition, never "who"). The chips ("More things to make", "Harder
   challenges", "Play with friends", "Show off my finds", "Something else"), the hint, the
-  reassurance and the thanks are the same in every arm.
+  reassurance and the thanks are the same in every arm. A chip opens the box empty under its
+  own follow-up question (`ASK_CHIP_FOLLOW`: "make" asks what the player tried to make that did
+  not work, "friends" how they would play together), so a tap leads to the idea behind it; a
+  chip alone still sends. From 2026-12-21; before it the chip pre-filled its label, which the
+  server still strips.
 - **Who** (the server decides, `askFor` on bootstrap): 40 or more discoveries beyond the
   starters (any source), 3 or more days in `player_days`, 30 or more active minutes in all
   (`ASK_MIN`), not a crawler, not switched away, no row in `feedback` yet, and no `ask:off` row
@@ -1866,7 +1870,7 @@ sent to GA and never to a model (no new OpenAI spend).
 - **Step 1, the card** (`features/shell/AskDock.tsx`, `styles/ask.css`): where Keep's dock sits
   (bottom right on phones, off the workbench from 640 px), `role="status"`, no backdrop, no
   focus taken: the headline, the subline, the chips, "Tell us" and Close. It closes itself
-  after 25 s only while untouched (a press or focus inside keeps it): `ask-dismiss` timeout.
+  after 45 s only while untouched (a press or focus inside keeps it): `ask-dismiss` timeout.
   Close is `ask-dismiss` close. A chip or "Tell us" opens step 2.
 - **Step 2, the sheet** (`features/sheets/AskSheet.tsx`, `typing` so the keyboard does not
   cover it): the headline as its title, "Don't write your name, email or where you live." always
@@ -2458,7 +2462,7 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   the scrubbed body, chip-only, 400s), `bootstrap.test.ts` (no query below the gate or on a
   refresh, every bar short by one, a failed read), `arm.test.ts` (digit 29, the mod-4 map, the
   split), `lib/ask.test.ts`, `state/ask.test.ts` (arming, the calm spell against every busy
-  signal, the row before the card, the 25 s timeout only while untouched, the sheet that never
+  signal, the row before the card, the 45 s timeout only while untouched, the sheet that never
   closes, no text in GA), `styles/ask.test.ts`, the check-in's block and
   `scripts/analytics/feedback.test.ts` (Wilson, no id columns). `e2e/ask.spec.ts` rewrites
   bootstrap answers to carry `ask` and stubs the ask-* actions, with `performance.now()` read

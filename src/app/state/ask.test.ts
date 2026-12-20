@@ -265,7 +265,7 @@ async function openCard() {
 }
 
 describe("the card", () => {
-  it("closes itself after 25 s untouched: ask-dismiss timeout, GA timeout", async () => {
+  it("closes itself after 45 s untouched: ask-dismiss timeout, GA timeout", async () => {
     await openCard();
     askCardSeen();
     await vi.advanceTimersByTimeAsync(ASK_CARD_MS - 1);
@@ -276,7 +276,7 @@ describe("the card", () => {
     expect(feedback().map((p) => p.action)).toEqual(["shown", "timeout"]);
   });
 
-  it("its 25 s start only once it is seen, stop while the page is hidden, and start over when it comes back", async () => {
+  it("its 45 s start only once it is seen, stop while the page is hidden, and start over when it comes back", async () => {
     await openCard();
     await vi.advanceTimersByTimeAsync(ASK_CARD_MS * 2); // drawn but never seen: no time runs
     expect(useAsk.getState().open).toBe("card");
