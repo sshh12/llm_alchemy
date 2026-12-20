@@ -194,8 +194,33 @@ describe("the calm moment", () => {
     expect(useAsk.getState().open).toBe("card");
   });
 
-  it("a failed ask-shown, or first: false, shows nothing and arms no more on this load", async () => {
-    m.playerAction.mockRejectedValue(new ApiFailure("network", "offline"));
+  it("a failed ask-shown (offline, 429, 5xx) shows nothing and arms no more on this load, but marks nothing: a later load tries again", async () => {
+    for (const err of [new ApiFailure("network", "offline"), new ApiFailure("rate_limited", "slow down", 429), new ApiFailure("server_error", "oops", 503)]) {
+      resetAskForTests();
+      window.localStorage.clear();
+      startAskWatch(useDragFake);
+      m.playerAction.mockReset();
+      m.playerAction.mockRejectedValue(err);
+      discover();
+      await vi.advanceTimersByTimeAsync(ASK_IDLE_MS);
+      expect(useAsk.getState().open).toBeNull();
+      expect(askShownHere(PLAYER_ID), err.message).toBe(false);
+      discover(3);
+      await vi.advanceTimersByTimeAsync(ASK_IDLE_MS * 3);
+      expect(actions()).toHaveLength(1);
+    }
+    // The next load, with the server back: asked.
+    resetAskForTests();
+    startAskWatch(useDragFake);
+    m.playerAction.mockReset();
+    m.playerAction.mockResolvedValue({ ok: true, action: "ask-shown", first: true });
+    discover();
+    await vi.advanceTimersByTimeAsync(ASK_IDLE_MS);
+    expect(useAsk.getState().open).toBe("card");
+  });
+
+  it("a 404 (switched off, or no longer asked), or first: false, shows nothing and marks this browser", async () => {
+    m.playerAction.mockRejectedValue(new ApiFailure("not_found", "Nothing to ask here.", 404));
     discover();
     await vi.advanceTimersByTimeAsync(ASK_IDLE_MS);
     expect(useAsk.getState().open).toBeNull();
@@ -249,6 +274,47 @@ describe("the card", () => {
     expect(useAsk.getState().open).toBeNull();
     expect(actions()).toEqual([{ action: "ask-dismiss", how: "timeout" }]);
     expect(feedback().map((p) => p.action)).toEqual(["shown", "timeout"]);
+  });
+
+  it("its 25 s start only once it is seen, stop while the page is hidden, and start over when it comes back", async () => {
+    await openCard();
+    await vi.advanceTimersByTimeAsync(ASK_CARD_MS * 2); // drawn but never seen: no time runs
+    expect(useAsk.getState().open).toBe("card");
+    askCardSeen();
+    await vi.advanceTimersByTimeAsync(ASK_CARD_MS - 1_000);
+    doc.visibilityState = "hidden"; // a tab switch, or the lid closed
+    fire("visibilitychange");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(useAsk.getState().open).toBe("card");
+    expect(actions()).toEqual([]);
+    doc.visibilityState = "visible";
+    fire("visibilitychange");
+    await vi.advanceTimersByTimeAsync(ASK_CARD_MS - 1);
+    expect(useAsk.getState().open).toBe("card");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(useAsk.getState().open).toBeNull();
+    expect(actions()).toEqual([{ action: "ask-dismiss", how: "timeout" }]);
+  });
+
+  it("a card first drawn while the page is hidden is not seen until the page is visible", async () => {
+    await openCard();
+    doc.visibilityState = "hidden";
+    askCardSeen();
+    expect(feedback()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(ASK_CARD_MS * 2);
+    expect(useAsk.getState().open).toBe("card");
+  });
+
+  it("a touched card stays when a hidden page comes back", async () => {
+    await openCard();
+    askCardSeen();
+    touchAsk();
+    doc.visibilityState = "hidden";
+    fire("visibilitychange");
+    doc.visibilityState = "visible";
+    fire("visibilitychange");
+    await vi.advanceTimersByTimeAsync(ASK_CARD_MS * 4);
+    expect(useAsk.getState().open).toBe("card");
   });
 
   it("stays once touched, until Close: ask-dismiss close", async () => {
@@ -317,6 +383,34 @@ describe("the writing sheet", () => {
     expect(useUi.getState().toasts).toEqual([]);
   });
 
+  it("a sheet closed while the answer was on its way, then a failed Send: the close is recorded", async () => {
+    await openCard();
+    openAskWrite();
+    let fail: (e: unknown) => void = () => {};
+    m.playerAction.mockImplementationOnce(() => new Promise((_r, rej) => (fail = rej)));
+    const sending = sendAsk("more pets");
+    dismissAsk("write"); // Escape while it is on its way: closes, and leaves the outcome to the answer
+    expect(useAsk.getState().open).toBeNull();
+    expect(actions()).toEqual([{ action: "ask-sent", clientDate: localDay(), text: "more pets" }]);
+    fail(new ApiFailure("network", "offline"));
+    expect(await sending).toBe(false);
+    expect(actions().at(-1)).toEqual({ action: "ask-dismiss", how: "write" });
+    expect(feedback().at(-1)).toMatchObject({ action: "dismiss", how: "write" });
+    expect(useAsk.getState()).toMatchObject({ open: null, sending: false, failed: null });
+  });
+
+  it("a sheet closed while the answer was on its way, then stored: no dismiss", async () => {
+    await openCard();
+    openAskWrite();
+    let ok: (v: unknown) => void = () => {};
+    m.playerAction.mockImplementationOnce(() => new Promise((r) => (ok = r)));
+    const sending = sendAsk("more pets");
+    dismissAsk("write");
+    ok({ ok: true, action: "ask-sent" });
+    expect(await sending).toBe(true);
+    expect(actions().map((a) => a.action)).toEqual(["ask-sent"]);
+  });
+
   it("refuses an empty Send with no chip; a chip alone is enough", async () => {
     await openCard();
     openAskWrite();
@@ -333,7 +427,7 @@ describe("the writing sheet", () => {
     expect(feedback().at(-1)).toMatchObject({ action: "sent", len_band: "0", chip: 0 });
   });
 
-  it("closing it unsent (Not now, Escape, a swipe, the overlay, another sheet) is a dismiss: write", async () => {
+  it("closing it unsent (No thanks, Escape, a swipe, the overlay, another sheet) is a dismiss: write", async () => {
     await openCard();
     openAskWrite();
     useUi.setState({ sheet: null }); // as onOpenChange(false) would

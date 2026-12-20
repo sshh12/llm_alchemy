@@ -21,7 +21,7 @@ import {
 import { ASK } from "./arm.ts";
 import { resolveDay } from "./challenges.ts";
 import { isElementId } from "./dto.ts";
-import { noAsk, recordAnswer, recordDismiss, recordShown, sweepOldFeedback } from "./feedback.ts";
+import { noAsk, recordAnswer, recordDismiss, recordShown } from "./feedback.ts";
 import { jarOffered, noJar, openJar, setJar } from "./jar.ts";
 import { keepOffered, noKeep } from "./keep.ts";
 import { ownedAmong, schoolFor, schoolWall, sweepOldNets } from "./school.ts";
@@ -256,9 +256,6 @@ export async function playerAction(req: Request, context: Context): Promise<Resp
         ...(sent.text ? [bumpStat(`ask:text:${sent.arm}`)] : []),
         ...(body.chip ? [bumpStat(`ask:chip:${body.chip}`)] : []),
       ]);
-      // The retention sweep (about 1 answer in 20 runs it; never throws) finishes after the response.
-      const sweep = sweepOldFeedback();
-      if (typeof context.waitUntil === "function") context.waitUntil(sweep);
       return json({ ok: true, action: "ask-sent" } satisfies PlayerResponse);
     }
     case "ask-dismiss": {

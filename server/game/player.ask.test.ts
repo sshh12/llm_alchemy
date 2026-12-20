@@ -212,11 +212,11 @@ describe('POST /api/player {action: "ask-sent"}', () => {
     expect(m.feedback.get("77")!.outcome).toBe("dismissed");
   });
 
-  it("runs the retention sweep after the response", async () => {
+  it("leaves the retention sweep to bootstrap (it must run while the Ask is off too)", async () => {
     await send(SHOWN);
     const waitUntil = vi.fn();
     await send({ action: "ask-sent", clientDate: "2026-12-19", text: "more pets" }, { context: { waitUntil } });
-    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(waitUntil).not.toHaveBeenCalled();
   });
 });
 

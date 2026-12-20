@@ -450,6 +450,27 @@ describe("your school today", () => {
     expect(m.sweepOldNets).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalledWith(expect.any(Promise));
   });
+
+  it("runs the Ask's retention sweep on a load even while the Ask is off (in code or by its meta row)", async () => {
+    const sweeps = () => m.db.mock.calls.filter((c) => String(c[0]).includes("SET body = NULL"));
+    const random = vi.spyOn(Math, "random").mockReturnValue(0); // the sweep's odds always hit
+    try {
+      ASK.enabled = false;
+      await call({});
+      await new Promise((r) => setTimeout(r, 0));
+      expect(sweeps()).toHaveLength(1);
+      ASK.enabled = true;
+      m.db.mockImplementation(async (sql: string) => (sql === askSql() ? [{ off: true }] : []));
+      await call({});
+      await new Promise((r) => setTimeout(r, 0));
+      expect(sweeps()).toHaveLength(2);
+      await call({ pow: undefined, refresh: true }); // a refresh never sweeps
+      await new Promise((r) => setTimeout(r, 0));
+      expect(sweeps()).toHaveLength(2);
+    } finally {
+      random.mockRestore();
+    }
+  });
 });
 
 describe("not saved (saveLab)", () => {

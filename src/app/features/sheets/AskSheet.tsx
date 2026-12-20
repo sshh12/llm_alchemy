@@ -1,11 +1,11 @@
 // The Ask (lib/ask.ts, state/ask.ts), step 2: the writing sheet. The arm's headline as its
 // title, the hint (always on screen, never only a placeholder), the box with the arm's
 // placeholder (started with the chip's words when a chip opened it), the reassurance, a counter
-// from ASK_COUNT_FROM characters, Send and "Not now". It never closes by itself. Closing it
-// unsent (Not now, Escape, a swipe, the overlay) is a dismiss, and final. The text is sent once,
+// from ASK_COUNT_FROM characters, Send and "No thanks". It never closes by itself. Closing it
+// unsent (No thanks, Escape, a swipe, the overlay) is a dismiss, and final. The text is sent once,
 // to the server, and is kept nowhere on this device.
 import { useState } from "react";
-import { ASK_COUNT_FROM, ASK_HINT, ASK_MAX_LEN, ASK_NOT_NOW, ASK_REASSURE, ASK_SEND, askWords, chipPrefill } from "../../lib/ask.ts";
+import { ASK_COUNT_FROM, ASK_HINT, ASK_MAX_LEN, ASK_NO_THANKS, ASK_REASSURE, ASK_SEND, askWords, chipPrefill } from "../../lib/ask.ts";
 import { dismissAsk, sendAsk, useAsk } from "../../state/ask.ts";
 import { Sheet } from "./Sheet.tsx";
 
@@ -75,8 +75,8 @@ export default function AskSheet({ open }: { open: boolean }) {
           </p>
         )}
         <div className="mt-4 flex gap-3">
-          <button type="button" className="btn btn-quiet flex-1" data-testid="ask-not-now" onClick={() => dismissAsk("write")}>
-            {ASK_NOT_NOW}
+          <button type="button" className="btn btn-quiet flex-1" data-testid="ask-no-thanks" onClick={() => dismissAsk("write")}>
+            {ASK_NO_THANKS}
           </button>
           <button type="submit" className="btn btn-primary flex-1" data-testid="ask-send" disabled={!canSend}>
             {sending ? "Sending…" : ASK_SEND}

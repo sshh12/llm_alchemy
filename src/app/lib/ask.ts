@@ -48,7 +48,7 @@ export const ASK_THANKS = "Got it, thank you! We read every idea.";
 /** The line when Send failed (the text stays). */
 export const ASK_SEND_FAILED = "Couldn't send. Try again?";
 export const ASK_TELL = "Tell us";
-export const ASK_NOT_NOW = "Not now";
+export const ASK_NO_THANKS = "No thanks";
 export const ASK_SEND = "Send";
 export const ASK_CLOSE = "Close";
 

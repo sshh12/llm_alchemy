@@ -14,7 +14,7 @@
 // internal player id only, after scrubFeedback removed what looks like an email, a link, a
 // phone number or a handle, and is at most ASK_MAX_LEN characters. It is never shown to any
 // player, never sent to analytics or to a model, and cleared after FEEDBACK_KEEP_DAYS
-// (sweepOldFeedback; the row stays, so nobody is asked twice). The context kept with it is fixed
+// (sweepOldFeedback, from bootstrap whatever the switch says; the row stays, so nobody is asked twice). The context kept with it is fixed
 // by the server when the question is shown: library size, days and minutes of play, the coarse
 // platform (players.acq_ua_class) and whether the network counted as a school that day. No IP,
 // no user agent string, no network hash. A row is `flagged` (kept, not refused: refusing would
@@ -54,8 +54,12 @@ export const ASK_OFF_KEY = "ask:off";
 export const ASK_MIN_AGE_MS = 24 * 3_600_000;
 /** How long an answer's text is kept; the row (arm, chip, length) stays. */
 export const FEEDBACK_KEEP_DAYS = 365;
-/** About one stored answer in this many runs the retention sweep after its response. */
-export const FEEDBACK_SWEEP_ODDS = 1 / 20;
+/**
+ * About one page load in this many runs the retention sweep after its response (bootstrap, not
+ * the Ask's own actions, so it runs whatever the Ask's switch says and whether or not answers
+ * still arrive).
+ */
+export const FEEDBACK_SWEEP_ODDS = 1 / 200;
 /** Earth, Water, Air, Fire and Time (as bootstrap counts them). */
 const STARTER_COUNT = 5;
 
@@ -183,23 +187,40 @@ const BREAKS = /[\t\n\r\u2028\u2029]/g;
 /** Other control characters, zero-width characters and bidirectional overrides: dropped. */
 const INVISIBLE = /[\u0000-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
 
-const TLDS = "com|net|org|edu|gov|io|gg|co|us|uk|ca|au|me|tv|ly|app|dev|xyz|tk";
+const TLDS =
+  "com|net|org|edu|gov|io|gg|co|us|uk|ca|au|me|tv|ly|app|dev|xyz|tk|be|ee|de|fr|in|info|link|site|online|live|to|ai|cc|ru";
+/** Mail providers children name without a domain ("kid at gmail"). */
+const MAIL = "gmail|g mail|yahoo|hotmail|outlook|icloud|aol|protonmail|proton";
+
+/**
+ * One part of an address: a run of characters, or the same spelled out one character at a time
+ * ("j o h n"). The spaced form is tried first, so "g m a i l" is taken whole.
+ */
+const part = (cls: string): string => `(?:(?:[${cls}]\\s){2,}[${cls}]|[${cls}]+)`;
+const LOCAL = part("\\p{L}\\p{N}._%+-");
+const DOMAIN = part("\\p{L}\\p{N}-");
 
 /** In order: each match becomes REMOVED and counts once. */
 const PATTERNS: readonly RegExp[] = [
-  // Emails, written out and spelled out ("kid at gmail dot com").
-  /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}/gu,
-  /\b[\w.]+\s*[[(]?\s*at\s*[\])]?\s*[\w-]+\s*[[(]?\s*dot\s*[\])]?\s*(?:com|net|org|edu|gov|us|uk|ca|au)\b/gi,
-  // Links, and bare domains.
+  // Emails, also with spaces around "@" and the dots, or spelled out a character at a time
+  // ("johnsmith @ gmail.com", "j o h n @ g m a i l . c o m"): the local part goes with the domain.
+  new RegExp(`(?<![\\p{L}\\p{N}._%+-])${LOCAL}\\s*@\\s*${DOMAIN}(?:\\s*\\.\\s*${DOMAIN})+`, "gu"),
+  // Emails with "at" ("kid at gmail dot com", "kid [at] gmail.com", "kid at gmail.com"), and a
+  // provider named without a domain ("kid at gmail").
+  new RegExp(`\\b[\\w.]+\\s*[[(]?\\s*\\bat\\b\\s*[\\])]?\\s*[\\w-]+\\s*(?:[[(]?\\s*\\bdot\\b\\s*[\\])]?|\\.)\\s*(?:${TLDS})\\b`, "gi"),
+  new RegExp(`\\b[\\w.]+\\s*[[(]?\\s*\\bat\\b\\s*[\\])]?\\s*(?:${MAIL})\\b`, "gi"),
+  // Links, bare domains, and any host followed by a path whatever its ending ("youtu.be/x",
+  // "kidpage.page/me"; the host's last part starts with a letter, so "3.5/5" stays).
   /\b(?:https?:\/\/|www\.)\S+/gi,
   new RegExp(`\\b[\\w-]+(?:\\.[\\w-]+)*\\.(?:${TLDS})\\b(?:\\/\\S*)?`, "gi"),
-  // Phone-like runs: seven or more digits, with up to two separators between them. Long numeric
-  // ids go too, which is fine.
-  /\(?\+?\d(?:[\s().-]{0,2}\d){6,}/g,
+  /\b[\w-]+(?:\.[\w-]+)*\.[a-z][\w-]*\/\S*/gi,
+  // Phone-like runs: seven or more digits, with up to three separators between them (" - " after
+  // the whitespace is collapsed). Long numeric ids go too, which is fine.
+  /\(?\+?\d(?:[\s().-]{0,3}\d){6,}/g,
 ];
 
-/** A handle (@name): the character before it is kept. */
-const HANDLE = /(^|[^\w])@[\w.]{2,}/g;
+/** A handle: "@name", "@ name", or a word joined to one ("kid@gmail", no ending). */
+const HANDLE = /[\w.]*@\s?[\w.]{2,}/g;
 /** A Discord-style tag (name#1234). */
 const TAG = /\b[\w.]{2,32}#\d{4}\b/g;
 
@@ -211,8 +232,9 @@ const clip = (s: string, n: number): string => (codePoints(s) <= n ? s : Array.f
 
 /**
  * The player's text as it may be stored: NFKC-normalised, invisible characters dropped, line
- * breaks read as spaces, whitespace collapsed, then emails, links and bare domains, phone-like
- * digit runs, @handles and name#1234 tags each replaced with REMOVED (`scrubbed` counts them).
+ * breaks read as spaces, whitespace collapsed, then emails (also spaced or with "at"), links,
+ * bare domains and hosts with a path, phone-like digit runs, @handles (also "@ name" and
+ * "kid@gmail") and name#1234 tags each replaced with REMOVED (`scrubbed` counts them).
  * Empty when nothing but removed pieces is left. Never longer than ASK_MAX_LEN characters.
  * `flagged`: something was removed, or one of its words fails the school-safety list
  * (src/shared/schoolSafety.ts). Names, schools and towns cannot be caught this way: the visible
@@ -227,9 +249,9 @@ export function scrubFeedback(raw: string): { body: string; scrubbed: number; fl
       return REMOVED;
     });
   }
-  s = s.replace(HANDLE, (_m, lead: string) => {
+  s = s.replace(HANDLE, () => {
     scrubbed++;
-    return `${lead}${REMOVED}`;
+    return REMOVED;
   });
   s = s.replace(TAG, () => {
     scrubbed++;
@@ -298,8 +320,10 @@ export async function recordDismiss(playerId: string, how: AskDismiss): Promise<
 }
 
 /**
- * Retention: about one call in 20 (FEEDBACK_SWEEP_ODDS) clears the text of up to 500 answers
- * older than FEEDBACK_KEEP_DAYS. The rows stay. Best-effort: never throws.
+ * Retention: about one page load in 200 (FEEDBACK_SWEEP_ODDS, from bootstrap) clears the text
+ * of up to 500 answers older than FEEDBACK_KEEP_DAYS. The rows stay. It never reads ASK or the
+ * 'ask:off' row: switching the Ask off never stops old text being cleared. Best-effort: never
+ * throws (before migration 0018 the table is missing and it only warns).
  */
 export async function sweepOldFeedback(random = Math.random()): Promise<void> {
   if (random >= FEEDBACK_SWEEP_ODDS) return;

@@ -3,9 +3,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { ASK_MAX_LEN } from "../../src/shared/api.ts";
 
-vi.mock("../db.ts", async (orig) => ({ ...(await orig<typeof import("../db.ts")>()), t: (name: string) => `test.${name}` }));
+const db = vi.hoisted(() => vi.fn());
+vi.mock("../db.ts", async (orig) => ({
+  ...(await orig<typeof import("../db.ts")>()),
+  t: (name: string) => `test.${name}`,
+  q: (text: string, params: unknown[] = []) => db(text, params),
+}));
 
-const { ASK_MIN, ASK_MIN_AGE_MS, ASK_OFF_KEY, FEEDBACK_KEEP_DAYS, REMOVED, answerBody, askArm, askSql, askable, qualifies, scrubFeedback } = await import("./feedback.ts");
+const { ASK_MIN, ASK_MIN_AGE_MS, ASK_OFF_KEY, FEEDBACK_KEEP_DAYS, FEEDBACK_SWEEP_ODDS, REMOVED, answerBody, askArm, askSql, askable, qualifies, scrubFeedback, sweepOldFeedback } =
+  await import("./feedback.ts");
+const { ASK } = await import("./arm.ts");
 
 describe("scrubFeedback", () => {
   const removed: [string, string, string][] = [
@@ -23,6 +30,18 @@ describe("scrubFeedback", () => {
     ["a handle in brackets", "add me (@cool.kid)", `add me (${REMOVED})`],
     ["a Discord tag", "add me name#1234 lol", `add me ${REMOVED} lol`],
     ["an email split by zero-width characters", "jo\u200Bhn@gm\u200Cail.com", REMOVED],
+    ["an email with spaces around @", "johnsmith @ gmail.com", REMOVED],
+    ["an email with at and a real domain", "email me johnsmith at gmail.com", `email me ${REMOVED}`],
+    ["an email with no ending", "kid@gmail", REMOVED],
+    ["an email spelled out a letter at a time", "j o h n @ g m a i l . c o m", REMOVED],
+    ["a provider named without a domain", "its coolkid at gmail ok", `its ${REMOVED} ok`],
+    ["a phone number with spaced dashes", "call 555 - 123 - 4567", `call ${REMOVED}`],
+    ["a short phone number with a spaced dash", "my number is 555 - 1234", `my number is ${REMOVED}`],
+    ["a youtu.be link", "watch youtu.be/abcdef", `watch ${REMOVED}`],
+    ["a linktr.ee link", "linktr.ee/kid", REMOVED],
+    ["a bare .de domain", "see kid.de", `see ${REMOVED}`],
+    ["a host with a path and any ending", "my page kidpage.page/me", `my page ${REMOVED}`],
+    ["a handle after a space", "follow @ cool_kid", `follow ${REMOVED}`],
   ];
   for (const [what, raw, body] of removed) {
     it(`removes ${what}`, () => {
@@ -33,7 +52,7 @@ describe("scrubFeedback", () => {
     });
   }
 
-  const kept = ["100 elements", "I want 2 more", "fire+water", "C++", "a 3x3 grid", "level 12 then 13", "2026 was fun", "rate it 10/10", "email", "I like @ signs"];
+  const kept = ["100 elements", "I want 2 more", "fire+water", "C++", "a 3x3 grid", "level 12 then 13", "2026 was fun", "rate it 10/10", "email", "3.5/5 stars", "look at fire. water", "we play at school. then home", "add more at night", "1 - 2 - 3"];
   for (const text of kept) {
     it(`keeps "${text}"`, () => {
       expect(scrubFeedback(text)).toEqual({ body: text, scrubbed: 0, flagged: false });
@@ -103,6 +122,7 @@ describe("the bar and the statements", () => {
     expect(ASK_OFF_KEY).toBe("ask:off");
     expect(ASK_MIN_AGE_MS).toBe(24 * 3_600_000);
     expect(FEEDBACK_KEEP_DAYS).toBe(365);
+    expect(FEEDBACK_SWEEP_ODDS).toBe(1 / 200);
   });
 
   it("reads the switch, the row, the platform and the three counts in one statement", () => {
@@ -133,5 +153,45 @@ describe("the bar and the statements", () => {
     expect(askArm("00000000-0000-4000-8000-000003000000")).toBe("d");
     expect(askArm("00000000-0000-4000-8000-00000e000000")).toBe("c");
     expect(askArm("pub-1")).toBeNull();
+  });
+});
+
+describe("sweepOldFeedback (the year's retention)", () => {
+  it("clears old text under its odds, and only then", async () => {
+    db.mockReset();
+    db.mockResolvedValue([]);
+    await sweepOldFeedback(FEEDBACK_SWEEP_ODDS);
+    await sweepOldFeedback(0.5);
+    expect(db).not.toHaveBeenCalled();
+    await sweepOldFeedback(0);
+    expect(db).toHaveBeenCalledTimes(1);
+    const sql = db.mock.calls[0]![0] as string;
+    expect(sql).toContain("UPDATE test.feedback SET body = NULL");
+    expect(sql).toContain("INTERVAL '365 days'");
+  });
+
+  it("runs whatever the Ask's switch says: off in code, or the 'ask:off' row", async () => {
+    db.mockReset();
+    db.mockResolvedValue([]);
+    const was = ASK.enabled;
+    ASK.enabled = false;
+    try {
+      await sweepOldFeedback(0);
+    } finally {
+      ASK.enabled = was;
+    }
+    expect(db).toHaveBeenCalledTimes(1);
+    // It never reads the switch's row, so the row cannot stop it.
+    expect(db.mock.calls[0]![0] as string).not.toContain("ask:off");
+    expect(db.mock.calls[0]![0] as string).not.toContain("meta");
+  });
+
+  it("never throws (before migration 0018 the table is missing)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    db.mockReset();
+    db.mockRejectedValue(new Error('relation "test.feedback" does not exist'));
+    await expect(sweepOldFeedback(0)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

@@ -10,11 +10,16 @@
 //      welcome sheet, Keep dock or jar popover, with the page in view. Anything busy restarts the
 //      wait. `due` lives only in memory: a reload starts over.
 //   3. THE ROW FIRST. "ask-shown" writes the player's one row on the server before anything is
-//      shown. Only `first: true` shows the card; a failure or `first: false` marks this browser
-//      and shows nothing, so nobody is asked twice, on any browser.
+//      shown. Only `first: true` shows the card. An answer from the server (`first: false`, or
+//      404: no longer asked) marks this browser and shows nothing, so nobody is asked twice, on
+//      any browser. A network error, 429 or 5xx shows nothing on this load and marks nothing:
+//      the server may have no row, so a later load may try again (its UNIQUE row still keeps it
+//      to once).
 //   4. THE CARD (AskDock): the headline, the subline, the chips, "Tell us" and Close. It closes
-//      itself after ASK_CARD_MS only while untouched ("ask-dismiss" timeout). Close: dismiss.
-//   5. THE SHEET (features/sheets/AskSheet.tsx): the box, the hint, Send and "Not now". It never
+//      itself after ASK_CARD_MS on screen untouched ("ask-dismiss" timeout): the time starts when
+//      the card is first seen with the page visible, and starts over when a hidden page comes
+//      back. Close: dismiss.
+//   5. THE SHEET (features/sheets/AskSheet.tsx): the box, the hint, Send and "No thanks". It never
 //      closes by itself. Send stores the answer ("ask-sent"); closing it unsent is a dismiss
 //      (how: write). Either is final.
 // GA gets the moments (`feedback`), the arm, the chip's index and the answer's length band:
@@ -72,8 +77,10 @@ let granted = false;
 let done = false;
 /** An "ask-shown" request is out. */
 let asking = false;
-/** GA's `shown` went for this card. */
+/** GA's `shown` went for this card (it was on screen, the page visible). */
 let seen = false;
+/** A press or focus inside the card: it no longer closes by itself. */
+let touched = false;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let cardTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -145,15 +152,20 @@ async function askServer(): Promise<void> {
   done = true;
   asking = true;
   let first = false;
+  /** The server answered: it has the row, or this player is not asked any more. */
+  let answered = false;
   try {
     const res = await playerAction({ action: "ask-shown", clientDate: localDay() });
     first = res.action === "ask-shown" && res.first;
-  } catch {
-    // Not shown: the server may or may not have its row, and this browser asks no more.
+    answered = true;
+  } catch (e) {
+    // 404: not asked any more (switched off, or no longer qualified). Anything else (offline,
+    // 429, 5xx) may have written no row: this load is done, but a later one may try again.
+    answered = e instanceof ApiFailure && e.status === 404;
   } finally {
     asking = false;
   }
-  markAskShown(id);
+  if (answered) markAskShown(id);
   if (!first) return;
   granted = true;
   // Usually still calm: show at once. If the player started something meanwhile, at the next calm moment.
@@ -164,21 +176,46 @@ async function askServer(): Promise<void> {
 function showCard(): void {
   granted = false;
   seen = false;
+  touched = false;
   useAsk.setState({ ...CLOSED, open: "card", arm: useGame.getState().ask ?? useAsk.getState().arm, found: discoveries(useGame.getState()) });
+}
+
+const pageVisible = (): boolean => typeof document === "undefined" || document.visibilityState === "visible";
+
+function stopCardTimer(): void {
+  if (cardTimer) clearTimeout(cardTimer);
+  cardTimer = null;
+}
+
+/** The card's own timeout, from now: only for a card seen, untouched, with the page visible. */
+function startCardTimer(): void {
+  stopCardTimer();
+  if (!seen || touched || useAsk.getState().open !== "card" || !pageVisible()) return;
   cardTimer = setTimeout(() => dismissAsk("timeout"), ASK_CARD_MS);
 }
 
-/** The card is on screen (AskDock: in view, page visible): GA's `shown`, once per card. */
+/** The page was hidden or shown: a hidden page stops the card's time, a visible one starts it over. */
+function cardVisibility(): void {
+  if (useAsk.getState().open !== "card") return;
+  if (pageVisible()) startCardTimer();
+  else stopCardTimer();
+}
+
+/**
+ * The card is on screen (AskDock: in view, page visible): GA's `shown`, once per card, and the
+ * card's ASK_CARD_MS start.
+ */
 export function askCardSeen(): void {
-  if (seen || useAsk.getState().open !== "card") return;
+  if (seen || useAsk.getState().open !== "card" || !pageVisible()) return;
   seen = true;
   track("feedback", { action: "shown", ...base() });
+  startCardTimer();
 }
 
 /** A press or focus inside the card: it no longer closes by itself. */
 export function touchAsk(): void {
-  if (cardTimer) clearTimeout(cardTimer);
-  cardTimer = null;
+  touched = true;
+  stopCardTimer();
 }
 
 /** "Tell us" or a chip: the card gives way to the writing sheet. */
@@ -214,6 +251,12 @@ export async function sendAsk(text: string): Promise<boolean> {
       closeWrite();
       return false;
     }
+    if (useAsk.getState().open !== "write") {
+      // The sheet was closed while the answer was on its way (dismissAsk left the outcome to
+      // it): with nothing left to retry, the row records the close (best-effort).
+      dismissed("write");
+      return false;
+    }
     useAsk.setState({ sending: false, failed: ASK_SEND_FAILED });
     return false;
   }
@@ -231,8 +274,9 @@ function closeWrite(): void {
 
 /**
  * Closed without an answer: the card's Close ("close"), its own timeout ("timeout"), or the
- * sheet closed unsent ("write": Not now, Escape, a swipe or the overlay). Final: nothing asks
- * again. While an answer is on its way the sheet just closes (the answer decides).
+ * sheet closed unsent ("write": No thanks, Escape, a swipe or the overlay). Final: nothing asks
+ * again. While an answer is on its way the sheet just closes and the answer decides: stored,
+ * refused (404), or failed, when sendAsk sends this dismiss itself.
  */
 export function dismissAsk(how: AskDismiss): void {
   const st = useAsk.getState();
@@ -240,6 +284,11 @@ export function dismissAsk(how: AskDismiss): void {
   touchAsk();
   closeWrite();
   if (st.sending) return;
+  dismissed(how);
+}
+
+/** The server's "ask-dismiss" (best-effort) and GA's moment. */
+function dismissed(how: AskDismiss): void {
   void playerAction({ action: "ask-dismiss", how }).catch(() => {});
   track("feedback", { action: how === "timeout" ? "timeout" : "dismiss", ...base(), ...(how === "timeout" ? {} : { how }) });
 }
@@ -268,11 +317,13 @@ export function startAskWatch(dragStore: DragStore): () => void {
   doc?.addEventListener("pointerdown", poke, true);
   doc?.addEventListener("keydown", poke, true);
   doc?.addEventListener("visibilitychange", poke);
+  doc?.addEventListener("visibilitychange", cardVisibility);
   stopWatch = () => {
     for (const off of subs) off();
     doc?.removeEventListener("pointerdown", poke, true);
     doc?.removeEventListener("keydown", poke, true);
     doc?.removeEventListener("visibilitychange", poke);
+    doc?.removeEventListener("visibilitychange", cardVisibility);
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = null;
     stopWatch = null;
@@ -283,7 +334,8 @@ export function startAskWatch(dragStore: DragStore): () => void {
 /** Tests: a fresh page load. */
 export function resetAskForTests(): void {
   stopWatch?.();
-  touchAsk();
+  stopCardTimer();
+  touched = false;
   finds = 0;
   granted = false;
   done = false;

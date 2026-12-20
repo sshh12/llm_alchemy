@@ -1,7 +1,8 @@
 // The Ask (lib/ask.ts, state/ask.ts), step 1: the card in the corner, the same spot as Keep's
 // dock (the two never show on one page load). The headline and subline of the player's arm, the
 // chips, "Tell us" and Close. It never blocks play: no backdrop, no focus taken. It closes itself
-// after ASK_CARD_MS only while untouched; a press or focus inside it keeps it.
+// after ASK_CARD_MS on screen untouched (counted from when it is first seen with the page
+// visible, and from the start again after the page was hidden); a press or focus inside it keeps it.
 // It also starts the watcher for the calm moment, once per page.
 import { useEffect, useRef } from "react";
 import { CloseIcon } from "../../components/Icons.tsx";
