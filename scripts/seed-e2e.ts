@@ -36,7 +36,8 @@ const FIXTURES = path.join(REPO_ROOT, "e2e", "fixtures.json");
 // do not pile up. jars too (the Night Jar, migration 0015): a jar of a wiped player is nobody's.
 // Wiping meta also removes a 'jar:off' row a test left behind, so every run starts with the jar on.
 // place_edges and place_nets too (the place ledger, migration 0016), with their meta rows.
-const TABLES = ["place_edges", "place_nets", "jars", "forgetful_nets", "player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
+// feedback too (the Ask, migration 0018): the rows of wiped players, and so their answers.
+const TABLES = ["feedback", "place_edges", "place_nets", "jars", "forgetful_nets", "player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
 
 // ---------------------------------------------------------------- the world
 

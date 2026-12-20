@@ -2458,8 +2458,8 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   signal, the row before the card, the 25 s timeout only while untouched, the sheet that never
   closes, no text in GA), `styles/ask.test.ts`, the check-in's block and
   `scripts/analytics/feedback.test.ts` (Wilson, no id columns). `e2e/ask.spec.ts` rewrites
-  bootstrap answers to carry `ask` and stubs the ask-* actions, with the browser's clock moved
-  past the 3 minutes and the 6 s: a chip answer sent and no second card after a reload, Close
+  bootstrap answers to carry `ask` and stubs the ask-* actions, with `performance.now()` read
+  185 s later for the Ask's own calls (the 6 s of calm pass in real time): a chip answer sent and no second card after a reload, Close
   final, nothing on the first day or during a celebration, and (against the real server) a
   player under the bar refused with 404 and never shown the card; a layout test snapshots the
   card and the sheet on a phone.
