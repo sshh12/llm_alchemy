@@ -1,8 +1,9 @@
 // POST /api/player: reset progress, issue a transfer code or a lab key, or redeem one on another
-// device; the "Your school today" wall; the two Night Jar actions; and the "Keep" counters.
+// device; the "Your school today" wall; the two Night Jar actions; the "Keep" counters; and the
+// Ask's three (server/game/feedback.ts).
 import type { Context } from "@netlify/functions";
 import { z } from "zod";
-import { KEEP_EVENTS, type PlayerResponse } from "../../src/shared/api.ts";
+import { ASK_CHIPS, ASK_DISMISS, ASK_MAX_LEN, KEEP_EVENTS, type PlayerResponse } from "../../src/shared/api.ts";
 import { JAR_GROWS } from "../../src/shared/jar.ts";
 import { q, t, withTx } from "../db.ts";
 import { ApiError, BODY_LIMIT_DEFAULT, checkCsrf, clientIp, errors, ipHash, json, readJson } from "../http.ts";
@@ -17,11 +18,13 @@ import {
   sessionCookie,
   type PlayerRow,
 } from "../session.ts";
+import { ASK } from "./arm.ts";
 import { resolveDay } from "./challenges.ts";
 import { isElementId } from "./dto.ts";
+import { noAsk, recordAnswer, recordDismiss, recordShown, sweepOldFeedback } from "./feedback.ts";
 import { jarOffered, noJar, openJar, setJar } from "./jar.ts";
 import { keepOffered, noKeep } from "./keep.ts";
-import { ownedAmong, schoolWall, sweepOldNets } from "./school.ts";
+import { ownedAmong, schoolFor, schoolWall, sweepOldNets } from "./school.ts";
 import { RESET_PAUSED_MESSAGE, labKeyFor, redeemLabKey, resetPausedByLabKey } from "./labKey.ts";
 
 export const PlayerActionSchema = z.discriminatedUnion("action", [
@@ -36,6 +39,16 @@ export const PlayerActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("jar-set"), id: z.string().refine(isElementId, "invalid element id"), clientDate: z.string().max(32) }),
   z.object({ action: z.literal("jar-open"), clientDate: z.string().max(32) }),
   z.object({ action: z.literal("keep"), event: z.enum(KEEP_EVENTS) }),
+  z.object({ action: z.literal("ask-shown"), clientDate: z.string().max(32) }),
+  // Over ASK_MAX_LEN is a 400 (the client's box stops there). Blank text with no chip is a 400 too,
+  // checked in the case below. Any arm the client might send is ignored: the server's is the id's.
+  z.object({
+    action: z.literal("ask-sent"),
+    clientDate: z.string().max(32),
+    text: z.string().max(ASK_MAX_LEN).optional(),
+    chip: z.enum(ASK_CHIPS).optional(),
+  }),
+  z.object({ action: z.literal("ask-dismiss"), how: z.enum(ASK_DISMISS) }),
 ]);
 
 /**
@@ -95,6 +108,18 @@ async function requireJarPlayer(req: Request): Promise<PlayerRow> {
   const player = await requirePlayer(req);
   if (!jarOffered(player.public_id)) throw noJar();
   await enforce([{ limit: LIMITS.jarPlayer, subject: player.id }]);
+  return player;
+}
+
+/**
+ * The player of an ask-* action (server/game/feedback.ts). While the Ask is off in code everyone
+ * gets 404 with no query and no limit charged. Its one limit, ask.player, counts the three
+ * actions together.
+ */
+async function requireAskPlayer(req: Request): Promise<PlayerRow> {
+  const player = await requirePlayer(req);
+  if (!ASK.enabled) throw noAsk();
+  await enforce([{ limit: LIMITS.askPlayer, subject: player.id }]);
   return player;
 }
 
@@ -208,6 +233,40 @@ export async function playerAction(req: Request, context: Context): Promise<Resp
       await enforce([{ limit: LIMITS.keepPlayer, subject: player.id }]);
       await bumpStat(`keep:${body.event}`);
       return json({ ok: true, action: "keep" } satisfies PlayerResponse);
+    }
+    case "ask-shown": {
+      // The Ask: the card is about to render. The player's one row is written first, so `first`
+      // false (already asked, on this browser or another) shows nothing. A player who may not be
+      // asked (switched off, not qualified) gets 404 and nothing is written.
+      const player = await requireAskPlayer(req);
+      const day = resolveDay(body.clientDate);
+      const school = (await schoolFor(day, ipHash(clientIp(req, context)))) !== null; // never throws
+      const shown = await recordShown(player, { day, school });
+      if (shown.first) await bumpStat(`ask:shown:${shown.arm}`);
+      return json({ ok: true, action: "ask-shown", first: shown.first } satisfies PlayerResponse);
+    }
+    case "ask-sent": {
+      // The answer: text (scrubbed before it is stored, server/game/feedback.ts scrubFeedback)
+      // and/or a chip. Stored once, on the row "ask-shown" wrote; never shown to anyone.
+      if (!body.chip && !body.text?.trim()) throw errors.badRequest("Write an idea or pick one.");
+      const player = await requireAskPlayer(req);
+      const sent = await recordAnswer(player.id, body.chip, body.text);
+      await Promise.all([
+        bumpStat(`ask:sent:${sent.arm}`),
+        ...(sent.text ? [bumpStat(`ask:text:${sent.arm}`)] : []),
+        ...(body.chip ? [bumpStat(`ask:chip:${body.chip}`)] : []),
+      ]);
+      // The retention sweep (about 1 answer in 20 runs it; never throws) finishes after the response.
+      const sweep = sweepOldFeedback();
+      if (typeof context.waitUntil === "function") context.waitUntil(sweep);
+      return json({ ok: true, action: "ask-sent" } satisfies PlayerResponse);
+    }
+    case "ask-dismiss": {
+      // Closed without an answer: final. "timeout" is the card closing itself untouched.
+      const player = await requireAskPlayer(req);
+      const out = await recordDismiss(player.id, body.how);
+      await bumpStat(`ask:${out.outcome}:${out.arm}`);
+      return json({ ok: true, action: "ask-dismiss" } satisfies PlayerResponse);
     }
   }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AVOID_DRAW, KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf, drawArm } from "./arm.ts";
+import { ASK_ARMS } from "../../src/shared/api.ts";
+import { ASK, AVOID_DRAW, KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf, drawArm, variantOf } from "./arm.ts";
 
 /** A public id whose hex digit at 0-based index 30 is `d`, every other digit `rest`. */
 const idWith = (d: string, rest = "0") => {
@@ -126,6 +127,53 @@ describe("armOf", () => {
       const both = jar.filter((id) => armOf(id, other.digit) === "treatment").length;
       expect(both).toBeGreaterThan(850); // 1,000 expected, SD 27
       expect(both).toBeLessThan(1_150);
+    }
+  });
+});
+
+describe("the Ask (variantOf)", () => {
+  /** A public id whose hex digit at index 29 (the sixth of the last group) is `d`, every other digit 0. */
+  const sixth = (d: string) => `00000000-0000-4000-8000-00000${d}000000`;
+
+  it("ask ships switched on, on digit 29", () => {
+    expect(ASK).toEqual({ enabled: true, digit: 29 });
+    // The hyphens (8, 13, 18, 23), the version digit (14), the variant digit (19: only 8 to b in
+    // gen_random_uuid ids) and the other experiments' digits (28, 30 reserved until 2027-01-16, 31, 33).
+    expect([8, 13, 14, 18, 19, 23, 28, 30, 31, 33]).not.toContain(ASK.digit);
+    for (const other of [SAVE_LAB, NEVER_EMPTY, NIGHT_JAR, KEEP_DOOR]) expect(other.digit).not.toBe(ASK.digit);
+    expect(sixth("1").charAt(ASK.digit)).toBe("1");
+    // In SQL the same digit is substr(public_id::STRING, 30, 1): SQL counts from 1.
+    expect(sixth("1").substring(29, 30)).toBe("1");
+  });
+
+  it("maps the 16 hex values mod 4: 0,4,8,c to a; 1,5,9,d to b; 2,6,a,e to c; 3,7,b,f to d", () => {
+    const arms = [..."0123456789abcdef"].map((d) => variantOf(sixth(d), ASK.digit, ASK_ARMS));
+    expect(arms).toEqual(["a", "b", "c", "d", "a", "b", "c", "d", "a", "b", "c", "d", "a", "b", "c", "d"]);
+    expect(variantOf(sixth("C"), ASK.digit, ASK_ARMS)).toBe("a"); // upper case reads the same
+  });
+
+  it("is null for an id with no hex digit there, and reads only its own digit", () => {
+    expect(variantOf("00000000-0000-4000-8000-000000000000", 8, ASK_ARMS)).toBeNull(); // a hyphen
+    expect(variantOf("pub-77", ASK.digit, ASK_ARMS)).toBeNull();
+    expect(variantOf("", ASK.digit, ASK_ARMS)).toBeNull();
+    expect(variantOf(sixth("z"), ASK.digit, ASK_ARMS)).toBeNull();
+    // Every other digit 7 (or f): only the one at 29 decides.
+    expect(variantOf("77777777-7777-4777-8777-77777277777f", ASK.digit, ASK_ARMS)).toBe("c");
+    expect(variantOf("ffffffff-ffff-4fff-bfff-fffff0ffffff", ASK.digit, ASK_ARMS)).toBe("a");
+    expect(variantOf(sixth("5"), ASK.digit, [] as string[])).toBeNull();
+  });
+
+  it("splits random ids about a quarter each, apart from the other experiments", () => {
+    const ids = Array.from({ length: 4_000 }, () => crypto.randomUUID());
+    for (const arm of ASK_ARMS) {
+      const inArm = ids.filter((id) => variantOf(id, ASK.digit, ASK_ARMS) === arm);
+      expect(inArm.length).toBeGreaterThan(850); // 1,000 expected, SD 27
+      expect(inArm.length).toBeLessThan(1_150);
+      for (const other of [SAVE_LAB, KEEP_DOOR, NIGHT_JAR]) {
+        const both = inArm.filter((id) => armOf(id, other.digit) === "treatment").length;
+        expect(both).toBeGreaterThan(380); // 500 expected, SD 19
+        expect(both).toBeLessThan(620);
+      }
     }
   });
 });

@@ -62,6 +62,9 @@
 // | jar.player              | player  | 20        | 1 h    | Night Jar actions (POST /api/player "jar-set" and          |
 // |                         |         |           |        | "jar-open" together; server/game/jar.ts): a child needs    |
 // |                         |         |           |        | two a day, and each one reads the player's whole library   |
+// | ask.player              | player  | 6         | 1 d    | the Ask (POST /api/player "ask-shown", "ask-sent" and      |
+// |                         |         |           |        | "ask-dismiss" together; server/game/feedback.ts): a player |
+// |                         |         |           |        | makes two calls once ever; the rest is room for retries    |
 //
 // Global budgets (all players): new recipes LLM_DAILY_CAP (200,000/UTC day ≈ $20 at one model
 // call each; more when late or failed calls get their fallback: one combination can make up to
@@ -160,6 +163,8 @@ export const LIMITS = {
   jarPlayer: rule("jar.player", 20, HOUR),
   /** The "Keep" counters (server/game/keep.ts): a player sends at most a handful, ever. */
   keepPlayer: rule("keep.player", 10, DAY),
+  /** The Ask's three actions together (server/game/feedback.ts): two calls, once per player, ever. */
+  askPlayer: rule("ask.player", 6, DAY),
 } satisfies Record<string, Limit>;
 
 /** Global budgets, read lazily so env overrides apply. Subject is always "all". */
@@ -530,7 +535,11 @@ export function statKey(name: string, nowMs: number): string {
  * on): "jar:set" (an element was left in the jar and one new element came out), "jar:refused"
  * (nothing could grow from the element, so nothing was stored), "jar:opened" (a jar was opened on
  * a later day) and "jar:short" (an opened jar held fewer than JAR_GROWS elements, also counted
- * under "jar:opened"). Best-effort and never throws, so callers can await it on any path without
+ * under "jar:opened"), and the Ask's (server/game/player.ts, per arm a-d of ASK_ARMS):
+ * "ask:shown:<arm>" (a player's one row was written, so the question was shown),
+ * "ask:sent:<arm>" (an answer was stored), "ask:text:<arm>" (an answer with text, not only a
+ * chip), "ask:dismissed:<arm>" (closed, or the writing sheet closed unsent), "ask:timeout:<arm>"
+ * (the card closed itself untouched) and "ask:chip:<chip>" (an answer's chip). Best-effort and never throws, so callers can await it on any path without
  * risking the request.
  */
 export async function bumpStat(name: string, n = 1, nowMs = Date.now()): Promise<void> {

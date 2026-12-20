@@ -184,6 +184,12 @@ export interface BootstrapResponse {
    * (src/app/lib/keep.ts). Absent for everyone else and on older servers: no offer.
    */
   keep?: true;
+  /**
+   * The Ask (server/game/feedback.ts, ASK in server/game/arm.ts): present only for a player who
+   * may be asked now (eligible, never asked, not switched off). `arm` is the question's wording,
+   * from the public id. Absent on refresh, for everyone else and on older servers.
+   */
+  ask?: { arm: AskArm };
 }
 
 /**
@@ -307,7 +313,15 @@ export type PlayerAction =
   | { action: "jar-open"; clientDate: string }
   // "Keep": count one of its moments in the day's totals (KEEP_EVENTS). 404 not_found for a
   // player outside its treatment arm, and while it is switched off.
-  | { action: "keep"; event: KeepEvent };
+  | { action: "keep"; event: KeepEvent }
+  // The Ask (server/game/feedback.ts). ask-shown: the card is about to render (the server writes
+  // the player's one row; `first` false means it was already there, so nothing is shown).
+  // ask-sent: the answer, text and/or chip (text at most ASK_MAX_LEN characters, scrubbed by the
+  // server before it is stored). ask-dismiss: closed without answering. All three answer 404
+  // not_found while the Ask is off, for a player who may not be asked, and once answered.
+  | { action: "ask-shown"; clientDate: string }
+  | { action: "ask-sent"; clientDate: string; text?: string; chip?: AskChip }
+  | { action: "ask-dismiss"; how: AskDismiss };
 // "reset" answers 403 forbidden for 24 hours after a lab key opened the player.
 
 /**
@@ -318,6 +332,21 @@ export type PlayerAction =
  */
 export const KEEP_EVENTS = ["card", "ctrl_d", "offer", "installed"] as const;
 export type KeepEvent = (typeof KEEP_EVENTS)[number];
+
+/**
+ * The Ask's four wordings (ASK in server/game/arm.ts: the hex digit at ASK.digit of the public
+ * id, mod 4). a: plain, b: magic wand, c: their count, d: show a friend (src/app/lib/ask.ts).
+ */
+export const ASK_ARMS = ["a", "b", "c", "d"] as const;
+export type AskArm = (typeof ASK_ARMS)[number];
+/** The Ask's one-tap topics, the same in every arm (src/app/lib/ask.ts ASK_CHIP_COPY). */
+export const ASK_CHIPS = ["make", "harder", "friends", "show"] as const;
+export type AskChip = (typeof ASK_CHIPS)[number];
+/** How the Ask was closed without an answer: its Close, its own timeout, or the writing sheet. */
+export const ASK_DISMISS = ["close", "timeout", "write"] as const;
+export type AskDismiss = (typeof ASK_DISMISS)[number];
+/** The longest answer to the Ask, in characters (the textarea's maxLength and the server's check). */
+export const ASK_MAX_LEN = 500;
 
 /**
  * The Night Jar (server/game/jar.ts; NIGHT_JAR in server/game/arm.ts; src/shared/jar.ts). Empty
@@ -343,7 +372,11 @@ export type PlayerResponse =
   // `granted`: up to JAR_GROWS new elements, now in the library (fewer when the world has no more
   // to give from that element). The jar is empty again.
   | { ok: true; action: "jar-open"; jar: JarState; granted: LibraryEntry[] }
-  | { ok: true; action: "keep" };
+  | { ok: true; action: "keep" }
+  // `first`: this call wrote the player's row, so the card may be shown. False: already asked.
+  | { ok: true; action: "ask-shown"; first: boolean }
+  | { ok: true; action: "ask-sent" }
+  | { ok: true; action: "ask-dismiss" };
 
 /** An element on the school wall, and whether the requesting player already has it. */
 export interface SchoolElement extends ElementDTO {

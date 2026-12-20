@@ -17,6 +17,8 @@ const m = vi.hoisted(() => ({
   sweepOldNets: vi.fn(),
   dailyChallenge: vi.fn(),
   db: vi.fn(),
+  /** The library bootstrap reads (players.ts library): empty unless a test fills it. */
+  lib: [] as unknown[],
   calls: [] as string[],
 }));
 
@@ -50,7 +52,7 @@ vi.mock("./players.ts", async (orig) => ({
   importLegacy: m.importLegacy,
   legacyPlayerExists: m.legacyPlayerExists,
   ensureStarters: async () => {},
-  library: async () => [],
+  library: async () => m.lib,
   countFirsts: async () => 0,
   knownCount: async () => 100,
   recentElements: async () => [],
@@ -68,6 +70,8 @@ const { KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB } = await import("./arm.ts")
 const { clearForgetfulCache } = await import("./forgetful.ts");
 const { jarSql } = await import("./jar.ts");
 const { keepExcludedSql } = await import("./keep.ts");
+const { ASK } = await import("./arm.ts");
+const { ASK_MIN, askSql } = await import("./feedback.ts");
 
 const LEGACY_ID = "alchemy:00000000-0000-4000-8000-0000000000aa";
 const row = (id: string, legacyUserId: string | null = null): PlayerRow => ({
@@ -119,7 +123,9 @@ beforeEach(() => {
   m.legacyPlayerExists.mockResolvedValue(false);
   m.db.mockReset();
   m.db.mockResolvedValue([]);
+  m.lib = [];
   clearForgetfulCache();
+  ASK.enabled = true;
   SAVE_LAB.enabled = true;
   NIGHT_JAR.enabled = true;
   KEEP_DOOR.enabled = true;
@@ -855,5 +861,106 @@ describe("keep", () => {
     await settled({ hint: { entry: "direct" } });
     await settled({ pow: undefined, refresh: true, hint: { entry: "kept" } });
     expect(stats()).toEqual(["keep:kept"]);
+  });
+});
+
+describe("the Ask", () => {
+  const askOf = async (res: Response) => ((await res.json()) as { ask?: unknown }).ask;
+  /** A library of `n` elements, five of them the starters. */
+  const libOf = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      id: String(1000 + i),
+      name: `E${i}`,
+      emoji: null,
+      description: null,
+      notable: false,
+      depth: i < 5 ? 0 : 1,
+      steps: null,
+      is_starter: i < 5,
+      status: "active",
+      image_status: "missing",
+      image_key: null,
+      discovered_at: new Date("2026-11-02T00:00:00Z"),
+      discovered_by: null,
+    }));
+  /** A public id whose hex digit at index 29 (the Ask's) is `d`, every other experiment's digit 0. */
+  const withDigit = (d: string): PlayerRow => ({ ...freshRow, public_id: `00000000-0000-4000-8000-00000${d}000000` });
+  /** What askSql answers for a player well over the bar. */
+  const QUALIFIES = { off: false, asked: false, acq_ua_class: "chromeos", switched_away_at: null, days: "3", active_secs: "1800", found: "40" };
+  const asks = () => m.db.mock.calls.filter((c) => c[0] === askSql());
+  const answer = (row: Record<string, unknown> | null) =>
+    m.db.mockImplementation(async (sql: string) => (sql === askSql() ? (row ? [row] : []) : []));
+
+  beforeEach(() => {
+    // Old enough, and in none of the other experiments' treatment arms (their digits are 0).
+    m.sessionPlayer.mockResolvedValue(withDigit("1"));
+    m.lib = libOf(5 + ASK_MIN.discoveries);
+    answer(QUALIFIES);
+  });
+
+  it("sends ask with the arm of digit 29 to a player over the bar, from one statement", async () => {
+    expect([ASK.digit, KEEP_DOOR.digit, NIGHT_JAR.digit, SAVE_LAB.digit, NEVER_EMPTY.digit]).toEqual([29, 31, 33, 28, 30]);
+    expect(withDigit("1").public_id.charAt(ASK.digit)).toBe("1");
+    expect(await askOf(await call({}))).toEqual({ arm: "b" });
+    // Only the Ask's statement: digit 29 puts the player in no other experiment's treatment arm.
+    expect(m.db.mock.calls.map((c) => c[0])).toEqual([askSql()]);
+    expect(asks()[0]![1]).toEqual(["20"]);
+    for (const [d, arm] of [["0", "a"], ["6", "c"], ["f", "d"], ["c", "a"]] as const) {
+      m.sessionPlayer.mockResolvedValue(withDigit(d));
+      expect(await askOf(await call({})), d).toEqual({ arm });
+    }
+  });
+
+  it("runs no query below the library gate, for a player under a day old, or while it is off in code", async () => {
+    m.lib = libOf(5 + ASK_MIN.discoveries - 1);
+    expect(await askOf(await call({}))).toBeUndefined();
+    m.lib = libOf(5 + ASK_MIN.discoveries);
+    m.sessionPlayer.mockResolvedValue({ ...withDigit("1"), created_at: new Date(Date.now() - 3_600_000) });
+    expect(await askOf(await call({}))).toBeUndefined();
+    m.sessionPlayer.mockResolvedValue(withDigit("1"));
+    ASK.enabled = false;
+    expect(await askOf(await call({}))).toBeUndefined();
+    m.sessionPlayer.mockResolvedValue(freshRow); // "pub-20": no hex digit there
+    ASK.enabled = true;
+    expect(await askOf(await call({}))).toBeUndefined();
+    expect(asks()).toHaveLength(0);
+  });
+
+  it("is absent when switched off, already asked, for a bot, a switched-away player, or one short of any bar", async () => {
+    const cases: Record<string, unknown>[] = [
+      { off: true },
+      { asked: true },
+      { acq_ua_class: "bot" },
+      { switched_away_at: new Date() },
+      { days: String(ASK_MIN.days - 1) },
+      { active_secs: String(ASK_MIN.activeSecs - 1) },
+      { found: String(ASK_MIN.discoveries - 1) },
+    ];
+    for (const c of cases) {
+      answer({ ...QUALIFIES, ...c });
+      expect(await askOf(await call({})), JSON.stringify(c)).toBeUndefined();
+    }
+    answer(null); // the player row is gone
+    expect(await askOf(await call({}))).toBeUndefined();
+    answer({ ...QUALIFIES, acq_ua_class: null }); // an unknown platform is asked
+    expect(await askOf(await call({}))).toEqual({ arm: "b" });
+  });
+
+  it("is absent on a refresh, with no query", async () => {
+    expect(await askOf(await call({ pow: undefined, refresh: true }))).toBeUndefined();
+    expect(asks()).toHaveLength(0);
+  });
+
+  it("a failed read (before migration 0018) does not fail the load: no ask", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    m.db.mockImplementation(async (sql: string) => {
+      if (sql === askSql()) throw new Error('relation "test.feedback" does not exist');
+      return [];
+    });
+    const res = await call({});
+    expect(res.status).toBe(200);
+    expect(Object.keys((await res.json()) as object)).not.toContain("ask");
+    expect(warn).toHaveBeenCalledWith("[ask] not read", 'relation "test.feedback" does not exist');
+    warn.mockRestore();
   });
 });

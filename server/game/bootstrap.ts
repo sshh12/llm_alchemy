@@ -13,6 +13,7 @@ import { SAVE_LAB, armOf } from "./arm.ts";
 import { challengeStats, dailyChallenge, resolveDay } from "./challenges.ts";
 import { toElementDTO, toLibraryEntry } from "./dto.ts";
 import { forgetsFor, noteForgetful } from "./forgetful.ts";
+import { askFor } from "./feedback.ts";
 import { jarFor } from "./jar.ts";
 import { keepFor, keepOffered } from "./keep.ts";
 import {
@@ -193,6 +194,10 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
   // "Keep" (server/game/keep.ts): `keep` is whether its treatment arm's offer may be made, which
   // a player created on a network-day flagged by "Not saved" never gets. The control arm runs no
   // query. Never throws: a failed read sends no keep for this load.
+  // The Ask (server/game/feedback.ts) is read after these, because it needs the library's size:
+  // only a player past its library gate and at least a day old costs a statement (one more round
+  // trip, for few loads), and a refresh never asks. Never throws: a failed read (before migration
+  // 0018) offers nothing.
   const [lib, firsts, known, challenge, chStats, recent, school, forgets, jar, keepRead] = await Promise.all([
     libraryWithStarters(),
     countFirsts(playerId),
@@ -216,6 +221,7 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     touchPlayer(playerId, today, { standalone: body.hint?.standalone, entry: body.hint?.entry, net: ip, ...(body.refresh ? { refresh: true } : {}) }),
   ]);
   const keep = keepRead && !forgets;
+  const ask = body.refresh ? null : await askFor(player, lib.length);
 
   const response: BootstrapResponse = {
     player: { id: player.public_id, createdAt: player.created_at.toISOString(), legacy: player.legacy_user_id != null },
@@ -238,6 +244,8 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     ...(jar ? { jar } : {}),
     // Treatment arm only, never on a flagged network-day: without the field there is no offer.
     ...(keep ? { keep: true as const } : {}),
+    // Only for a player who may be asked now: without the field nothing is asked.
+    ...(ask ? { ask } : {}),
   };
   if (!body.refresh) {
     // After the response: the daily stat for a load that showed the chip, and the lazy sweep of

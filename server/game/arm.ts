@@ -110,6 +110,24 @@ export const AVOID_DRAW = { enabled: false, share: 0.5 };
  */
 export const KEEP_DOOR = { enabled: true, digit: 31 };
 
+/**
+ * The Ask (server/game/feedback.ts; client src/app/lib/ask.ts, state/ask.ts): one question,
+ * once per player, "what would make this game better?", in one of four wordings by the hex
+ * digit at `digit` of the public id, mod 4 (ASK_ARMS in src/shared/api.ts: 0,4,8,c → a;
+ * 1,5,9,d → b; 2,6,a,e → c; 3,7,b,f → d). Every arm is shown the question; only the wording
+ * differs. Only proven repeat players are asked (ASK_MIN in ./feedback.ts). Digit 29, the
+ * sixth of the last group: apart from the other experiments (28, 30, 31, 33), the hyphens, the
+ * version digit (14) and the variant digit (19, only 8 to b in gen_random_uuid ids).
+ *
+ * Off: bootstrap sends no `ask` and the ask-* actions answer 404; a row with key 'ask:off' in
+ * the meta table does the same without a deploy (rows already written are kept). Changed
+ * together: this flag, ASK_FROM in scripts/analytics/checkin.ts, and the test "ask ships
+ * switched on, on digit 29" in ./arm.test.ts. Removing it means this flag, ./feedback.ts, the
+ * three ask-* actions, the client's ask files, the table feedback and the check-in block, in
+ * one change.
+ */
+export const ASK = { enabled: true, digit: 29 };
+
 export type Arm = "control" | "treatment";
 
 /** One call's arm in a per-call draw: treatment with probability `share` (`random` in [0, 1)). */
@@ -123,4 +141,13 @@ export function drawArm(share: number, random: () => number = Math.random): Arm 
  */
 export function armOf(publicId: string, digit: number): Arm {
   return Number.parseInt(publicId.charAt(digit), 16) % 2 === 1 ? "treatment" : "control";
+}
+
+/**
+ * One of `arms` by the hex digit at 0-based index `digit` of the public id: its value mod
+ * arms.length (so 4 arms take 4 of the 16 values each). Null for an id with no hex digit there.
+ */
+export function variantOf<T>(publicId: string, digit: number, arms: readonly T[]): T | null {
+  const v = Number.parseInt(publicId.charAt(digit), 16);
+  return Number.isNaN(v) || arms.length === 0 ? null : arms[v % arms.length]!;
 }
