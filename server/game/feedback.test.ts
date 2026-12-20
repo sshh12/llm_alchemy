@@ -83,13 +83,13 @@ describe("scrubFeedback", () => {
     expect(s.flagged).toBe(true);
   });
 
-  it("keeps 500 characters and never more, even when a removal makes the text longer", () => {
+  it("keeps 1,000 characters and never more, even when a removal makes the text longer", () => {
     const exact = "a".repeat(ASK_MAX_LEN);
     expect(scrubFeedback(exact).body).toHaveLength(ASK_MAX_LEN);
     // Each "@ab " (4 characters) becomes "[removed] " (10).
-    const grown = scrubFeedback("x @ab".repeat(100)).body;
+    const grown = scrubFeedback("x @ab".repeat(200)).body;
     expect(Array.from(grown).length).toBeLessThanOrEqual(ASK_MAX_LEN);
-    // Characters, not UTF-16 units: 500 emoji are 500 characters.
+    // Characters, not UTF-16 units: 1,000 emoji are 1,000 characters.
     expect(Array.from(scrubFeedback("🐉".repeat(ASK_MAX_LEN)).body)).toHaveLength(ASK_MAX_LEN);
   });
 });

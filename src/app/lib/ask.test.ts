@@ -88,14 +88,14 @@ describe("the Ask's copy", () => {
 
   it("pins the times and the counter", () => {
     expect([ASK_SESSION_MIN_MS, ASK_SESSION_FINDS, ASK_IDLE_MS, ASK_CARD_MS]).toEqual([180_000, 2, 6_000, 25_000]);
-    expect([ASK_COUNT_FROM, ASK_MAX_LEN]).toEqual([400, 500]);
+    expect([ASK_COUNT_FROM, ASK_MAX_LEN]).toEqual([900, 1000]);
   });
 });
 
 describe("lenBand", () => {
   it("puts a length in its band, edges included", () => {
     const at = (n: number) => lenBand(n);
-    expect([0, 1, 20, 21, 100, 101, 300, 301, 500, 900].map(at)).toEqual(["0", "1-20", "1-20", "21-100", "21-100", "101-300", "101-300", "301-500", "301-500", "301-500"]);
+    expect([0, 1, 20, 21, 100, 101, 300, 301, 1000, 1500].map(at)).toEqual(["0", "1-20", "1-20", "21-100", "21-100", "101-300", "101-300", "301-1000", "301-1000", "301-1000"]);
     expect(lenBand(-1)).toBe("0");
     expect(lenBand(Number.NaN)).toBe("0");
   });

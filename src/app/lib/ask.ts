@@ -68,7 +68,7 @@ export function askWords(arm: AskArm, found: number): AskWords {
 
 export { ASK_MAX_LEN };
 /** The counter under the box shows from this many characters. */
-export const ASK_COUNT_FROM = 400;
+export const ASK_COUNT_FROM = 900;
 
 // ------------------------------------------------------------------ the moment
 
@@ -82,15 +82,15 @@ export const ASK_IDLE_MS = 6_000;
 export const ASK_CARD_MS = 25_000;
 
 /** GA's `len_band` of an answer's length in characters. */
-export type AskLenBand = "0" | "1-20" | "21-100" | "101-300" | "301-500";
-export const ASK_LEN_BANDS: readonly AskLenBand[] = ["0", "1-20", "21-100", "101-300", "301-500"];
+export type AskLenBand = "0" | "1-20" | "21-100" | "101-300" | "301-1000";
+export const ASK_LEN_BANDS: readonly AskLenBand[] = ["0", "1-20", "21-100", "101-300", "301-1000"];
 
 export function lenBand(n: number): AskLenBand {
   if (!(n > 0)) return "0";
   if (n <= 20) return "1-20";
   if (n <= 100) return "21-100";
   if (n <= 300) return "101-300";
-  return "301-500";
+  return "301-1000";
 }
 
 /**

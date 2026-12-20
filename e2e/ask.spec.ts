@@ -233,8 +233,8 @@ test.describe("the Ask", () => {
     await expect(page.getByTestId("ask-hint")).toBeInViewport({ ratio: 1 });
     await expect(page.getByTestId("ask-text")).toBeInViewport({ ratio: 1 });
     await expect(page.getByTestId("ask-send")).toBeDisabled();
-    await page.getByTestId("ask-text").fill("x".repeat(420));
-    await expect(page.getByTestId("ask-count")).toHaveText("420 / 500");
+    await page.getByTestId("ask-text").fill("x".repeat(920));
+    await expect(page.getByTestId("ask-count")).toHaveText("920 / 1000");
     await expect(page.getByTestId("ask-send")).toBeEnabled();
     await snap("sheet");
   });

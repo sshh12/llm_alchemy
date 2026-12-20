@@ -15,6 +15,7 @@ const m = vi.hoisted(() => ({
   bumpStat: vi.fn(),
   schoolFor: vi.fn(),
   sweepOldNets: vi.fn(),
+  sweepOldFeedback: vi.fn(),
   dailyChallenge: vi.fn(),
   db: vi.fn(),
   /** The library bootstrap reads (players.ts library): empty unless a test fills it. */
@@ -62,6 +63,12 @@ vi.mock("./school.ts", async (orig) => ({
   ...(await orig<typeof import("./school.ts")>()),
   schoolFor: m.schoolFor,
   sweepOldNets: m.sweepOldNets,
+}));
+// The Ask's retention sweep runs on about 1 load in 200 (Math.random): stubbed, so no test here
+// sees its statement by chance ("runs no query" tests were flaky without it).
+vi.mock("./feedback.ts", async (orig) => ({
+  ...(await orig<typeof import("./feedback.ts")>()),
+  sweepOldFeedback: m.sweepOldFeedback,
 }));
 
 const { bootstrap } = await import("./bootstrap.ts");
@@ -118,6 +125,7 @@ beforeEach(() => {
   m.bumpStat.mockResolvedValue(undefined);
   m.schoolFor.mockResolvedValue(null);
   m.sweepOldNets.mockResolvedValue(undefined);
+  m.sweepOldFeedback.mockResolvedValue(undefined);
   m.dailyChallenge.mockResolvedValue(null);
   m.importLegacy.mockResolvedValue({ imported: 2, skipped: 0 });
   m.legacyPlayerExists.mockResolvedValue(false);
@@ -452,24 +460,18 @@ describe("your school today", () => {
   });
 
   it("runs the Ask's retention sweep on a load even while the Ask is off (in code or by its meta row)", async () => {
-    const sweeps = () => m.db.mock.calls.filter((c) => String(c[0]).includes("SET body = NULL"));
-    const random = vi.spyOn(Math, "random").mockReturnValue(0); // the sweep's odds always hit
-    try {
-      ASK.enabled = false;
-      await call({});
-      await new Promise((r) => setTimeout(r, 0));
-      expect(sweeps()).toHaveLength(1);
-      ASK.enabled = true;
-      m.db.mockImplementation(async (sql: string) => (sql === askSql() ? [{ off: true }] : []));
-      await call({});
-      await new Promise((r) => setTimeout(r, 0));
-      expect(sweeps()).toHaveLength(2);
-      await call({ pow: undefined, refresh: true }); // a refresh never sweeps
-      await new Promise((r) => setTimeout(r, 0));
-      expect(sweeps()).toHaveLength(2);
-    } finally {
-      random.mockRestore();
-    }
+    // The sweep itself (its odds, its statement, never reading ASK) is pinned in feedback.test.ts;
+    // here, that bootstrap calls it after a load whatever the Ask's switches say.
+    const sweeps = () => m.sweepOldFeedback.mock.calls;
+    ASK.enabled = false;
+    await call({});
+    expect(sweeps()).toHaveLength(1);
+    ASK.enabled = true;
+    m.db.mockImplementation(async (sql: string) => (sql === askSql() ? [{ off: true }] : []));
+    await call({});
+    expect(sweeps()).toHaveLength(2);
+    await call({ pow: undefined, refresh: true }); // a refresh never sweeps
+    expect(sweeps()).toHaveLength(2);
   });
 });
 

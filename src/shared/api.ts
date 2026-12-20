@@ -346,7 +346,7 @@ export type AskChip = (typeof ASK_CHIPS)[number];
 export const ASK_DISMISS = ["close", "timeout", "write"] as const;
 export type AskDismiss = (typeof ASK_DISMISS)[number];
 /** The longest answer to the Ask, in characters (the textarea's maxLength and the server's check). */
-export const ASK_MAX_LEN = 500;
+export const ASK_MAX_LEN = 1000;
 
 /**
  * The Night Jar (server/game/jar.ts; NIGHT_JAR in server/game/arm.ts; src/shared/jar.ts). Empty

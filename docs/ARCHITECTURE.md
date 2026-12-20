@@ -1871,7 +1871,7 @@ sent to GA and never to a model (no new OpenAI spend).
 - **Step 2, the sheet** (`features/sheets/AskSheet.tsx`, `typing` so the keyboard does not
   cover it): the headline as its title, "Don't write your name, email or where you live." always
   on screen above the box, the box (the arm's placeholder, started with the chip's words, at
-  most 500 characters, a counter from 400), "Only the people who make the game read this.",
+  most 1,000 characters, a counter from 900), "Only the people who make the game read this.",
   Send and No thanks. It never closes by itself. Send is `ask-sent`, then the toast "Got it, thank
   you! We read every idea."; a failure keeps the text and says "Couldn't send. Try again?".
   Closing it unsent (No thanks, Escape, a swipe, the overlay) is `ask-dismiss` write. Every
@@ -1879,7 +1879,7 @@ sent to GA and never to a model (no new OpenAI spend).
 - **Actions** (`POST /api/player`, limit `ask.player` 6 a day for the three together, 404 while
   off in code, while `ask:off` is set, for a player who may not be asked, and once answered):
   `ask-shown {clientDate}` → `{first}`; `ask-sent {clientDate, text?, chip?}` (text or a chip
-  required, text over 500 characters a 400); `ask-dismiss {how: close | timeout | write}`. The
+  required, text over 1,000 characters a 400); `ask-dismiss {how: close | timeout | write}`. The
   arm is always the server's, from the public id.
 - **The scrub** (`scrubFeedback`, before anything is stored): NFKC, invisible and control
   characters dropped, line breaks read as spaces; emails (also spaced, spelled out a letter at a
@@ -2353,7 +2353,7 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     opened from "Tell us" or "Something else") | chip (it opened from a chip) | sent (an
     answer was stored) | dismiss (with `how` = close | write) | timeout, with `arm` (a-d),
     `device` (`deviceClass()`), `chip` (0-3, on chip and on sent when there was one) and
-    `len_band` on sent (0, 1-20, 21-100, 101-300, 301-500: the player's own words, without the
+    `len_band` on sent (0, 1-20, 21-100, 101-300, 301-1000: the player's own words, without the
     chip's). Never the text. Sent with `track`: the once-ness is the store's. Rates by arm
     are read from the table `feedback` (`npm run feedback`), not from GA, which ad blockers thin.
   - `challenge_complete_easy|hard|expert`, `element_combined` and `element_cleared` come from the
@@ -2452,7 +2452,7 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   localhost: the `jar` events are checked, `jar_shown` and `jar_planted` once each with their
   `device`, and that the jar's elements fire no `combine`. `styles/jar.test.ts` pins the
   caption at every width, the box and the phone's hint below the jar.
-- The Ask: `server/game/feedback.test.ts` (the scrub's removals and keeps, the 500-character
+- The Ask: `server/game/feedback.test.ts` (the scrub's removals and keeps, the 1,000-character
   cap, the bar and the statement text), `server/game/player.ask.test.ts` (the three actions
   against an in-memory table: one row, `first: false` after, the arm from the public id, 404s,
   the scrubbed body, chip-only, 400s), `bootstrap.test.ts` (no query below the gate or on a

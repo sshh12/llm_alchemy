@@ -76,7 +76,7 @@ describe("ask.css", () => {
     expect(dock).toMatch(/data-testid="ask-close"/);
   });
 
-  it("the sheet's box is capped at 500 characters, with the hint always on screen and the keyboard pin", () => {
+  it("the sheet's box is capped at 1,000 characters, with the hint always on screen and the keyboard pin", () => {
     expect(sheet).toMatch(/maxLength=\{ASK_MAX_LEN\}/);
     expect(sheet).toMatch(/data-testid="ask-hint"/);
     expect(sheet).toMatch(/\btyping\b/);

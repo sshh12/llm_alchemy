@@ -184,15 +184,15 @@ describe('POST /api/player {action: "ask-sent"}', () => {
     expect(stats().sort()).toEqual(["ask:chip:make", "ask:sent:b"]);
   });
 
-  it("refuses an answer with neither text nor chip, and text over 500 characters, with a 400", async () => {
+  it("refuses an answer with neither text nor chip, and text over 1,000 characters, with a 400", async () => {
     await send(SHOWN);
     await expect(send({ action: "ask-sent", clientDate: "2026-12-19" })).rejects.toMatchObject({ status: 400, code: "bad_request" });
     await expect(send({ action: "ask-sent", clientDate: "2026-12-19", text: "   \n " })).rejects.toMatchObject({ status: 400 });
-    await expect(send({ action: "ask-sent", clientDate: "2026-12-19", text: "a".repeat(501) })).rejects.toMatchObject({ status: 400 });
+    await expect(send({ action: "ask-sent", clientDate: "2026-12-19", text: "a".repeat(1001) })).rejects.toMatchObject({ status: 400 });
     await expect(send({ action: "ask-sent", clientDate: "2026-12-19", chip: "pets" })).rejects.toMatchObject({ status: 400 });
     expect(m.feedback.get("77")!.outcome).toBe("shown");
-    expect(await json(send({ action: "ask-sent", clientDate: "2026-12-19", text: "a".repeat(500) }))).toEqual({ ok: true, action: "ask-sent" });
-    expect(m.feedback.get("77")!.body_len).toBe(500);
+    expect(await json(send({ action: "ask-sent", clientDate: "2026-12-19", text: "a".repeat(1000) }))).toEqual({ ok: true, action: "ask-sent" });
+    expect(m.feedback.get("77")!.body_len).toBe(1000);
   });
 
   it("answers 404 with no row, after a dismiss, to a second send, and while ask:off is set", async () => {
