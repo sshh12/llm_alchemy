@@ -295,7 +295,7 @@ function teachers(steam: { water: PageArt; fire: PageArt; steam: PageArt }): str
       <p>Expect everyday grown-up things as plain nouns (a sword, wine), friendly monsters from classic tales, and famous people, places and brands. If you spot an element that shouldn't be in the game, long-press or right-click it in the game and choose <strong>Report this element</strong>. You can also tell us in a <a href="${issues}">GitHub issue</a> with the element's name (and nothing about your students).</p>
 
       <h2>Privacy</h2>
-      <p>There are no accounts, and the game never asks for a name, email or age. Progress is tied to an anonymous player kept in a cookie, and the site uses Google Analytics with a random id to see how the game is played. Students can write down a four-word lab key, shown in the game's Stats, to open their lab on another computer; on school computers that forget the player when a student signs out, the game tells some students so and offers the key as "Save my lab". The <a href="/privacy">privacy page</a> lists everything that is collected.</p>
+      <p>There are no accounts, and the game never asks for a name, email or age. Progress is tied to an anonymous player kept in a cookie, and the site uses Google Analytics with a random id to see how the game is played. Students can write down a four-word lab key, shown in the game's Stats, to open their lab on another computer; on school computers that forget the player when a student signs out, the game tells some students so and offers the key as "Save my lab". A student who has played on several days may be asked once what would make the game better; the answer is optional, never shown to other players, and the game removes anything that looks like an email, a link, a phone number or a username before saving it. The <a href="/privacy">privacy page</a> lists everything that is collected.</p>
 
       <h2>For school IT</h2>
       <ul>
@@ -308,7 +308,7 @@ function teachers(steam: { water: PageArt; fire: PageArt; steam: PageArt }): str
 }
 
 /** Shown on /privacy. Update it whenever the page's text changes. */
-const PRIVACY_UPDATED = "December 19, 2026";
+const PRIVACY_UPDATED = "December 20, 2026";
 
 function privacy(): string {
   const issues = "https://github.com/sshh12/llm_alchemy/issues";
@@ -322,6 +322,7 @@ function privacy(): string {
       <h2>What the game stores</h2>
       <ul>
         <li><strong>Gameplay:</strong> the elements you discover and when, the new recipes and first discoveries you make, your daily challenge completions, how you play each day (how many times you open the game and how many combinations you make, roughly when you start and stop playing, how many separate sessions and about how long you're active), and any element reports you send. If you use the Night Jar, the game keeps which of your elements you put in it, when you put it in, when you opened it and how many new elements it gave.</li>
+        <li><strong>Your idea, if you answer:</strong> after you've played for a while, the game may ask you once what would make it better. If you answer, what you type is saved with your anonymous player so the people who make the game can read it. Before it's saved, the game removes anything that looks like an email, a link, a phone number or a username. Please don't write your name, email or where you live. Your answer is never shown to other players and isn't sent to Google Analytics or to any AI. The game also keeps which version of the question you saw, whether you answered or closed it, and how many elements and days of play you had then. The text is deleted after a year.</li>
         <li><strong>How you found the game</strong>, saved once when your player is created: the website that sent you (its domain only, like google.com), the first page you opened, and any <code>utm_</code> tags in that link, such as a teacher's classroom link. Each day the game also notes what kind of visit you first opened it from that day: a search engine, a direct visit, the installed app, a bookmark made from the game's reminder or another site (the kind only, never the page or link).</li>
         <li><strong>Your kind of device:</strong> a coarse platform from your browser (like Chrome OS, iOS, Android, Windows or Mac), never the full browser details, plus two coarse hints: whether it has a touch screen and whether the game was opened as an installed app.</li>
         <li><strong>A scrambled network address.</strong> The game never stores your IP address. To stop bots and runaway costs, the server counts requests against a keyed hash of your network address, which can't be turned back into the address without our secret key; those counters expire on their own. The hash from when your player was created stays with your player, and we use it to count, in aggregate, players who start on the same network, like a school. On weekdays the game also keeps the scrambled address of the network you are playing on, with your day of play, for a few days, so that players on the same school network can be counted together. Before it is removed, the game keeps for about a week which pairs of scrambled networks the same player used that day (the network the player started on and the one played on) and how many players did, and for five weeks how many played on each of those networks. These are counts with no player id, but a pair that only one player made can be matched to that player through the scrambled network kept with their player.</li>
@@ -332,7 +333,7 @@ function privacy(): string {
       <p>When many players have started on one network and almost none of them was ever seen again, the game treats the computers there as ones that forget your player when you sign out. It then tells some players there so, and offers the lab key as a way to save the lab. To see whether that helps, the game keeps the scrambled address of such a network together with the day; that record holds nothing about any player.</p>
 
       <h2>Google Analytics</h2>
-      <p>On alchemy.sshh.io the game uses Google Analytics 4 to understand how it's played: page views and game events such as a combination, a discovery or a completed challenge, tied to your player's random analytics id. Events never include element names or anything you type. Google also receives the usual details a browser sends, like the browser and device type, and works out an approximate location. Blocking Google Analytics, for example with an ad blocker, doesn't affect the game.</p>
+      <p>On alchemy.sshh.io the game uses Google Analytics 4 to understand how it's played: page views and game events such as a combination, a discovery or a completed challenge, tied to your player's random analytics id. Events never include element names or anything you type (an answer to the game's question is only counted by its rough length). Google also receives the usual details a browser sends, like the browser and device type, and works out an approximate location. Blocking Google Analytics, for example with an ad blocker, doesn't affect the game.</p>
 
       <h2>AI</h2>
       <ul>
@@ -345,7 +346,7 @@ function privacy(): string {
 
       <h2>Your choices</h2>
       <ul>
-        <li><strong>Start over:</strong> in the game, open Settings and choose Reset progress. Your library goes back to the five starters; your first discoveries, your challenge history and what the game keeps about your Night Jar stay.</li>
+        <li><strong>Start over:</strong> in the game, open Settings and choose Reset progress. Your library goes back to the five starters; your first discoveries, your challenge history, what the game keeps about your Night Jar and your answer to the game's question stay.</li>
         <li><strong>Disconnect this browser:</strong> clearing this site's cookies and storage unlinks the browser from your player. Save a transfer code in Settings first if you want to keep playing as that player.</li>
         <li><strong>Questions or requests:</strong> contact the developer by opening an issue on <a href="${issues}">GitHub</a>. Issues are public, so don't include personal information.</li>
       </ul>

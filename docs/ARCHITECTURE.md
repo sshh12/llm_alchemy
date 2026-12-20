@@ -1818,6 +1818,116 @@ arm gets nothing.
 - **No migration.** It reads `forgetful_nets` (migration 0014) and writes only counters.
 - **The dev fake:** `?fake=keep` is a brand-new player in the treatment arm.
 
+## The Ask (`server/game/feedback.ts`, `src/app/lib/ask.ts`, `src/app/state/ask.ts`)
+
+One question, once per player, ever: "what would make this game better?", asked only of proven
+repeat players, in a calm moment right after a new discovery. It is an idea and growth source
+(what would make the best players play more, and show the game to others), and a test of four
+wordings. Its answers are stored for the owner to read and are never shown to anyone, never
+sent to GA and never to a model (no new OpenAI spend).
+
+- **Arms.** `ASK = { enabled: true, digit: 29 }` in `server/game/arm.ts` (the sixth hex digit of
+  the last group: apart from 28, 30, 31 and 33, the hyphens, the version digit 14 and the
+  variant digit 19). The arm is `variantOf(publicId, 29, ASK_ARMS)`: the digit's value mod 4,
+  so 0,4,8,c → a; 1,5,9,d → b; 2,6,a,e → c; 3,7,b,f → d. Every arm is asked; only the wording
+  differs (`ASK_COPY` in `lib/ask.ts`): a "What would make this game better?" (the plain
+  baseline), b "If you had a magic wand, what would you add?" (imagination, no realism bar),
+  c "You've found {n} things!" with "You know this game really well. What should we add next?"
+  (earned recognition: the real count of discoveries; it falls back to arm a's words below 40,
+  which the server's bar rules out), d "What would make you show this game to a friend?" (the
+  growth question as a condition, never "who"). The chips ("More things to make", "Harder
+  challenges", "Play with friends", "Show off my finds", "Something else"), the hint, the
+  reassurance and the thanks are the same in every arm.
+- **Who** (the server decides, `askFor` on bootstrap): 40 or more discoveries beyond the
+  starters (any source), 3 or more days in `player_days`, 30 or more active minutes in all
+  (`ASK_MIN`), not a crawler, not switched away, no row in `feedback` yet, and no `ask:off` row
+  in `meta`. Bootstrap asks the database only when its library already holds 45 elements and
+  the player is a day old (three local days span more than 24 hours): one statement
+  (`askSql`, the off switch cross-joined as the jar's), after the `Promise.all` because it needs
+  the library's size, and never on a refresh. A failed read sends no `ask`. The response
+  carries `ask: { arm }`; the client keeps it for the load (`GameState.ask`; a refresh leaves it).
+  Tuning: the check-in's line shows who is over the bar now. Loosen to 2 days / 25
+  discoveries if fewer than about 40 are shown per arm a week; tighten to 60 if more than about
+  20% of returning players qualify. Arm c's line counts on the 40.
+- **When** (`state/ask.ts`). After each new discovery `askAfterDiscovery` counts it, and arms
+  the Ask (`due`) only when bootstrap sent `ask`, it is not the player's first local day, the page
+  has been open 3 minutes (`performance.now()`), this load made 2 new discoveries, this browser
+  has not shown it to the player, and Keep's dock has not opened on this load. Arming opens
+  nothing. The watcher (`startAskWatch`, from `AskDock`) waits for 6 s of calm: every combine,
+  press, key, drag, store change and page show restarts it, and it opens only with no
+  celebration, sheet, welcome sheet, quick actions, toast, drag, pending tile, Keep dock or jar
+  popover (`useUi.jarPop`, set by `NightJar.tsx`), and the page in view. `due` lives in memory
+  only. Keep makes no offer while the Ask's card is open.
+- **The row first.** At the calm moment the client sends `ask-shown`; the server re-checks the
+  bar and the switch and writes the player's one row (`INSERT … ON CONFLICT (player_id) DO
+  NOTHING`). Only `first: true` shows the card; a failure or `first: false` marks the browser
+  (`ia:ask`, newest 20 public ids) and shows nothing. If the player got busy while the answer
+  was on its way, the card waits for the next calm moment.
+- **Step 1, the card** (`features/shell/AskDock.tsx`, `styles/ask.css`): where Keep's dock sits
+  (bottom right on phones, off the workbench from 640 px), `role="status"`, no backdrop, no
+  focus taken: the headline, the subline, the chips, "Tell us" and Close. It closes itself
+  after 25 s only while untouched (a press or focus inside keeps it): `ask-dismiss` timeout.
+  Close is `ask-dismiss` close. A chip or "Tell us" opens step 2.
+- **Step 2, the sheet** (`features/sheets/AskSheet.tsx`, `typing` so the keyboard does not
+  cover it): the headline as its title, "Don't write your name, email or where you live." always
+  on screen above the box, the box (the arm's placeholder, started with the chip's words, at
+  most 500 characters, a counter from 400), "Only the people who make the game read this.",
+  Send and Not now. It never closes by itself. Send is `ask-sent`, then the toast "Got it, thank
+  you! We read every idea."; a failure keeps the text and says "Couldn't send. Try again?".
+  Closing it unsent (Not now, Escape, a swipe, the overlay) is `ask-dismiss` write. Every
+  dismiss is final: nothing asks again. Reset progress does not clear the row.
+- **Actions** (`POST /api/player`, limit `ask.player` 6 a day for the three together, 404 while
+  off in code, while `ask:off` is set, for a player who may not be asked, and once answered):
+  `ask-shown {clientDate}` → `{first}`; `ask-sent {clientDate, text?, chip?}` (text or a chip
+  required, text over 500 characters a 400); `ask-dismiss {how: close | timeout | write}`. The
+  arm is always the server's, from the public id.
+- **The scrub** (`scrubFeedback`, before anything is stored): NFKC, invisible and control
+  characters dropped, line breaks read as spaces; emails (also "at … dot com"), links and bare
+  domains, phone-like runs of 7 or more digits, @handles and name#1234 tags each become
+  `[removed]` (counted in `scrubbed`). Nothing left but removed pieces stores no text. The text
+  is stored without the chip's words (the chip is its own column), so a chip with nothing added
+  stores `body = NULL` (chip-only). A row is `flagged` (kept, not refused) when something was
+  removed or a word fails `isSchoolSafe`. Names, schools and towns cannot be caught: the
+  visible hint, never showing the text, a review that prints no ids and the retention cover
+  them.
+- **The table** `feedback` (migration 0018): one row per player (`UNIQUE (player_id)`, the
+  internal anonymous id, no foreign key), the local day and the arm when shown, the outcome
+  (shown, sent, dismissed, timeout), whether the sheet was reached, the chip, the scrubbed text
+  and its length, `scrubbed`, `flagged`, and the context the server fixed when it was shown:
+  discoveries, days played, active minutes, `players.acq_ua_class` and whether the network was
+  a school that day. No IP, user agent or network hash. **Retention:** about one answer in 20
+  runs `sweepOldFeedback` after its response, which clears the text of up to 500 answers older
+  than 365 days; the row stays.
+- **Counting.** Daily stats `ask:shown|sent|text|dismissed|timeout:<arm>` and
+  `ask:chip:<chip>`. GA `feedback` (see "Analytics"). The check-in's Ask line and
+  `npm run feedback` (see "Analytics").
+- **The decision** (on the table, by its stored arm, never on GA): wait for 150 shown in every
+  arm. Primary: the useful-answer rate, text answers of 15 or more characters per shown. A
+  winner beats arm a with Wilson 95% intervals that do not overlap (or a two-proportion test at
+  p < 0.05) and no worse blind usefulness tags (`npm run feedback -- --blind`: actionable,
+  vague, junk, plus "share" for ideas about showing, racing or inviting others). Secondary: any
+  answer, the open rate, the median length, dismiss and timeout rates, the chips. If d is within
+  about 5 points of the leader, prefer d: the goal is growth. Read c as count and praise
+  together. Guardrail: the 7-day return of asked players per arm must not trail arm a (a later
+  read). Known bias: only power players are asked, so this says what would bring them more,
+  not why others leave.
+- **Review cadence:** weekly, `npm run feedback -- --since <the last review's day>`.
+- **The switch, without a deploy:** off is
+  `UPSERT INTO alchemy.meta (key, value) VALUES ('ask:off','true')`; back on is
+  `DELETE FROM alchemy.meta WHERE key='ask:off'`. Read in the same statement as the bar and in
+  every action. In code: `ASK.enabled`, `ASK_FROM` in `scripts/analytics/checkin.ts` and the
+  test "ask ships switched on, on digit 29" in `arm.test.ts`.
+- **Migration order:** apply 0018 BEFORE deploying the code that reads it; until the table
+  exists bootstrap's read fails, is caught, and nobody is asked. Then set `ASK_FROM` to the
+  deploy's local day.
+- **The dev fake:** `?fake=ask-a` … `?fake=ask-d`, a returning player (created 5 days ago, 60
+  discoveries) in that arm; its `ask-shown` answers `first: true` once.
+- **Removing it** is one change: the flag, `server/game/feedback.ts`, the three actions and the
+  limit, the bootstrap field, `src/shared/ask.ts`, the client's `lib/ask.ts`, `state/ask.ts`,
+  `AskDock.tsx`, `AskSheet.tsx`, `styles/ask.css`, the GA event, `ia:ask`, the fake's modes,
+  the check-in block and `scripts/analytics/feedback.ts`. The table stays until its rows are
+  no longer wanted.
+
 ## Analytics
 
 Two sources, used together. Neither may ever affect gameplay (failures are swallowed/logged).
@@ -2088,6 +2198,15 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   `npm run analytics:pull` is the on-demand deep
   dive: GA4, Search Console and Bing into about a dozen JSON files under the gitignored
   `.analytics/`, for a question that needs traffic, funnel or search detail.
+  `npm run feedback` (`scripts/analytics/feedback.ts`, read-only, at a follower-read
+  timestamp) is the Ask's review: per arm shown, opened, sent, text answers of 15+
+  characters, chip-only, dismissed and timed out, the useful-answer and any-answer rates with
+  Wilson 95% intervals and the median length; the chips by arm; and the latest answers with
+  text (day, arm, device, school, a discoveries bucket, days played, chip, flagged, text), with
+  no id of any kind. `--since`/`--until` pick the days, `--arm` one arm, `--flagged` only
+  flagged rows, `--blind` hides the arm and shuffles with a fixed seed for tagging, `--json`
+  writes it under `.analytics/`. Weekly, since the last review. The check-in's Ask line
+  (`ASK_FROM`) has the counters by arm and the real players over the bar now, never any text.
 - **Server (ground truth for retention; ad blockers can't hide it).** Migrations 0006 and 0007.
   - `player_days (player_id, day, loads, combines)`: one row per player per **local** calendar day
     with activity (the validated client date, as daily challenges use; rows before 2026-11-09 are
@@ -2226,6 +2345,14 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
     player on a browser); `install_offer_accepted` = its Add button was pressed, with `outcome`
     = accepted | dismissed | failed. The daily stats `keep:*` count the same moments on the
     server, and `keep:kept` the loads reached through a bookmark from the card.
+  - `feedback` (since the Ask shipped; `state/ask.ts`, see "The Ask"): `action` = shown (its
+    card was on screen: drawn, in view and the page visible, once per card) | open (the sheet
+    opened from "Tell us" or "Something else") | chip (it opened from a chip) | sent (an
+    answer was stored) | dismiss (with `how` = close | write) | timeout, with `arm` (a-d),
+    `device` (`deviceClass()`), `chip` (0-3, on chip and on sent when there was one) and
+    `len_band` on sent (0, 1-20, 21-100, 101-300, 301-500: the player's own words, without the
+    chip's). Never the text. Sent with `track`: the once-ness is the store's. Rates by arm
+    are read from the table `feedback` (`npm run feedback`), not from GA, which ad blockers thin.
   - `challenge_complete_easy|hard|expert`, `element_combined` and `element_cleared` come from the
     2023 app (replaced 2026-11-06), not this code; they only appear in history.
 - **Feed.** The "fresh from the lab" feed (`recentElements`) lists the 20 newest active elements
@@ -2322,6 +2449,20 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   localhost: the `jar` events are checked, `jar_shown` and `jar_planted` once each with their
   `device`, and that the jar's elements fire no `combine`. `styles/jar.test.ts` pins the
   caption at every width, the box and the phone's hint below the jar.
+- The Ask: `server/game/feedback.test.ts` (the scrub's removals and keeps, the 500-character
+  cap, the bar and the statement text), `server/game/player.ask.test.ts` (the three actions
+  against an in-memory table: one row, `first: false` after, the arm from the public id, 404s,
+  the scrubbed body, chip-only, 400s), `bootstrap.test.ts` (no query below the gate or on a
+  refresh, every bar short by one, a failed read), `arm.test.ts` (digit 29, the mod-4 map, the
+  split), `lib/ask.test.ts`, `state/ask.test.ts` (arming, the calm spell against every busy
+  signal, the row before the card, the 25 s timeout only while untouched, the sheet that never
+  closes, no text in GA), `styles/ask.test.ts`, the check-in's block and
+  `scripts/analytics/feedback.test.ts` (Wilson, no id columns). `e2e/ask.spec.ts` rewrites
+  bootstrap answers to carry `ask` and stubs the ask-* actions, with the browser's clock moved
+  past the 3 minutes and the 6 s: a chip answer sent and no second card after a reload, Close
+  final, nothing on the first day or during a celebration, and (against the real server) a
+  player under the bar refused with 404 and never shown the card; a layout test snapshots the
+  card and the sheet on a phone.
 - Mock sort hooks (`server/ai/mock.ts`, AI_MODE=mock): a rank prompt or a group containing
   `mock unavailable` throws `AiUnavailable` (503), `mock slow` answers after 2.5 s, and
   `mock partial` sends every third element to `retry`. Live Jev is checked only by the manual
