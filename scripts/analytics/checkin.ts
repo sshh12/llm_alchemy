@@ -80,6 +80,10 @@
 // that forgets the lab the jar is not shown until the lab is saved. It reads "not yet
 // readable" while one of its queries fails (the table jars comes with migration 0015; its
 // statements read forgetful_nets too).
+// "The Ask" (ASK_FROM below): by arm of its four wordings, the question shown, answered (with
+// text or only a chip), closed and timed out since its start day, from the daily stats ask:*,
+// and the real players over its bar now with how many of them were asked, to tune the bar.
+// Never a word of an answer: those are read with npm run feedback (scripts/analytics/feedback.ts).
 // --json also writes what the page is built from: every week, cohorts by day, referrer class and
 // device, daily activity, budgets, the server's stat counters and world-firsts painted within an
 // hour (row 8 until 2026-12-02; under a fixed image cap it can only fall as players grow).
@@ -103,9 +107,11 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import type pg from "pg";
 import { IMAGE_DAILY_FLOOR, IMAGE_USD, LLM_CALL_USD, env } from "../../server/env.ts";
-import { AVOID_DRAW, KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB } from "../../server/game/arm.ts";
+import { ASK, AVOID_DRAW, KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, variantOf } from "../../server/game/arm.ts";
+import { ASK_MIN } from "../../server/game/feedback.ts";
 import { STEPS_MAX } from "../../server/game/dto.ts";
 import { imageCapFor } from "../../server/ratelimit.ts";
+import { ASK_ARMS } from "../../src/shared/api.ts";
 import { JAR_MIN_LIBRARY } from "../../src/shared/jar.ts";
 import { isMain, runMain } from "../lib/cli.ts";
 import { createPool, resolveSchema } from "../lib/db.ts";
@@ -402,6 +408,32 @@ export const KEEP_DOOR_FROM: string | null = "2026-12-19";
  */
 const KEEP_PLAN = { cardFound: 15, cardsRead: 1000, ctrlDGoPct: 15, ctrlDStopPct: 5, installGoPct: 8, installStopPct: 3 } as const;
 const KEEP_ARM = armSql(KEEP_DOOR.digit);
+
+/**
+ * The arm of a players row `p` in an experiment of several arms on the hex digit at 0-based index
+ * `digit` of the public id: arms[value mod arms.length], as variantOf gives it
+ * (server/game/arm.ts), generated from it so the two cannot drift. NULL for no hex digit there.
+ */
+export const variantSql = (digit: number, arms: readonly string[]): string =>
+  `CASE substr(p.public_id::STRING, ${digit + 1}, 1) ${[..."0123456789abcdef"]
+    .map((h) => `WHEN '${h}' THEN '${variantOf(`${"0".repeat(digit)}${h}`, digit, arms)}'`)
+    .join(" ")} END`;
+
+/**
+ * The Ask (server/game/feedback.ts; ASK in server/game/arm.ts): the first local day that begins
+ * with it switched on, the day of the deploy that shipped it (after migration 0018). Set to
+ * 2026-12-20 on the assumption that it lands then: if the deploy is later, move it to the
+ * deploy's local day. Null while it has never run.
+ */
+export const ASK_FROM: string | null = "2026-12-20";
+/**
+ * The Ask's read: the arms' counters since ASK_FROM, and who is over the bar now. The decision
+ * waits for `shownPerArm` shown in every arm and is made on the table feedback by
+ * `npm run feedback` (scripts/analytics/feedback.ts), never on these counters: the useful-answer
+ * rate (text of `usefulLen` characters or more per shown), Wilson intervals that do not overlap.
+ */
+const ASK_PLAN = { shownPerArm: 150, usefulLen: 15 } as const;
+const ASK_ARM = variantSql(ASK.digit, ASK_ARMS);
 
 /**
  * The avoid-list draw (AVOID_DRAW in server/game/arm.ts), drawn per model call: ship it to every
@@ -1067,6 +1099,12 @@ export interface Raw {
    * absent in older fixtures.
    */
   keep?: { from: string; arms: { arm: string; players: number; reached: number }[] } | { from: string; error: string } | null;
+  /**
+   * The Ask (collectAsk): the real players over its bar now, by arm, and how many of them have a
+   * row of feedback already (were asked). With `error` instead when its query failed (the table
+   * feedback is missing until migration 0018). Null while ASK_FROM is; absent in older fixtures.
+   */
+  ask?: { from: string; arms: { arm: string; eligible: number; asked: number }[] } | { from: string; error: string } | null;
   ga: GaDay[] | null;
   /** Why `ga` is null. */
   gaNote: string | null;
@@ -1385,6 +1423,17 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
 
   // Keep: its first read, and its counters, which are written only while it is on.
   const keepRaw = raw.keep && !("error" in raw.keep) ? raw.keep : null;
+  // The Ask: its counters by arm since its start day (counters are kept 90 days), and who is over
+  // its bar now. Counts only: never a word of an answer.
+  const askRaw = raw.ask && !("error" in raw.ask) ? raw.ask : null;
+  const askFrom = raw.ask?.from ?? null;
+  const statSince = (name: string, from: string) => sum([...stats].filter(([day]) => day >= from).map(([, counters]) => counters.get(name) ?? 0));
+  const askArms = ASK_ARMS.map((arm) => {
+    const n = (what: string) => (askFrom === null ? 0 : statSince(`ask:${what}:${arm}`, askFrom));
+    const [shown, sent, text, dismissed, timeout] = [n("shown"), n("sent"), n("text"), n("dismissed"), n("timeout")];
+    const now = ofArm(askRaw?.arms, arm);
+    return { arm, shown, sent, text, dismissed, timeout, answer_pct: pct(text, shown), eligible: now?.eligible ?? 0, asked: now?.asked ?? 0 };
+  });
   const keepStats = { card: statTotal("keep:card"), ctrl_d: statTotal("keep:ctrl_d"), offer: statTotal("keep:offer"), installed: statTotal("keep:installed"), kept: statTotal("keep:kept") };
 
   // Function calls the database can count: bootstraps, answered combines, fizzled, failed and
@@ -1736,6 +1785,24 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
           treatment: keepRaw && (ofArm(keepRaw.arms, "treatment") ?? { arm: "treatment", players: 0, reached: 0 }),
           counters: { ...keepStats, ctrl_d_pct: pct(keepStats.ctrl_d, keepStats.card), installed_pct: pct(keepStats.installed, keepStats.offer) },
           plan: KEEP_PLAN,
+        }
+      : null,
+    /**
+     * The Ask (ASK in server/game/arm.ts). `arms`: by arm, the daily stats ask:* added up since
+     * `from` (ASK_FROM): shown, sent, text (an answer with text, not only a chip), dismissed,
+     * timeout; `answer_pct` = text per shown; `eligible`, the real players over the bar now, and
+     * `asked`, those of them with a row already. `enough`: every arm has plan.shownPerArm shown.
+     * `unread`: why its query failed. Null while ASK_FROM is. Never any text.
+     */
+    ask: raw.ask
+      ? {
+          enabled: ASK.enabled,
+          from: raw.ask.from,
+          unread: "error" in raw.ask ? raw.ask.error : null,
+          arms: askArms,
+          enough: askArms.every((a) => a.shown >= ASK_PLAN.shownPerArm),
+          bar: ASK_MIN,
+          plan: ASK_PLAN,
         }
       : null,
     notes,
@@ -2112,6 +2179,21 @@ function keepLines(c: Checkin): string[] {
   ];
 }
 
+/** The Ask: its counters by arm and who is over the bar now. Counts only; the answers are read with npm run feedback. */
+function askLines(c: Checkin): string[] {
+  const e = c.ask;
+  if (e === null) return ASK_FROM === null && ASK.enabled ? ["Experiment: the Ask is switched on, but ASK_FROM in scripts/analytics/checkin.ts is not set."] : [];
+  const p = e.plan;
+  const arms = e.arms
+    .map((a) => `${a.arm} ${int(a.shown)} shown, ${int(a.sent)} sent (${int(a.text)} with text, ${share(a.answer_pct)}), ${int(a.dismissed)} closed, ${int(a.timeout)} timed out`)
+    .join("; ");
+  const now = e.unread === null ? `Real players over the bar now (${e.bar.discoveries}+ discoveries, ${e.bar.days}+ days, ${e.bar.activeSecs / 60}+ active minutes): ${e.arms.map((a) => `${a.arm} ${int(a.eligible)} (${int(a.asked)} asked)`).join(", ")}` : `Who is over the bar is not yet readable (${e.unread})`;
+  return [
+    `Experiment: the Ask (digit ${ASK.digit}, four wordings), since ${md(e.from)}: ${arms}.${e.enabled ? "" : " It is switched off now (ASK.enabled in server/game/arm.ts)."}`,
+    `  ${e.enough ? `${p.shownPerArm}+ shown in every arm: read the answers` : `Waiting for ${p.shownPerArm} shown in every arm before the answers are read`} (npm run feedback: text of ${p.usefulLen}+ characters per shown, by arm). ${now}.`,
+  ];
+}
+
 /** The page, as plain text. */
 export function render(c: Checkin): string {
   const out = [
@@ -2215,7 +2297,7 @@ export function render(c: Checkin): string {
   // An experiment's reads are a block of their own, after a blank line. While an experiment has
   // one line, that line joins the list above, or stands alone after another experiment's block.
   let afterBlock = false;
-  for (const experiment of [neverEmptyLines(c), saveLabLines(c), nightJarLines(c), keepLines(c), avoidDrawLines(c), powDrawLines(c)].filter((x) => x.length > 0)) {
+  for (const experiment of [neverEmptyLines(c), saveLabLines(c), nightJarLines(c), keepLines(c), askLines(c), avoidDrawLines(c), powDrawLines(c)].filter((x) => x.length > 0)) {
     const block = experiment.length > 1;
     out.push(...(block || afterBlock ? ["", ...experiment] : experiment));
     afterBlock = block;
@@ -2780,6 +2862,39 @@ export async function collectKeep(db: pg.PoolClient, s: string, internal: string
   }
 }
 
+/**
+ * The Ask, in one statement of its own (Raw.ask): the real players (the cohort rule of collect)
+ * who are over the Ask's bar now (ASK_MIN in server/game/feedback.ts: player_days rows, their
+ * active seconds and discoveries beyond the starters), by the arm of ASK's digit, with how many
+ * of them have a row of feedback already. The bar is applied as the server applies it, so the
+ * owner can tune it from the counts. Null while `from` is; when the statement fails (feedback
+ * missing before migration 0018, a timeout) the line says so, with the error.
+ */
+export async function collectAsk(db: pg.PoolClient, s: string, internal: string[], from: string | null = ASK_FROM): Promise<Raw["ask"]> {
+  if (from === null) return null;
+  const real = "coalesce(p.acq_ua_class, '') <> 'bot' AND p.switched_away_at IS NULL AND NOT (p.public_id::STRING = ANY($1::STRING[]))";
+  try {
+    const { rows } = await db.query<{ arm: string; eligible: number; asked: number }>(
+      `WITH d AS (
+         SELECT player_id FROM ${s}.player_days GROUP BY player_id
+         HAVING count(*) >= ${ASK_MIN.days} AND sum(active_secs) >= ${ASK_MIN.activeSecs}
+       ), f AS (
+         SELECT d.player_id FROM d JOIN ${s}.discoveries x ON x.player_id = d.player_id AND x.source <> 'starter'
+          GROUP BY d.player_id HAVING count(*) >= ${ASK_MIN.discoveries}
+       )
+       SELECT ${ASK_ARM} AS arm, count(*)::INT4 AS eligible,
+              count(*) FILTER (WHERE EXISTS (SELECT 1 FROM ${s}.feedback fb WHERE fb.player_id = p.id))::INT4 AS asked
+         FROM f JOIN ${s}.players p ON p.id = f.player_id
+        WHERE ${real}
+        GROUP BY 1 ORDER BY 1`,
+      [internal],
+    );
+    return { from, arms: rows.filter((r) => r.arm !== null).map((r) => ({ arm: r.arm, eligible: Number(r.eligible), asked: Number(r.asked) })) };
+  } catch (e) {
+    return { from, error: (e as Error).message.replace(/\s+/g, " ").trim() };
+  }
+}
+
 /** GA4, one request of three reports per day: combining users, users with a real error, users by limit. */
 async function gaDays(days: readonly string[]): Promise<GaDay[]> {
   const post = await googleClient();
@@ -2818,7 +2933,11 @@ async function main(): Promise<void> {
   try {
     await db.query("SET default_transaction_read_only = on");
     await db.query("SET TIME ZONE 'UTC'"); // created_at::DATE is then a UTC day, as the counters are
-    fromDb = { ...(await collect(db, s, internal, lastLocalDay(nowMs))), keep: await collectKeep(db, s, internal, lastLocalDay(nowMs)) };
+    fromDb = {
+      ...(await collect(db, s, internal, lastLocalDay(nowMs))),
+      keep: await collectKeep(db, s, internal, lastLocalDay(nowMs)),
+      ask: await collectAsk(db, s, internal),
+    };
     places = await placesReport(db, s, internal, lastLocalDay(nowMs), isSchoolDay); // scripts/analytics/places.ts
   } finally {
     db.release();

@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { HEDGE_AFTER_MS } from "../../server/ai/llm.ts";
 import { LLM_CALL_USD } from "../../server/env.ts";
-import { AVOID_DRAW, KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf } from "../../server/game/arm.ts";
+import { ASK, AVOID_DRAW, KEEP_DOOR, NEVER_EMPTY, NIGHT_JAR, SAVE_LAB, armOf, variantOf } from "../../server/game/arm.ts";
+import { ASK_ARMS } from "../../src/shared/api.ts";
 import { FALLBACK_DAILY_MAX as SERVER_FALLBACK_DAILY_MAX } from "../../server/game/combine.ts";
 import { FALLBACK_CALL_WEIGHT as SERVER_FALLBACK_CALL_WEIGHT, FALLBACK_COUNTED_FROM, imageCapToday } from "../../server/ratelimit.ts";
 import {
   addDays,
   adjustedGap,
+  ASK_FROM,
   type ArmDay0,
   armDifference,
   type ArmYield,
@@ -16,6 +18,7 @@ import {
   type CohortCell,
   cohortStats,
   collect,
+  collectAsk,
   collectKeep,
   FALLBACK_AFTER_S,
   FALLBACK_BUDGETED_FROM,
@@ -54,6 +57,7 @@ import {
   schoolDays,
   schoolDaysLeft,
   shareOfArm,
+  variantSql,
   weekOf,
 } from "./checkin.ts";
 
@@ -2625,5 +2629,79 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
     expect(await collectKeep(failing as never, "alchemy", [], "2026-12-22", "2026-12-19")).toEqual({ from: "2026-12-19", error: 'relation "alchemy.forgetful_nets" does not exist' });
     // Its start day is set whenever it ships switched on.
     if (KEEP_DOOR.enabled) expect(KEEP_DOOR_FROM).not.toBeNull();
+  });
+
+  it("the Ask's arm in SQL is variantOf's for all 16 values of digit 29", () => {
+    const sql = variantSql(ASK.digit, ASK_ARMS);
+    expect(sql).toMatch(new RegExp(`^CASE substr\\(p\\.public_id::STRING, ${ASK.digit + 1}, 1\\) `)); // substr counts from 1
+    // A tiny evaluator: the CASE's WHEN pairs, applied to the one character substr reads.
+    const pairs = new Map([...sql.matchAll(/WHEN '([0-9a-f])' THEN '([a-d])'/g)].map((x) => [x[1]!, x[2]!]));
+    expect(pairs.size).toBe(16);
+    for (const h of "0123456789abcdef") {
+      const id = `00000000-0000-4000-8000-00000${h}000000`;
+      const substr = id.substring(ASK.digit, ASK.digit + 1);
+      expect(pairs.get(substr), h).toBe(variantOf(id, ASK.digit, ASK_ARMS));
+    }
+    expect([...pairs.values()].filter((a) => a === "a")).toHaveLength(4);
+    // Its start day is set whenever it ships switched on.
+    if (ASK.enabled) expect(ASK_FROM).not.toBeNull();
+  });
+
+  it("reads the Ask: its counters by arm since its start day, and who is over the bar now, never any text", () => {
+    const raw: Raw = {
+      ...empty,
+      ask: {
+        from: "2026-12-20",
+        arms: [
+          { arm: "a", eligible: 300, asked: 120 },
+          { arm: "b", eligible: 310, asked: 118 },
+        ],
+      },
+      counters: [
+        stat("ask:shown:a", "2026-12-19", 50), // before its start day: not counted
+        stat("ask:shown:a", "2026-12-21", 120),
+        stat("ask:sent:a", "2026-12-21", 30),
+        stat("ask:text:a", "2026-12-21", 24),
+        stat("ask:dismissed:a", "2026-12-21", 60),
+        stat("ask:timeout:a", "2026-12-22", 30),
+        stat("ask:shown:b", "2026-12-22", 118),
+        stat("ask:text:b", "2026-12-22", 40),
+        stat("ask:sent:b", "2026-12-22", 45),
+      ],
+    };
+    const c = build(raw, now, opts);
+    expect(c.ask).toMatchObject({ from: "2026-12-20", unread: null, enough: false });
+    expect(c.ask?.arms[0]).toEqual({ arm: "a", shown: 120, sent: 30, text: 24, dismissed: 60, timeout: 30, answer_pct: 20, eligible: 300, asked: 120 });
+    expect(c.ask?.arms[3]).toEqual({ arm: "d", shown: 0, sent: 0, text: 0, dismissed: 0, timeout: 0, answer_pct: null, eligible: 0, asked: 0 });
+    const lines = lineOf(render(c), "Experiment: the Ask");
+    expect(lines[0]).toBe(
+      "Experiment: the Ask (digit 29, four wordings), since 12-20: a 120 shown, 30 sent (24 with text, 20.0%), 60 closed, 30 timed out; " +
+        "b 118 shown, 45 sent (40 with text, 33.9%), 0 closed, 0 timed out; c 0 shown, 0 sent (0 with text, -), 0 closed, 0 timed out; d 0 shown, 0 sent (0 with text, -), 0 closed, 0 timed out.",
+    );
+    expect(lines[1]).toBe(
+      "  Waiting for 150 shown in every arm before the answers are read (npm run feedback: text of 15+ characters per shown, by arm). " +
+        "Real players over the bar now (40+ discoveries, 3+ days, 30+ active minutes): a 300 (120 asked), b 310 (118 asked), c 0 (0 asked), d 0 (0 asked).",
+    );
+    expect(render(build({ ...raw, ask: { from: "2026-12-20", error: 'relation "alchemy.feedback" does not exist' } }, now, opts))).toContain(
+      'Who is over the bar is not yet readable (relation "alchemy.feedback" does not exist)',
+    );
+    expect(render(build({ ...raw, ask: null }, now, opts))).not.toContain("the Ask");
+  });
+
+  it("collects the Ask's bar in one statement of aggregates, by digit 29", async () => {
+    const asked: { sql: string; params: unknown[] }[] = [];
+    const db = { query: async (sql: string, params: unknown[]) => (asked.push({ sql, params }), { rows: [{ arm: "c", eligible: "12", asked: "5" }, { arm: null, eligible: "1", asked: "0" }] }) };
+    expect(await collectAsk(db as never, "alchemy", ["internal-id"], "2026-12-20")).toEqual({ from: "2026-12-20", arms: [{ arm: "c", eligible: 12, asked: 5 }] });
+    const { sql, params } = asked[0]!;
+    expect(params).toEqual([["internal-id"]]);
+    expect(sql).toContain("HAVING count(*) >= 3 AND sum(active_secs) >= 1800");
+    expect(sql).toContain("x.source <> 'starter'");
+    expect(sql).toContain("HAVING count(*) >= 40");
+    expect(sql).toContain("alchemy.feedback fb");
+    expect(sql).toContain(variantSql(ASK.digit, ASK_ARMS));
+    expect(sql).not.toMatch(/\bbody\b/); // never the text
+    expect(await collectAsk(db as never, "alchemy", [], null)).toBeNull();
+    const failing = { query: async () => Promise.reject(new Error('relation "alchemy.feedback"\n does not exist')) };
+    expect(await collectAsk(failing as never, "alchemy", [], "2026-12-20")).toEqual({ from: "2026-12-20", error: 'relation "alchemy.feedback" does not exist' });
   });
 });

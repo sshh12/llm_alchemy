@@ -19,6 +19,7 @@
     "eval:sort": "tsx scripts/eval-sort.ts",
     "checkin": "tsx scripts/analytics/checkin.ts",
     "analytics:pull": "tsx scripts/analytics/pull.ts",
+    "feedback": "tsx scripts/analytics/feedback.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:backfill": "tsx scripts/backfill-legacy.ts",
     "db:challenges": "tsx scripts/generate-challenges.ts",
