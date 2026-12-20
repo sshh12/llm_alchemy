@@ -86,8 +86,12 @@ export const NIGHT_JAR = { enabled: true, digit: 33 };
  * whether the gate is met; only then is it switched on, and it is settled (off, or on for every
  * call) by 2027-01-03, before the Night Jar's decision cohort starts on 01-04 (AVOID_PLAN in
  * scripts/analytics/checkin.ts).
+ *
+ * Switched on by the daily check-in of 2026-12-19 (Pacific): the gate was met on UTC 12-19, with
+ * subset_collision 1,791 of 3,255 corrections (55.0%). Read on break days by 12-30; settled by
+ * 01-03 (share 1 for every call, or enabled false).
  */
-export const AVOID_DRAW = { enabled: false, share: 0.5 };
+export const AVOID_DRAW = { enabled: true, share: 0.5 };
 
 /**
  * "Keep" (server/game/keep.ts; the client's lib/keep.ts): a standing door back to the game.

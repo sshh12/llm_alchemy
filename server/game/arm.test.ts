@@ -179,8 +179,8 @@ describe("the Ask (variantOf)", () => {
 });
 
 describe("the avoid-list draw", () => {
-  it("ships switched off until its gate is met, half the calls in each arm, and takes no digit of the public id", () => {
-    expect(AVOID_DRAW).toEqual({ enabled: false, share: 0.5 });
+  it("ships switched on (its gate was met on UTC 12-19), half the calls in each arm, and takes no digit of the public id", () => {
+    expect(AVOID_DRAW).toEqual({ enabled: true, share: 0.5 });
     expect(AVOID_DRAW).not.toHaveProperty("digit");
   });
 

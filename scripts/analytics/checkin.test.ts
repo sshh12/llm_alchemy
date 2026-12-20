@@ -2497,7 +2497,9 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
   });
 
   it("while the draw is off, says whether the correction kinds meet its gate, until 01-03", () => {
-    expect(AVOID_DRAW.enabled).toBe(false);
+    const shipped = AVOID_DRAW.enabled;
+    AVOID_DRAW.enabled = false; // read as it was before its gate was met
+    onTestFinished(() => void (AVOID_DRAW.enabled = shipped));
     const kinds = (collision: number) => ({
       ...empty,
       counters: [stat("llm:corrected:subset_collision", "2026-12-22", collision), stat("llm:corrected:ingredient", "2026-12-22", 1_000 - collision)],
