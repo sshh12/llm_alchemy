@@ -22,7 +22,7 @@ type EventName =
   | "onboarding"
   // First tile placed on the workbench this session: via = tap | drag.
   | "first_tile"
-  // A sheet opened: sheet = challenges | stats | settings | about | customSort | school | saveLab.
+  // A sheet opened: sheet = challenges | stats | settings | about | customSort | school | saveLab | ask.
   | "sheet_open"
   // The lab key was used: action = show (the player's own four words came up) | redeem (typed
   // words opened a lab on this browser). Never the words.
@@ -59,7 +59,12 @@ type EventName =
   // iPads: jar_shown once per page load, when the jar is drawn on the workbench; jar_planted when
   // a planting succeeded (the same moment as "jar" set). Their one param is `device`.
   | "jar_shown"
-  | "jar_planted";
+  | "jar_planted"
+  // The Ask (lib/ask.ts, state/ask.ts): action = shown (its card was on screen) | open (the
+  // writing sheet opened from "Tell us") | chip (the sheet opened from a chip; chip = 0-3) | sent
+  // (an answer was stored; chip = 0-3 when it had one, len_band = ASK_LEN_BANDS) | dismiss |
+  // timeout, with arm (a-d) and device (deviceClass()). Never the text.
+  | "feedback";
 
 export type EventParams = Record<string, string | number | boolean>;
 

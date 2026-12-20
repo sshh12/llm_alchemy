@@ -6,8 +6,8 @@ import { track } from "../lib/analytics.ts";
 import { readStoredSort, type BuiltInSort } from "../lib/customSort.ts";
 import { KEYS, readJSON, writeJSON } from "../lib/storage.ts";
 
-/** saveLab: the Save card of "Not saved" (features/sheets/SaveLab.tsx). */
-export type SheetName = "challenges" | "stats" | "settings" | "about" | "customSort" | "school" | "saveLab";
+/** saveLab: the Save card of "Not saved" (features/sheets/SaveLab.tsx). ask: the Ask's writing sheet (features/sheets/AskSheet.tsx). */
+export type SheetName = "challenges" | "stats" | "settings" | "about" | "customSort" | "school" | "saveLab" | "ask";
 export type ShelfSnap = "peek" | "half" | "full";
 export type LibraryFilter = "all" | "pinned" | "new" | "firsts";
 /** "custom" = the player's own AI-weighed order (state/customSort.ts). */
@@ -72,6 +72,8 @@ interface UiState {
   live: { polite: string; assertive: string; n: number };
   /** A drag is hovering the shelf/rail (canvas tile → "return to library" zone). */
   shelfDropActive: boolean;
+  /** The Night Jar's popover is open (features/workbench/NightJar.tsx): the Ask waits for it to close. */
+  jarPop: boolean;
 }
 
 const view = readJSON<Partial<LibraryView>>(KEYS.libraryView, {});
@@ -91,6 +93,7 @@ export const useUi = create<UiState>(() => ({
   pins: new Set(Array.isArray(pins) ? pins.filter((p): p is string => typeof p === "string") : []),
   live: { polite: "", assertive: "", n: 0 },
   shelfDropActive: false,
+  jarPop: false,
 }));
 
 let toastSeq = 1;

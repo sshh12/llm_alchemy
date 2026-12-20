@@ -1,0 +1,294 @@
+// The Ask (lib/ask.ts; server/game/feedback.ts): when to ask, and the question's two steps.
+//
+//   1. ARMING. After each new discovery (features/workbench/actions.ts succeedMerge) the Ask
+//      counts it, and becomes `due` once this load may ask: bootstrap carried `ask`, it is not
+//      the player's first local day, the page has been open ASK_SESSION_MIN_MS, this load made
+//      ASK_SESSION_FINDS new discoveries, this browser has not shown it to the player, and Keep's
+//      dock has not opened on this load. Arming never opens anything.
+//   2. THE CALM MOMENT. The watcher (startAskWatch, from features/shell/AskDock.tsx) waits for
+//      ASK_IDLE_MS with no combine, press, key, drag, toast, celebration, sheet, quick actions,
+//      welcome sheet, Keep dock or jar popover, with the page in view. Anything busy restarts the
+//      wait. `due` lives only in memory: a reload starts over.
+//   3. THE ROW FIRST. "ask-shown" writes the player's one row on the server before anything is
+//      shown. Only `first: true` shows the card; a failure or `first: false` marks this browser
+//      and shows nothing, so nobody is asked twice, on any browser.
+//   4. THE CARD (AskDock): the headline, the subline, the chips, "Tell us" and Close. It closes
+//      itself after ASK_CARD_MS only while untouched ("ask-dismiss" timeout). Close: dismiss.
+//   5. THE SHEET (features/sheets/AskSheet.tsx): the box, the hint, Send and "Not now". It never
+//      closes by itself. Send stores the answer ("ask-sent"); closing it unsent is a dismiss
+//      (how: write). Either is final.
+// GA gets the moments (`feedback`), the arm, the chip's index and the answer's length band:
+// never the text.
+import { create, type StoreApi } from "zustand";
+import type { AskArm, AskChip, AskDismiss } from "../../shared/api.ts";
+import { localDay } from "../../shared/dates.ts";
+import { deviceClass, track, type EventParams } from "../lib/analytics.ts";
+import { ApiFailure, playerAction } from "../lib/api.ts";
+import {
+  ASK_CARD_MS,
+  ASK_CHIP_ORDER,
+  ASK_IDLE_MS,
+  ASK_MAX_LEN,
+  ASK_SEND_FAILED,
+  ASK_SESSION_FINDS,
+  ASK_SESSION_MIN_MS,
+  ASK_THANKS,
+  askShownHere,
+  lenBand,
+  markAskShown,
+  ownText,
+} from "../lib/ask.ts";
+import { useCanvas } from "./canvas.ts";
+import { useGame } from "./game.ts";
+import { discoveries, useKeep } from "./keep.ts";
+import { openSheet, showToast, useUi } from "./ui.ts";
+
+export interface AskState {
+  /** This load may ask, at the next calm moment. */
+  due: boolean;
+  /** What is on screen: nothing, the card (step 1) or the writing sheet (step 2). */
+  open: null | "card" | "write";
+  /** The arm being shown (from bootstrap; the server stores its own). */
+  arm: AskArm | null;
+  /** The player's discoveries when the card opened (arm c's count). */
+  found: number;
+  /** The chip the sheet was opened with, if any. */
+  chip: AskChip | null;
+  /** An answer is on its way. */
+  sending: boolean;
+  /** The last Send failed: the sheet says so and keeps the text. */
+  failed: string | null;
+}
+
+const CLOSED = { open: null, chip: null, sending: false, failed: null } as const;
+
+export const useAsk = create<AskState>(() => ({ due: false, arm: null, found: 0, ...CLOSED }));
+
+/** This load's new discoveries. */
+let finds = 0;
+/** The server said yes ("ask-shown" first: true): the card shows at the next calm moment. */
+let granted = false;
+/** This load is done with the Ask: it was shown, refused, or failed. Nothing arms again. */
+let done = false;
+/** An "ask-shown" request is out. */
+let asking = false;
+/** GA's `shown` went for this card. */
+let seen = false;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let cardTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** The params every `feedback` event carries. */
+const base = (): EventParams => ({ arm: useAsk.getState().arm ?? "", device: deviceClass() });
+const chipIndex = (chip: AskChip): number => ASK_CHIP_ORDER.indexOf(chip);
+
+/**
+ * A discovery has just joined the library. Counts it, and arms the Ask when this load may ask
+ * (see the top). `now`: ms since the page started (performance.now()).
+ */
+export function askAfterDiscovery(now: number = performance.now()): void {
+  finds++;
+  const s = useGame.getState();
+  if (done || useAsk.getState().due || useAsk.getState().open || !s.ask || !s.player) return;
+  if (localDay(new Date(s.player.createdAt)) === s.day) return; // the player's first local day
+  if (now < ASK_SESSION_MIN_MS || finds < ASK_SESSION_FINDS) return;
+  if (useKeep.getState().shownThisLoad || askShownHere(s.player.id)) return;
+  useAsk.setState({ due: true, arm: s.ask });
+  poke();
+}
+
+/** The drag store's one field the Ask reads (features/workbench/drag.ts useDrag), passed in to keep the import graph flat. */
+export type DragStore = Pick<StoreApi<{ source: unknown }>, "getState" | "subscribe">;
+
+let drag: DragStore | null = null;
+
+/** Whether nothing else is going on: see the top. */
+export function askCalm(): boolean {
+  const ui = useUi.getState();
+  const keep = useKeep.getState();
+  return (
+    useGame.getState().status === "ready" &&
+    useAsk.getState().open === null &&
+    ui.celebrations.length === 0 &&
+    ui.sheet === null &&
+    !ui.onboarding &&
+    ui.details === null &&
+    ui.toasts.length === 0 &&
+    !ui.jarPop &&
+    (drag?.getState().source ?? null) === null &&
+    !useCanvas.getState().tiles.some((t) => t.pending) &&
+    !keep.open &&
+    !keep.shownThisLoad &&
+    (typeof document === "undefined" || document.visibilityState === "visible")
+  );
+}
+
+/** Something happened: the calm spell starts again (only while there is something to wait for). */
+export function poke(): void {
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = null;
+  if ((useAsk.getState().due || granted) && !asking) idleTimer = setTimeout(onIdle, ASK_IDLE_MS);
+}
+
+function onIdle(): void {
+  idleTimer = null;
+  if (!askCalm()) return poke();
+  if (granted) return showCard();
+  if (useAsk.getState().due) void askServer();
+}
+
+/** Step 3: the row first. Only `first: true` lets the card show. */
+async function askServer(): Promise<void> {
+  const s = useGame.getState();
+  const id = s.player?.id;
+  useAsk.setState({ due: false });
+  if (!id || !s.ask || done) return;
+  done = true;
+  asking = true;
+  let first = false;
+  try {
+    const res = await playerAction({ action: "ask-shown", clientDate: localDay() });
+    first = res.action === "ask-shown" && res.first;
+  } catch {
+    // Not shown: the server may or may not have its row, and this browser asks no more.
+  } finally {
+    asking = false;
+  }
+  markAskShown(id);
+  if (!first) return;
+  granted = true;
+  // Usually still calm: show at once. If the player started something meanwhile, at the next calm moment.
+  if (askCalm()) showCard();
+  else poke();
+}
+
+function showCard(): void {
+  granted = false;
+  seen = false;
+  useAsk.setState({ ...CLOSED, open: "card", arm: useGame.getState().ask ?? useAsk.getState().arm, found: discoveries(useGame.getState()) });
+  cardTimer = setTimeout(() => dismissAsk("timeout"), ASK_CARD_MS);
+}
+
+/** The card is on screen (AskDock: in view, page visible): GA's `shown`, once per card. */
+export function askCardSeen(): void {
+  if (seen || useAsk.getState().open !== "card") return;
+  seen = true;
+  track("feedback", { action: "shown", ...base() });
+}
+
+/** A press or focus inside the card: it no longer closes by itself. */
+export function touchAsk(): void {
+  if (cardTimer) clearTimeout(cardTimer);
+  cardTimer = null;
+}
+
+/** "Tell us" or a chip: the card gives way to the writing sheet. */
+export function openAskWrite(chip?: AskChip): void {
+  if (useAsk.getState().open !== "card") return;
+  touchAsk();
+  useAsk.setState({ open: "write", chip: chip ?? null, failed: null });
+  openSheet("ask");
+  track("feedback", { action: chip ? "chip" : "open", ...base(), ...(chip ? { chip: chipIndex(chip) } : {}) });
+}
+
+/**
+ * Send: the answer goes to the server (the text as typed, at most ASK_MAX_LEN characters; the
+ * server scrubs it), then the sheet closes with the thanks. A failure keeps the sheet and the
+ * text and says so; an answer the server will not take any more (404) closes it quietly.
+ * Resolves whether it was stored.
+ */
+export async function sendAsk(text: string): Promise<boolean> {
+  const st = useAsk.getState();
+  if (st.open !== "write" || st.sending) return false;
+  const typed = text.slice(0, ASK_MAX_LEN);
+  if (!st.chip && !typed.trim()) return false;
+  useAsk.setState({ sending: true, failed: null });
+  try {
+    await playerAction({
+      action: "ask-sent",
+      clientDate: localDay(),
+      ...(typed.trim() ? { text: typed } : {}),
+      ...(st.chip ? { chip: st.chip } : {}),
+    });
+  } catch (e) {
+    if (e instanceof ApiFailure && e.status === 404) {
+      closeWrite();
+      return false;
+    }
+    useAsk.setState({ sending: false, failed: ASK_SEND_FAILED });
+    return false;
+  }
+  const own = ownText(typed, st.chip);
+  track("feedback", { action: "sent", ...base(), len_band: lenBand(own.length), ...(st.chip ? { chip: chipIndex(st.chip) } : {}) });
+  closeWrite();
+  showToast({ kind: "info", text: ASK_THANKS, duration: 5_000, testId: "ask-thanks" });
+  return true;
+}
+
+function closeWrite(): void {
+  useAsk.setState({ ...CLOSED });
+  if (useUi.getState().sheet === "ask") openSheet(null);
+}
+
+/**
+ * Closed without an answer: the card's Close ("close"), its own timeout ("timeout"), or the
+ * sheet closed unsent ("write": Not now, Escape, a swipe or the overlay). Final: nothing asks
+ * again. While an answer is on its way the sheet just closes (the answer decides).
+ */
+export function dismissAsk(how: AskDismiss): void {
+  const st = useAsk.getState();
+  if (!st.open) return;
+  touchAsk();
+  closeWrite();
+  if (st.sending) return;
+  void playerAction({ action: "ask-dismiss", how }).catch(() => {});
+  track("feedback", { action: how === "timeout" ? "timeout" : "dismiss", ...base(), ...(how === "timeout" ? {} : { how }) });
+}
+
+let stopWatch: (() => void) | null = null;
+
+/**
+ * Start watching for the calm moment (once per page; AskDock calls it). Every change of the
+ * stores that say something is going on, every press and key, and the page being hidden or
+ * shown restart the calm spell. Also closes the writing step as a dismiss when another sheet
+ * takes its place. Returns the stop (tests).
+ */
+export function startAskWatch(dragStore: DragStore): () => void {
+  drag = dragStore;
+  if (stopWatch) return stopWatch;
+  const subs = [
+    useUi.subscribe((ui) => {
+      if (useAsk.getState().open === "write" && ui.sheet !== "ask") dismissAsk("write");
+      poke();
+    }),
+    dragStore.subscribe(poke),
+    useCanvas.subscribe(poke),
+    useKeep.subscribe(poke),
+  ];
+  const doc = typeof document === "undefined" ? null : document;
+  doc?.addEventListener("pointerdown", poke, true);
+  doc?.addEventListener("keydown", poke, true);
+  doc?.addEventListener("visibilitychange", poke);
+  stopWatch = () => {
+    for (const off of subs) off();
+    doc?.removeEventListener("pointerdown", poke, true);
+    doc?.removeEventListener("keydown", poke, true);
+    doc?.removeEventListener("visibilitychange", poke);
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = null;
+    stopWatch = null;
+  };
+  return stopWatch;
+}
+
+/** Tests: a fresh page load. */
+export function resetAskForTests(): void {
+  stopWatch?.();
+  touchAsk();
+  finds = 0;
+  granted = false;
+  done = false;
+  asking = false;
+  seen = false;
+  drag = null;
+  useAsk.setState({ due: false, arm: null, found: 0, ...CLOSED });
+}

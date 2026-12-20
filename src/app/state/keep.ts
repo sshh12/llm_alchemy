@@ -27,15 +27,19 @@ import {
 } from "../lib/keep.ts";
 import { isStandalone, useGame, type GameState } from "./game.ts";
 
-/** What the dock shows: nothing, the card or the install toast. `pressed`: Ctrl + D was pressed while this card was open. */
-export const useKeep = create<{ open: KeepOffer | null; pressed: boolean }>(() => ({ open: null, pressed: false }));
+/**
+ * What the dock shows: nothing, the card or the install toast. `pressed`: Ctrl + D was pressed
+ * while this card was open. `shownThisLoad`: the dock has opened on this page load (the Ask then
+ * asks nothing on it, state/ask.ts).
+ */
+export const useKeep = create<{ open: KeepOffer | null; pressed: boolean; shownThisLoad: boolean }>(() => ({ open: null, pressed: false, shownThisLoad: false }));
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 /** The tab title the card replaced, put back when it closes. */
 let titleBefore: string | null = null;
 
-/** The player's discoveries: the library without its starters. */
-const discoveries = (s: GameState): number => Object.keys(s.owned).filter((id) => !s.elements[id]?.starter).length;
+/** The player's discoveries: the library without its starters (also the Ask's count, state/ask.ts). */
+export const discoveries = (s: Pick<GameState, "owned" | "elements">): number => Object.keys(s.owned).filter((id) => !s.elements[id]?.starter).length;
 
 /** Count a moment on the server (best-effort: a lost count never shows). */
 function note(event: KeepEvent): void {
@@ -87,7 +91,7 @@ function setAddress(href: string | null): void {
 
 function openCard(playerId: string): void {
   markKeepShown("card", playerId);
-  useKeep.setState({ open: "card", pressed: false });
+  useKeep.setState({ open: "card", pressed: false, shownThisLoad: true });
   try {
     setAddress(withKeepParam(location.href));
     titleBefore = document.title;
@@ -103,7 +107,7 @@ function openCard(playerId: string): void {
 
 function openOffer(playerId: string): void {
   markKeepShown("offer", playerId);
-  useKeep.setState({ open: "offer", pressed: false });
+  useKeep.setState({ open: "offer", pressed: false, shownThisLoad: true });
   timer = setTimeout(closeKeep, KEEP_OFFER_MS);
   track("install_offer_shown");
   note("offer");

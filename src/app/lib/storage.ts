@@ -87,4 +87,6 @@ export const KEYS = {
   saveEntry: "ia:saveEntry",
   /** "Keep" (lib/keep.ts): the public ids of the players already shown the card and the install toast, { card: [], offer: [] }. */
   keep: "ia:keep",
+  /** The Ask (lib/ask.ts): public ids (newest 20) this browser has shown the Ask to; the server row is the real guard. */
+  ask: "ia:ask",
 } as const;

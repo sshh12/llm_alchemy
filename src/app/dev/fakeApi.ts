@@ -19,6 +19,10 @@
 //   ?fake=keep     brand-new player in the "Keep" treatment arm: on a Chromebook the card at the
 //                  15th discovery, elsewhere the install toast at 30 elements if the browser
 //                  offers an install (lib/keep.ts)
+//   ?fake=ask-a|ask-b|ask-c|ask-d  a returning player (created 5 days ago, 60 discoveries) whom
+//                  the Ask may ask, in that arm's wording: two new discoveries, three minutes
+//                  into the load and 6 s of calm open its card (src/app/state/ask.ts). The fake's
+//                  "ask-shown" answers first: true once, then false, like the server's one row
 //   ?fake=slow     combines and custom sorts take ~2.5 s (pending crucible, "Weighing…")
 //   ?fake=errors   some combines fail (rate_limited / fizzled / budget_exhausted), and custom
 //                  sorts rotate: 1st rate_limited (8 s), 2nd ai_unavailable, 3rd
@@ -47,7 +51,7 @@ import type {
   SortResponse,
   Tier,
 } from "../../shared/api.ts";
-import { SORT_RUBRIC } from "../../shared/api.ts";
+import { ASK_ARMS, SORT_RUBRIC, type AskArm } from "../../shared/api.ts";
 import { addDays, localDay } from "../../shared/dates.ts";
 import { JAR_GROWS, JAR_MIN_LIBRARY, jarReady } from "../../shared/jar.ts";
 import { mockSortScores } from "../../shared/mockSort.ts";
@@ -60,6 +64,9 @@ const mode = new URLSearchParams(location.search).get("fake") ?? "";
 
 /** The Night Jar modes: bootstrap carries `jar` and the two jar actions answer. */
 const JAR_ON = mode === "jar" || mode === "jar-ready" || mode === "jar-24";
+
+/** The Ask's modes (?fake=ask-a … ask-d): bootstrap carries `ask` with that arm. */
+const ASK_ARM: AskArm | null = (ASK_ARMS as readonly string[]).includes(mode.slice(4)) && mode.startsWith("ask-") ? (mode.slice(4) as AskArm) : null;
 
 interface FakeEl {
   id: string;
@@ -198,7 +205,7 @@ function seedOwned(): void {
   const names = ["Steam", "Mud", "Energy", "Lava", "Mist", "Dust", "Fossil", "Ocean", "Mountain", "Stone", "Brick", "Lightning", "Metal", "Plant", "Tree", "Apple", "Isaac Newton", "Dragon", "Steam Locomotive", "Geyser"];
   // One short of the first goal: the five starters and nineteen more.
   if (mode === "jar-24") names.slice(0, JAR_MIN_LIBRARY - 1 - STARTERS.length).forEach((n, i) => owned.set(byName.get(n)!.id, { at: ago(30 + i * 10), first: false }));
-  if (mode === "rich" || mode === "huge" || mode === "jar" || mode === "jar-ready") {
+  if (mode === "rich" || mode === "huge" || mode === "jar" || mode === "jar-ready" || ASK_ARM) {
     names.forEach((n, i) => {
       const el = byName.get(n)!;
       owned.set(el.id, { at: ago(i < 4 ? i * 2 + 1 : 30 + i * 10), first: n === "Dragon" || n === "Steam Locomotive" });
@@ -208,6 +215,14 @@ function seedOwned(): void {
     for (const [n, e, notable] of INVENTED.slice(0, 14)) {
       const el = mk(n, e, 3 + (n.length % 9), { notable });
       owned.set(el.id, { at: ago(60 + n.length * 7), first: n === "Philosopher's Stone" || n === "Kintsugi Teapot" });
+    }
+  }
+  if (ASK_ARM) {
+    // The Ask's returning player: the rich library topped up to 60 discoveries.
+    const fill = ["Pebble", "Puddle", "Breeze", "Spark", "Cave", "Island", "Rainbow", "Snow", "Ice", "Volcano", "Desert", "Cactus", "Oasis", "Moon", "Star", "Sun", "Planet", "Comet", "Galaxy", "Rocket", "Bird", "Fish", "Egg", "Feather", "Nest", "Seed", "Flower", "Bee", "Honey", "Bread"];
+    for (const [i, n] of fill.entries()) {
+      if (owned.size - STARTERS.length >= 60) break;
+      owned.set(mk(n, "✨", 2 + (i % 5)).id, { at: ago(48 + i * 3), first: false });
     }
   }
   if (mode === "huge") {
@@ -272,7 +287,7 @@ function bootstrap(_req: BootstrapRequest): Response {
   const recentNames = ["Aurora Borealis", "Hourglass", "Cleopatra", "Kintsugi Teapot", "Steam Locomotive", "Comet", "Mount Everest", "Leonardo da Vinci"];
   const recent = recentNames.map((n) => dto(mk(n, INVENTED.find((x) => x[0] === n)?.[1] ?? "✨", 9, { notable: INVENTED.find((x) => x[0] === n)?.[2] })));
   const res: BootstrapResponse = {
-    player: { id: "1000000000000009999", createdAt: ago(24 * 200), legacy: false },
+    player: { id: "1000000000000009999", createdAt: ago(ASK_ARM ? 24 * 5 : 24 * 200), legacy: false },
     library,
     stats: {
       known: 54_376,
@@ -296,6 +311,7 @@ function bootstrap(_req: BootstrapRequest): Response {
     ...(SAVE_LAB ? { saveLab: SAVE_LAB } : {}),
     ...(JAR_ON ? { jar: jarState() } : {}),
     ...(mode === "keep" ? { keep: true as const } : {}),
+    ...(ASK_ARM && !asked ? { ask: { arm: ASK_ARM } } : {}),
   };
   return json(res);
 }
@@ -427,7 +443,28 @@ function player(action: PlayerAction): Response {
   }
   if (action.action === "jar-set" || action.action === "jar-open") return jar(action);
   if (action.action === "keep") return mode === "keep" ? json({ ok: true, action: "keep" } satisfies PlayerResponse) : fail("not_found", 404);
+  if (action.action === "ask-shown" || action.action === "ask-sent" || action.action === "ask-dismiss") return ask(action);
   return /^\d+\.\d+\.[A-Za-z0-9_-]{22}$/.test(action.code) ? json({ ok: true, action: "redeem" } satisfies PlayerResponse) : fail("bad_request", 400);
+}
+
+// ------------------------------------------------------------------ the Ask (?fake=ask-…)
+
+/** Whether the fake's one feedback row exists, and whether it is answered: as the server's (server/game/feedback.ts). */
+let asked = false;
+let answered = false;
+
+function ask(action: Extract<PlayerAction, { action: "ask-shown" | "ask-sent" | "ask-dismiss" }>): Response {
+  if (!ASK_ARM) return fail("not_found", 404);
+  if (action.action === "ask-shown") {
+    const first = !asked;
+    asked = true;
+    return json({ ok: true, action: "ask-shown", first } satisfies PlayerResponse);
+  }
+  if (!asked || answered) return fail("not_found", 404);
+  if (action.action === "ask-sent" && !action.chip && !action.text?.trim()) return fail("bad_request", 400);
+  answered = true;
+  // Never logged: the fake keeps nothing of the text, as nothing on the client ever does.
+  return json({ ok: true, action: action.action } satisfies PlayerResponse);
 }
 
 // ------------------------------------------------------------------ the Night Jar (?fake=jar…)

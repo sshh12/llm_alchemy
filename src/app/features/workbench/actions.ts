@@ -38,6 +38,7 @@ import {
   type SavedTile,
 } from "../../state/canvas.ts";
 import { customSortForCombine, ingestSortScore } from "../../state/customSort.ts";
+import { askAfterDiscovery, useAsk } from "../../state/ask.ts";
 import { keepAfterDiscovery } from "../../state/keep.ts";
 import { applyCombine, applyJar, hideJar, jarActive, openTargetIds, refreshForJar, saveActive, useGame } from "../../state/game.ts";
 import { announce, celebrate, dismissToast, openSheet, showToast, useUi, type ToastAction } from "../../state/ui.ts";
@@ -383,8 +384,13 @@ function succeedMerge(pendingUid: string, ids: ElementId[], res: CombineResponse
   // The card draws its targets from the challenge on screen: without one it would open empty.
   if (ticked.length > 0 && useGame.getState().challenge) celebrate({ kind: "challenge", tiers: ticked });
   for (const tier of ticked) track("challenge_complete", { tier });
-  // "Keep" (state/keep.ts): a discovery can be the moment of this device's one offer.
-  if (useGame.getState().stats.mine > mineBefore) keepAfterDiscovery(mineBefore);
+  // "Keep" (state/keep.ts): a discovery can be the moment of this device's one offer, unless
+  // the Ask's card has the corner. The Ask (state/ask.ts) only counts it: it never opens here,
+  // where a celebration may just have been queued, but after a calm spell (startAskWatch).
+  if (useGame.getState().stats.mine > mineBefore) {
+    if (!useAsk.getState().open) keepAfterDiscovery(mineBefore);
+    askAfterDiscovery();
+  }
   if (useGame.getState().day !== localDay()) {
     showToast({
       kind: "info",

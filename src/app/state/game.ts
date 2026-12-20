@@ -1,7 +1,8 @@
 // Server-backed game state: the element catalog this client knows about, the player's
 // library, stats, today's challenge, history, the "fresh from the lab" feed, where "Not
 // saved" stands for this player and browser (lib/saveLab.ts), the Night Jar when the
-// server sends one (lib/nightJar.ts), and whether "Keep" may make its offer (lib/keep.ts).
+// server sends one (lib/nightJar.ts), whether "Keep" may make its offer (lib/keep.ts), and
+// whether the Ask may ask this load (lib/ask.ts).
 // Elements are normalized by id so art updates touch exactly one record.
 import { create } from "zustand";
 import { identify, track } from "../lib/analytics.ts";
@@ -9,6 +10,7 @@ import {
   ACQ_MAX,
   latencyBand,
   type Acquisition,
+  type AskArm,
   type BootEntry,
   type BootstrapHint,
   type BootstrapRequest,
@@ -82,6 +84,12 @@ export interface GameState {
    * created on a flagged network-day), so this page may make the offer its device gets.
    */
   keep: boolean;
+  /**
+   * The Ask (lib/ask.ts, state/ask.ts): this page load's bootstrap response carried `ask`, so the
+   * player may be asked once, in this arm's wording, at a calm moment. null: not this load. A
+   * refresh carries no `ask` and leaves it as it is.
+   */
+  ask: AskArm | null;
 }
 
 const EMPTY_STATS: Stats = { known: 0, mine: 0, firsts: 0, challengesCompleted: 0, streak: { current: 0, best: 0 } };
@@ -103,6 +111,7 @@ export const useGame = create<GameState>(() => ({
   saveLab: NO_SAVE_LAB,
   jar: null,
   keep: false,
+  ask: null,
 }));
 
 const ART_RANK: Record<ElementDTO["art"], number> = { missing: 0, blocked: 1, ready: 2 };
@@ -335,6 +344,7 @@ function applyBootstrap(res: BootstrapResponse, legacy: LegacyState | null, day:
     saveLab: saveLabAtBoot(res),
     jar,
     keep: res.keep === true,
+    ask: res.ask?.arm ?? null,
   });
   identify(res.player.id, { legacy: res.player.legacy });
   return legacyWelcome;

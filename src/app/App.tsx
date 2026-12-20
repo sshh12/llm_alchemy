@@ -8,6 +8,7 @@ import { useSettings } from "./state/settings.ts";
 import { useUi } from "./state/ui.ts";
 import { Rail } from "./features/library/Rail.tsx";
 import { Shelf } from "./features/library/Shelf.tsx";
+import { AskDock } from "./features/shell/AskDock.tsx";
 import { KeepDock } from "./features/shell/KeepDock.tsx";
 import { Overlays } from "./features/shell/Overlays.tsx";
 import { RightPanel } from "./features/shell/RightPanel.tsx";
@@ -47,6 +48,7 @@ export function App() {
         <DragLayer />
         <Overlays />
         <KeepDock />
+        <AskDock />
         <LiveRegion />
       </LazyMotion>
     </MotionConfig>

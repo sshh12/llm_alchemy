@@ -1,7 +1,8 @@
 // The dev fake's custom sort: POST /api/sort (whole library, ids, validation, the ?fake=errors
 // rotation) and the combine piggyback, all scored by the shared mock scorer. And ?fake=forgets,
 // the one mode whose bootstrap carries `saveLab` ("Not saved"), and the ?fake=jar modes, whose
-// bootstrap carries `jar` and whose player endpoint answers the two Night Jar actions.
+// bootstrap carries `jar` and whose player endpoint answers the two Night Jar actions, and the
+// ?fake=ask-… modes, whose bootstrap carries `ask` and whose player endpoint answers the Ask's three.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SORT_RUBRIC, type BootstrapResponse, type CombineResponse, type PlayerResponse, type SortRequest, type SortResponse, type SortSpec } from "../../shared/api.ts";
 import { addDays, localDay } from "../../shared/dates.ts";
@@ -205,5 +206,38 @@ describe("the fake's Night Jar", () => {
     expect(res.library).toHaveLength(24);
     expect(res.jar).toEqual({ planted: null, setDay: null });
     expect((await call("/api/player", { action: "jar-set", id: idOf(res, "Steam"), clientDate: TODAY })).status).toBe(400);
+  });
+});
+
+describe("the fake's Ask", () => {
+  const boot = async () => (await call<BootstrapResponse>("/api/bootstrap", { clientDate: localDay() })).body;
+
+  it("?fake=ask-a … ask-d is a returning player with 60 discoveries, asked in that arm; no other mode is asked", async () => {
+    for (const arm of ["a", "b", "c", "d"] as const) {
+      await load(`ask-${arm}`);
+      const res = await boot();
+      expect(res.ask).toEqual({ arm });
+      expect(res.library.filter((e) => !e.starter)).toHaveLength(60);
+      const days = (Date.now() - Date.parse(res.player.createdAt)) / 86_400_000;
+      expect(days).toBeGreaterThan(4.9);
+      expect(days).toBeLessThan(5.1);
+    }
+    for (const mode of ["", "rich", "keep", "ask-e"]) {
+      await load(mode);
+      expect(await boot()).not.toHaveProperty("ask");
+      const { status } = await call<{ error: string }>("/api/player", { action: "ask-shown", clientDate: localDay() });
+      expect(status).toBe(404);
+    }
+  });
+
+  it("answers ask-shown first: true once, then false, takes one answer, and stops offering", async () => {
+    await load("ask-b");
+    const shown = async () => (await call<PlayerResponse>("/api/player", { action: "ask-shown", clientDate: localDay() })).body;
+    expect(await shown()).toEqual({ ok: true, action: "ask-shown", first: true });
+    expect(await shown()).toEqual({ ok: true, action: "ask-shown", first: false });
+    expect(await boot()).not.toHaveProperty("ask");
+    expect((await call("/api/player", { action: "ask-sent", clientDate: localDay() })).status).toBe(400);
+    expect((await call("/api/player", { action: "ask-sent", clientDate: localDay(), chip: "show" })).status).toBe(200);
+    expect((await call("/api/player", { action: "ask-dismiss", how: "close" })).status).toBe(404);
   });
 });

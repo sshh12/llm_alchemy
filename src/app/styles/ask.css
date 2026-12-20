@@ -1,0 +1,118 @@
+/* ==========================================================================
+   The Ask (lib/ask.ts, features/shell/AskDock.tsx, features/sheets/AskSheet.tsx): the card in
+   the corner that asks once "what would make this game better?", and the box of its writing
+   sheet. The card is rendered only while it is open, and every selector here starts at it or at
+   the box, so no other page changes.
+   The card sits where Keep's dock does (keep.css; the two never open on one page load) and, like
+   it, never blocks play: only the card itself takes a press, and it never sits over the
+   workbench. On a phone over the library sheet at the bottom; from 640 px over the foot of the
+   library rail on the left (288 px wide, 320 px from 1024); from 1280 px over the foot of the
+   right panel (300 px). Its width leaves a 16 px gap on both sides of that column.
+   Plain rules outside the cascade layers of app.css, like keep.css. Colours come from the
+   tokens in app.css (light and dark). No motion of its own.
+   ========================================================================== */
+
+.ask-dock {
+  position: fixed;
+  z-index: 65;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: calc(env(safe-area-inset-bottom) + 12px);
+  width: min(calc(100vw - 24px), 340px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 8px 12px 14px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  box-shadow:
+    0 2px 0 var(--border),
+    0 16px 32px -18px var(--tile-shadow);
+}
+@media (min-width: 640px) {
+  .ask-dock {
+    right: auto;
+    left: max(16px, env(safe-area-inset-left));
+    bottom: calc(env(safe-area-inset-bottom) + 16px);
+    width: 256px;
+  }
+}
+@media (min-width: 1024px) {
+  .ask-dock {
+    width: 288px;
+  }
+}
+@media (min-width: 1280px) {
+  .ask-dock {
+    left: auto;
+    right: max(16px, env(safe-area-inset-right));
+    width: 268px;
+  }
+}
+
+.ask-dock .ask-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.ask-dock .ask-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.3;
+}
+.ask-dock .ask-title {
+  font-weight: 700;
+}
+.ask-dock .ask-text {
+  font-size: 14px;
+  color: var(--ink-muted);
+}
+.ask-dock .ask-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  color: var(--ink-muted);
+}
+
+.ask-dock .ask-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-right: 6px;
+}
+.ask-dock .ask-chip {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: left;
+}
+.ask-dock .ask-tell {
+  align-self: flex-start;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+/* The writing sheet's box: .field (app.css) is one line high; this one is four. */
+.ask-box {
+  height: auto;
+  min-height: 112px;
+  padding: 10px 12px;
+  line-height: 1.4;
+  resize: vertical;
+}

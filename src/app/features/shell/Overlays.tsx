@@ -18,6 +18,7 @@ const loaders = {
   customSort: () => import("../sheets/CustomSortSheet.tsx"),
   school: () => import("../sheets/SchoolSheet.tsx"),
   saveLab: () => import("../sheets/SaveLab.tsx"),
+  ask: () => import("../sheets/AskSheet.tsx"),
 } satisfies Record<SheetName, () => Promise<{ default: React.ComponentType<{ open: boolean }> }>>;
 
 const SHEETS = Object.fromEntries(Object.entries(loaders).map(([k, l]) => [k, lazy(l)])) as Record<
@@ -31,8 +32,13 @@ const QuickActions = lazy(loadQuickActions);
 const TransferPrompt = lazy(() => import("../sheets/TransferPrompt.tsx"));
 
 function prefetchOverlays(): void {
-  // The Save card is fetched ahead only where it can open ("Not saved", lib/saveLab.ts).
-  for (const [name, l] of Object.entries(loaders)) if (name !== "saveLab" || saveActive(useGame.getState())) void l();
+  // The Save card is fetched ahead only where it can open ("Not saved", lib/saveLab.ts), and the
+  // Ask's sheet only on a load that may ask (state/ask.ts).
+  for (const [name, l] of Object.entries(loaders)) {
+    if (name === "saveLab" && !saveActive(useGame.getState())) continue;
+    if (name === "ask" && useGame.getState().ask === null) continue;
+    void l();
+  }
   void loadCelebration();
   void loadQuickActions();
 }

@@ -93,6 +93,12 @@ export function NightJar() {
 
   useEffect(() => trackOncePerSession("jar", { action: "shown" }), []);
 
+  // The Ask (state/ask.ts) never opens while the jar's popover is up: it reads useUi.jarPop.
+  useEffect(() => {
+    useUi.setState({ jarPop: pop });
+    return () => useUi.setState({ jarPop: false });
+  }, [pop]);
+
   // jar_shown, once per page load, when the jar is first drawn: now, or once the phone turns
   // back (its box comes back) or its library sheet closes (`shelf`). The jar fades back in after
   // the sheet closes, and its visibility reads "hidden" until that transition starts, so the end
