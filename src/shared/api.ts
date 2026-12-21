@@ -190,6 +190,13 @@ export interface BootstrapResponse {
    * from the public id. Absent on refresh, for everyone else and on older servers.
    */
   ask?: { arm: AskArm };
+  /**
+   * "Others made yours" (server/game/made.ts): of the player's own world firsts, how many other
+   * players have made each since, by element id (the 1,000 most made). Absent when none has been.
+   */
+  made?: Record<ElementId, number>;
+  /** The lab secrets (src/app/lib/secrets.ts) are switched off (meta row 'secrets:off'). */
+  noSecrets?: true;
 }
 
 /**

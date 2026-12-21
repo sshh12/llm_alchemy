@@ -4,7 +4,9 @@ import { AnimatePresence, m } from "motion/react";
 import { useShallow } from "zustand/react/shallow";
 import { useGame } from "../../state/game.ts";
 import { dismissToast, openDetails, useUi, type Toast } from "../../state/ui.ts";
+import { track } from "../../lib/analytics.ts";
 import { formatCount } from "../../lib/format.ts";
+import { madeSince } from "../../lib/made.ts";
 import { useNow } from "../../lib/hooks.ts";
 import { ElementArt } from "../../components/ElementArt.tsx";
 import { SparkleIcon } from "../../components/Icons.tsx";
@@ -68,6 +70,33 @@ function FirstChip({ toast }: { toast: Toast }) {
   );
 }
 
+/** "Others made yours" (lib/made.ts): the day's line. Tap opens the element's menu. */
+function MadeChip({ toast }: { toast: Toast }) {
+  const el = useGame((s) => (toast.elementId ? s.elements[toast.elementId] : undefined));
+  if (!el) return null;
+  return (
+    <button
+      type="button"
+      className="flex min-w-0 items-center gap-2.5 text-left"
+      data-testid="made-toast"
+      onClick={() => {
+        dismissToast(toast.id);
+        track("made_news", { action: "open", n: toast.makers ?? 0 });
+        openDetails({ elementId: el.id, source: "library", anchor: null });
+      }}
+    >
+      <span className="first-chip-art">
+        <ElementArt element={el} box={38} />
+      </span>
+      <span className="flex min-w-0 flex-col py-0.5 leading-tight">
+        <span className="text-[11px] font-bold uppercase tracking-[0.12em] text-gold">You made it first</span>
+        <span className="truncate font-semibold">{el.name}</span>
+        <span className="mt-0.5 text-[12.5px] font-medium text-ink-muted">{madeSince(toast.makers ?? 0)}</span>
+      </span>
+    </button>
+  );
+}
+
 /** A library goal reached. */
 function MilestoneView({ goal }: { goal: NonNullable<Toast["milestone"]> }) {
   return (
@@ -107,6 +136,8 @@ function ToastView({ toast }: { toast: Toast }) {
         <NewChip toast={toast} />
       ) : toast.kind === "first" ? (
         <FirstChip toast={toast} />
+      ) : toast.kind === "made" ? (
+        <MadeChip toast={toast} />
       ) : toast.kind === "milestone" && toast.milestone ? (
         <MilestoneView goal={toast.milestone} />
       ) : (

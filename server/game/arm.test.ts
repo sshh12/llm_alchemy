@@ -135,8 +135,8 @@ describe("the Ask (variantOf)", () => {
   /** A public id whose hex digit at index 29 (the sixth of the last group) is `d`, every other digit 0. */
   const sixth = (d: string) => `00000000-0000-4000-8000-00000${d}000000`;
 
-  it("ask ships switched on, on digit 29", () => {
-    expect(ASK).toEqual({ enabled: true, digit: 29 });
+  it("ask ships switched on, with wording d for everyone, its digit 29 kept for a later draw", () => {
+    expect(ASK).toEqual({ enabled: true, digit: 29, wording: "d" });
     // The hyphens (8, 13, 18, 23), the version digit (14), the variant digit (19: only 8 to b in
     // gen_random_uuid ids) and the other experiments' digits (28, 30 reserved until 2027-01-16, 31, 33).
     expect([8, 13, 14, 18, 19, 23, 28, 30, 31, 33]).not.toContain(ASK.digit);
@@ -179,8 +179,8 @@ describe("the Ask (variantOf)", () => {
 });
 
 describe("the avoid-list draw", () => {
-  it("ships switched on (its gate was met on UTC 12-19), half the calls in each arm, and takes no digit of the public id", () => {
-    expect(AVOID_DRAW).toEqual({ enabled: true, share: 0.5 });
+  it("ships settled off (12-21: retries -43%, but twice the brand-new elements), and takes no digit of the public id", () => {
+    expect(AVOID_DRAW).toEqual({ enabled: false, share: 0.5 });
     expect(AVOID_DRAW).not.toHaveProperty("digit");
   });
 

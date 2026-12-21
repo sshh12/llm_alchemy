@@ -40,6 +40,7 @@ import { playerForClaims, sessionClaims } from "../session.ts";
 import { AVOID_DRAW, NEVER_EMPTY, armOf, drawArm, type Arm } from "./arm.ts";
 import { completeTiers, isTodayTarget, resolveDay, type TierCompletions } from "./challenges.ts";
 import { ELEMENT_COLS, isElementId, sortIds, toElementDTO, type ElementRow, STEPS_MAX } from "./dto.ts";
+import { noteMade } from "./made.ts";
 import { countActivity } from "./players.ts";
 import { SortSpecSchema } from "./sortSpec.ts";
 
@@ -699,6 +700,12 @@ export async function combineElements(req: Request, context: Context): Promise<R
     scoring,
     countActivity(player.id, "combines", day, undefined, ip),
   ]);
+  // "Others made yours" (./made.ts): someone else's world first joined this library. After the
+  // response where the platform allows it; never throws.
+  if (outcome.discoveredAt) {
+    const counted = noteMade(player.id, outcome.result.id, outcome.result.discovered_by);
+    if (typeof context?.waitUntil === "function") context.waitUntil(counted);
+  }
   const result = toElementDTO(outcome.result);
   const response: CombineResponse = {
     result,

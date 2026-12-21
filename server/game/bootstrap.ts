@@ -16,6 +16,7 @@ import { forgetsFor, noteForgetful } from "./forgetful.ts";
 import { askFor, sweepOldFeedback } from "./feedback.ts";
 import { jarFor } from "./jar.ts";
 import { keepFor, keepOffered } from "./keep.ts";
+import { madeFor, secretsOff } from "./made.ts";
 import {
   claimLegacyPlayer,
   countFirsts,
@@ -198,7 +199,7 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
   // only a player past its library gate and at least a day old costs a statement (one more round
   // trip, for few loads), and a refresh never asks. Never throws: a failed read (before migration
   // 0018) offers nothing.
-  const [lib, firsts, known, challenge, chStats, recent, school, forgets, jar, keepRead] = await Promise.all([
+  const [lib, firsts, known, challenge, chStats, recent, school, forgets, jar, keepRead, made, noSecrets] = await Promise.all([
     libraryWithStarters(),
     countFirsts(playerId),
     knownCount(),
@@ -218,6 +219,10 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     jarFor(player),
     // A player this request creates is not in forgetful_nets yet: `forgets` answers for it below.
     keepFor(player),
+    // "Others made yours" and the lab secrets' off switch (server/game/made.ts): neither throws.
+    // A player this request creates has no world first yet.
+    created ? null : madeFor(playerId),
+    secretsOff(),
     touchPlayer(playerId, today, { standalone: body.hint?.standalone, entry: body.hint?.entry, net: ip, ...(body.refresh ? { refresh: true } : {}) }),
   ]);
   const keep = keepRead && !forgets;
@@ -246,6 +251,8 @@ export async function bootstrap(req: Request, context: Context): Promise<Respons
     ...(keep ? { keep: true as const } : {}),
     // Only for a player who may be asked now: without the field nothing is asked.
     ...(ask ? { ask } : {}),
+    ...(made ? { made } : {}),
+    ...(noSecrets ? { noSecrets: true as const } : {}),
   };
   if (!body.refresh) {
     // After the response: the daily stat for a load that showed the chip, and the lazy sweep of

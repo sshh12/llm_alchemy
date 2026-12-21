@@ -17,6 +17,7 @@ import { Snackbar } from "../shell/Toasts.tsx";
 import { CanvasTile } from "./CanvasTile.tsx";
 import { layoutEls } from "./layout.ts";
 import { NightJar } from "./NightJar.tsx";
+import { SecretLayer } from "./SecretLayer.tsx";
 
 const ARROWS: Record<string, Dir> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
@@ -277,6 +278,7 @@ export function Workbench() {
         }}
       >
         {empty && !undoOffered && <EmptyHint />}
+        <SecretLayer />
         <div className="tile-layer" role="group" aria-label="Elements on the workbench" onKeyDown={onKeyDown}>
           {showTiles &&
             tiles.map((t) => (

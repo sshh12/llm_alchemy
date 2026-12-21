@@ -2485,7 +2485,7 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
     expect(c.avoid_draw.kinds?.by_kind.map((k) => k.kind)).toEqual(["ingredient", "subset_collision", "pattern"]);
     expect(lineOf(render(c), "Avoid-list draw")).toEqual([
       "Avoid-list draw (per model call): first questions 2,000 control, 2,000 treatment; corrective retries 40 and 30 per 100 (treatment -25.0% relative; ship at -20% or better, names no worse); fizzles 30 and 25.",
-      "  Why answers were corrected, UTC 12-22: ingredient 500, subset_collision 300, pattern 200, of 1,000; subset_collision 30.0% (the draw's gate is 20%).",
+      "  Why answers were corrected, UTC 12-22: ingredient 500, subset_collision 300, pattern 200, of 1,000; subset_collision 30.0%.",
     ]);
     // The kinds alone, before the draw has counted; nothing at all before either.
     const kindsOnly = build({ ...raw, counters: raw.counters.filter((x) => !x.key.includes("avoid")) }, now, opts);
@@ -2496,21 +2496,18 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
     expect(lineOf(render(january), "Avoid-list draw").at(-1)).toBe("  ! Still drawn after 01-03: switch it off, or ship it to every call, before 01-04.");
   });
 
-  it("while the draw is off, says whether the correction kinds meet its gate, until 01-03", () => {
-    const shipped = AVOID_DRAW.enabled;
-    AVOID_DRAW.enabled = false; // read as it was before its gate was met
-    onTestFinished(() => void (AVOID_DRAW.enabled = shipped));
+  it("ships settled off, and never advises switching the draw on again", () => {
+    expect(AVOID_DRAW.enabled).toBe(false);
     const kinds = (collision: number) => ({
       ...empty,
       counters: [stat("llm:corrected:subset_collision", "2026-12-22", collision), stat("llm:corrected:ingredient", "2026-12-22", 1_000 - collision)],
     });
     const met = lineOf(render(build(kinds(200), now, opts)), "Avoid-list draw");
-    expect(met[0]).toBe("Avoid-list draw (per model call): switched off (AVOID_DRAW.enabled in server/game/arm.ts).");
+    expect(met[0]).toBe("Avoid-list draw (per model call): settled 12-21: off for every call, leave it off.");
     expect(met[1]).toBe(
-      "  Why answers were corrected, UTC 12-22: ingredient 800, subset_collision 200, of 1,000; subset_collision 20.0% (the draw's gate is 20%). Gate met: switch the draw on (AVOID_DRAW.enabled in server/game/arm.ts) and settle it by 01-03.",
+      "  Why answers were corrected, UTC 12-22: ingredient 800, subset_collision 200, of 1,000; subset_collision 20.0%.",
     );
-    expect(lineOf(render(build(kinds(60), now, opts)), "Avoid-list draw")[1]).toMatch(/subset_collision 6\.0% \(the draw's gate is 20%\)\. Gate not met: leave the draw off\.$/);
-    // Off after 01-03: nothing to do, no advice and no "!".
+    // Off after 01-03: nothing to do and no "!".
     const late = lineOf(render(build(kinds(200), at("2027-01-05T15:00:00Z"), opts)), "Avoid-list draw");
     expect(late.join("\n")).not.toMatch(/Gate|!/);
   });
@@ -2606,7 +2603,7 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
     });
     expect(lineOf(render(c), "Experiment: keep")).toEqual([
       "Experiment: keep (digit 31), since 12-19: Chromebook new players who reached 15 discoveries on day 0, 90 of 120 control and 85 of 110 treatment.",
-      "  Cards 80, Ctrl + D on 9 (11.3%; after 1,000 cards go at 15%, stop under 5%); install offers 40, installed 3 (7.5 per 100; go at 8, stop under 3); 'kept' loads 2.",
+      "  Cards 80, Ctrl + D on 9 (11.3%; after 1,000 cards go at 15%, stop under 5%; stop early at 200 cards with 4 presses or fewer); install offers 40, installed 3 (7.5 per 100; go at 8, stop under 3); 'kept' loads 2.",
     ]);
     // An arm with no player yet reads 0 of 0; a failed query, one line; no read, no line.
     expect(build({ ...raw, keep: { from: "2026-12-19", arms: [] } }, now, opts).keep?.control).toEqual({ arm: "control", players: 0, reached: 0 });
@@ -2672,22 +2669,22 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
       ],
     };
     const c = build(raw, now, opts);
-    expect(c.ask).toMatchObject({ from: "2026-12-20", unread: null, enough: false });
+    expect(c.ask).toMatchObject({ from: "2026-12-20", unread: null });
     expect(c.ask?.arms[0]).toEqual({ arm: "a", shown: 120, sent: 30, text: 24, dismissed: 60, timeout: 30, answer_pct: 20, eligible: 300, asked: 120 });
     expect(c.ask?.arms[3]).toEqual({ arm: "d", shown: 0, sent: 0, text: 0, dismissed: 0, timeout: 0, answer_pct: null, eligible: 0, asked: 0 });
-    const lines = lineOf(render(c), "Experiment: the Ask");
+    const lines = lineOf(render(c), "The Ask");
     expect(lines[0]).toBe(
-      "Experiment: the Ask (digit 29, four wordings), since 12-20: a 120 shown, 30 sent (24 with text, 20.0%), 60 closed, 30 timed out; " +
-        "b 118 shown, 45 sent (40 with text, 33.9%), 0 closed, 0 timed out; c 0 shown, 0 sent (0 with text, -), 0 closed, 0 timed out; d 0 shown, 0 sent (0 with text, -), 0 closed, 0 timed out.",
+      "The Ask (wording d for everyone since 12-21), since 12-20: a 120 shown, 30 sent (24 with text, 20.0%), 60 closed, 30 timed out; " +
+        "b 118 shown, 45 sent (40 with text, 33.9%), 0 closed, 0 timed out; d 0 shown, 0 sent (0 with text, -), 0 closed, 0 timed out.",
     );
     expect(lines[1]).toBe(
-      "  Waiting for 150 shown in every arm before the answers are read (npm run feedback: text of 15+ characters per shown, by arm). " +
-        "Real players over the bar now (40+ discoveries, 3+ days, 30+ active minutes): a 300 (120 asked), b 310 (118 asked), c 0 (0 asked), d 0 (0 asked).",
+      "  Not a test: read the answers each Sunday (npm run feedback). A tapped chip counts as sent. " +
+        "Real players over the bar now (40+ discoveries, 3+ days, 30+ active minutes): 610 (238 asked).",
     );
     expect(render(build({ ...raw, ask: { from: "2026-12-20", error: 'relation "alchemy.feedback" does not exist' } }, now, opts))).toContain(
       'Who is over the bar is not yet readable (relation "alchemy.feedback" does not exist)',
     );
-    expect(render(build({ ...raw, ask: null }, now, opts))).not.toContain("the Ask");
+    expect(render(build({ ...raw, ask: null }, now, opts))).not.toMatch(/the Ask/i);
   });
 
   it("collects the Ask's bar in one statement of aggregates, by digit 29", async () => {

@@ -72,7 +72,14 @@ async function fakeDb(text: string, params: unknown[]): Promise<unknown[]> {
   if (text.includes("UPDATE test.feedback")) {
     const row = m.feedback.get(id);
     expect(text).toContain("key = 'ask:off'");
-    if (!row || row.outcome !== "shown" || m.meta.has("ask:off")) return [];
+    if (!row || m.meta.has("ask:off")) return [];
+    if (text.includes("AND outcome = 'sent' AND body_len IS NULL AND chip IS NOT NULL")) {
+      if (row.outcome !== "sent" || row.body_len !== null || row.chip === null) return [];
+      const [, body, body_len, scrubbed, flagged] = params as [string, string, number, number, boolean];
+      Object.assign(row, { body, body_len, scrubbed, flagged });
+      return [{ arm: row.arm }];
+    }
+    if (row.outcome !== "shown") return [];
     if (text.includes("outcome = 'sent'")) {
       const [, chip, body, body_len, scrubbed, flagged] = params as [string, string | null, string | null, number | null, number, boolean];
       Object.assign(row, { outcome: "sent", opened: true, chip, body, body_len, scrubbed, flagged });
@@ -112,6 +119,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date("2026-12-19T18:00:00Z"));
   vi.clearAllMocks();
   ASK.enabled = true;
+  ASK.wording = null; // the draw by digit; it ships with one wording for everyone (arm.test.ts)
   m.feedback.clear();
   m.meta.clear();
   m.player = { acq_ua_class: "chromeos", switched_away_at: null, days: "4", active_secs: "2400", found: "57" };
@@ -189,6 +197,20 @@ describe('POST /api/player {action: "ask-sent"}', () => {
     await send({ action: "ask-sent", clientDate: "2026-12-19", chip: "make", text: "More things to make: " });
     expect(m.feedback.get("77")).toMatchObject({ outcome: "sent", chip: "make", body: null, body_len: null });
     expect(stats().sort()).toEqual(["ask:chip:make", "ask:sent:b"]);
+  });
+
+  it("a chip stored at its tap takes words once afterwards: the same answer, counted once", async () => {
+    await send(SHOWN);
+    m.bumpStat.mockClear();
+    const chip = { action: "ask-sent", clientDate: "2026-12-19", chip: "friends" };
+    await send(chip);
+    await send({ ...chip, text: "race mode @cool_kid" });
+    expect(m.feedback.get("77")).toMatchObject({ outcome: "sent", chip: "friends", body: `race mode ${REMOVED}`, scrubbed: 1, flagged: true });
+    expect(stats().sort()).toEqual(["ask:chip:friends", "ask:sent:b", "ask:text:b"]);
+    // Neither more words nor the chip again.
+    await expect(send({ ...chip, text: "something else" })).rejects.toMatchObject({ status: 404 });
+    await expect(send(chip)).rejects.toMatchObject({ status: 404 });
+    expect(m.feedback.get("77")!.body).toBe(`race mode ${REMOVED}`);
   });
 
   it("refuses an answer with neither text nor chip, and text over 1,000 characters, with a 400", async () => {

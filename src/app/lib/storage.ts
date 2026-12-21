@@ -89,4 +89,8 @@ export const KEYS = {
   keep: "ia:keep",
   /** The Ask (lib/ask.ts): public ids (newest 20) this browser has shown the Ask to; the server row is the real guard. */
   ask: "ia:ask",
+  /** Lab secrets (lib/secrets.ts): the keys of the secrets found on this browser. */
+  secrets: "ia:secrets",
+  /** "Others made yours" (lib/made.ts): the player, local day and counts of the last line told. */
+  made: "ia:made",
 } as const;

@@ -8,6 +8,7 @@ import type { ElementId, ReportReason } from "../../../shared/api.ts";
 import { RARITY_LABEL } from "../../../shared/rarity.ts";
 import { ApiFailure, reportElement } from "../../lib/api.ts";
 import { formatDay } from "../../lib/format.ts";
+import { madeSince } from "../../lib/made.ts";
 import { recipeCache } from "../../lib/recipes.ts";
 import { shareElement } from "../../lib/share.ts";
 import { useGame } from "../../state/game.ts";
@@ -50,6 +51,7 @@ export default function QuickActions() {
   const owned = useGame((s) => (details ? s.owned[details.elementId] : undefined));
   // Today's targets are shown to everyone, so they can be reported without owning them.
   const target = useGame((s) => (details ? (s.challenge?.targets.some((t) => t.element.id === details.elementId) ?? false) : false));
+  const makers = useGame((s) => (details ? (s.made[details.elementId] ?? 0) : 0));
   const pinned = useUi((s) => (details ? s.pins.has(details.elementId) : false));
   const [sharing, setSharing] = useState(false);
   /** The element whose "Report" choices are open (an in-menu confirmation step, not a dialog). */
@@ -115,6 +117,11 @@ export default function QuickActions() {
                 <p className="mt-1 text-[12.5px] font-semibold leading-snug text-gold">
                   First discovered by you
                   <span className="block font-medium opacity-80">{formatDay(owned.discoveredAt)}</span>
+                  {makers > 0 && (
+                    <span className="block font-medium" data-testid="made-since">
+                      {madeSince(makers)}
+                    </span>
+                  )}
                 </p>
               )}
             </div>

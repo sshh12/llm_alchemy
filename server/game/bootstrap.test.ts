@@ -16,6 +16,8 @@ const m = vi.hoisted(() => ({
   schoolFor: vi.fn(),
   sweepOldNets: vi.fn(),
   sweepOldFeedback: vi.fn(),
+  madeFor: vi.fn(),
+  secretsOff: vi.fn(),
   dailyChallenge: vi.fn(),
   db: vi.fn(),
   /** The library bootstrap reads (players.ts library): empty unless a test fills it. */
@@ -70,6 +72,10 @@ vi.mock("./feedback.ts", async (orig) => ({
   ...(await orig<typeof import("./feedback.ts")>()),
   sweepOldFeedback: m.sweepOldFeedback,
 }));
+
+// "Others made yours" and the lab secrets' switch (server/game/made.ts, own tests): stubbed, so a
+// statement here is still only one of the experiments'.
+vi.mock("./made.ts", async (orig) => ({ ...(await orig<typeof import("./made.ts")>()), madeFor: m.madeFor, secretsOff: m.secretsOff }));
 
 const { bootstrap } = await import("./bootstrap.ts");
 const { ipHash } = await import("../http.ts");
@@ -134,6 +140,9 @@ beforeEach(() => {
   m.lib = [];
   clearForgetfulCache();
   ASK.enabled = true;
+  ASK.wording = null; // the draw by digit; it ships with one wording for everyone (arm.test.ts)
+  m.madeFor.mockResolvedValue(null);
+  m.secretsOff.mockResolvedValue(false);
   SAVE_LAB.enabled = true;
   NIGHT_JAR.enabled = true;
   KEEP_DOOR.enabled = true;
@@ -884,6 +893,29 @@ describe("keep", () => {
     await settled({ hint: { entry: "direct" } });
     await settled({ pow: undefined, refresh: true, hint: { entry: "kept" } });
     expect(stats()).toEqual(["keep:kept"]);
+  });
+});
+
+describe("others made yours (made) and the lab secrets' switch (noSecrets)", () => {
+  it("sends the counts of a returning player's world firsts, also on a refresh; nothing for one this request creates", async () => {
+    m.sessionPlayer.mockResolvedValue(freshRow);
+    m.madeFor.mockResolvedValue({ "501": 14 });
+    expect(((await (await call({})).json()) as { made?: unknown }).made).toEqual({ "501": 14 });
+    expect(m.madeFor).toHaveBeenCalledWith(freshRow.id);
+    expect(((await (await call({ pow: undefined, refresh: true })).json()) as { made?: unknown }).made).toEqual({ "501": 14 });
+    m.madeFor.mockClear();
+    m.sessionPlayer.mockResolvedValue(null);
+    expect(Object.keys((await (await call({})).json()) as object)).not.toContain("made");
+    expect(m.madeFor).not.toHaveBeenCalled();
+  });
+
+  it("carries no field when there is nothing to say, and noSecrets only while they are switched off", async () => {
+    m.sessionPlayer.mockResolvedValue(freshRow);
+    const keys = Object.keys((await (await call({})).json()) as object);
+    expect(keys).not.toContain("made");
+    expect(keys).not.toContain("noSecrets");
+    m.secretsOff.mockResolvedValue(true);
+    expect(((await (await call({})).json()) as { noSecrets?: unknown }).noSecrets).toBe(true);
   });
 });
 

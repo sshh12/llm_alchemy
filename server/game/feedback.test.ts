@@ -1,6 +1,6 @@
 // The Ask's pure parts (server/game/feedback.ts): the scrub, the stored answer, the bar and the
 // statements' text. The actions are in ./player.ask.test.ts, bootstrap's read in ./bootstrap.test.ts.
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ASK_MAX_LEN } from "../../src/shared/api.ts";
 
 const db = vi.hoisted(() => vi.fn());
@@ -149,7 +149,11 @@ describe("the bar and the statements", () => {
     expect(askable(undefined)).toBe(false);
   });
 
-  it("takes the arm from the public id only", () => {
+  it("gives everyone the shipped wording, and with none set takes the arm from the public id only", () => {
+    const shipped = ASK.wording;
+    expect([askArm("00000000-0000-4000-8000-000001000000"), askArm("pub-1")]).toEqual(["d", "d"]);
+    onTestFinished(() => void (ASK.wording = shipped));
+    ASK.wording = null;
     expect(askArm("00000000-0000-4000-8000-000003000000")).toBe("d");
     expect(askArm("00000000-0000-4000-8000-00000e000000")).toBe("c");
     expect(askArm("pub-1")).toBeNull();

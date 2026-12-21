@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASK_ARMS, ASK_CHIPS, ASK_MAX_LEN } from "../../shared/api.ts";
 import {
   ASK_C_MIN,
+  ASK_BREAK_MS,
   ASK_CARD_MS,
   ASK_CHIP_COPY,
   ASK_CHIP_ORDER,
@@ -87,7 +88,7 @@ describe("the Ask's copy", () => {
   });
 
   it("pins the times and the counter", () => {
-    expect([ASK_SESSION_MIN_MS, ASK_SESSION_FINDS, ASK_IDLE_MS, ASK_CARD_MS]).toEqual([180_000, 2, 6_000, 45_000]);
+    expect([ASK_SESSION_MIN_MS, ASK_SESSION_FINDS, ASK_IDLE_MS, ASK_BREAK_MS, ASK_CARD_MS]).toEqual([180_000, 2, 20_000, 1_500, 45_000]);
     expect([ASK_COUNT_FROM, ASK_MAX_LEN]).toEqual([900, 1000]);
   });
 });

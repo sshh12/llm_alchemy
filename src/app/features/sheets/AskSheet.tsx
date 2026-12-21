@@ -5,7 +5,7 @@
 // unsent (No thanks, Escape, a swipe, the overlay) is a dismiss, and final. The text is sent once,
 // to the server, and is kept nowhere on this device.
 import { useState } from "react";
-import { ASK_COUNT_FROM, ASK_HINT, ASK_MAX_LEN, ASK_NO_THANKS, ASK_REASSURE, ASK_SEND, ASK_CHIP_COPY, ASK_CHIP_FOLLOW, askWords } from "../../lib/ask.ts";
+import { ASK_COUNT_FROM, ASK_DONE, ASK_HINT, ASK_MAX_LEN, ASK_NO_THANKS, ASK_REASSURE, ASK_SEND, ASK_VOTED, ASK_CHIP_COPY, ASK_CHIP_FOLLOW, askWords } from "../../lib/ask.ts";
 import { dismissAsk, sendAsk, useAsk } from "../../state/ask.ts";
 import { Sheet } from "./Sheet.tsx";
 
@@ -13,6 +13,7 @@ export default function AskSheet({ open }: { open: boolean }) {
   const arm = useAsk((s) => s.arm);
   const found = useAsk((s) => s.found);
   const chip = useAsk((s) => s.chip);
+  const vote = useAsk((s) => s.vote);
   const sending = useAsk((s) => s.sending);
   const failed = useAsk((s) => s.failed);
   const [text, setText] = useState("");
@@ -27,7 +28,7 @@ export default function AskSheet({ open }: { open: boolean }) {
   if (!arm) return null;
   const words = askWords(arm, found);
   const follow = chip ? ASK_CHIP_FOLLOW[chip] : null;
-  const canSend = !sending && (chip !== null || text.trim() !== "");
+  const canSend = !sending && ((chip !== null && vote === null) || text.trim() !== "");
   const send = () => {
     if (canSend) void sendAsk(text);
   };
@@ -52,6 +53,11 @@ export default function AskSheet({ open }: { open: boolean }) {
             <span className="inline-block rounded-full border px-2.5 py-0.5 text-[13px] font-semibold text-ink-muted" style={{ borderColor: "var(--border)" }} data-testid="ask-follow-chip">
               {ASK_CHIP_COPY[chip]}
             </span>
+            {vote === "stored" && (
+              <span className="ml-2 text-[13px] font-semibold text-success" role="status" data-testid="ask-voted">
+                {ASK_VOTED}
+              </span>
+            )}
             <p className="mt-1 text-[16px] font-semibold text-ink" id="ask-follow">
               {follow.question}
             </p>
@@ -87,7 +93,7 @@ export default function AskSheet({ open }: { open: boolean }) {
         )}
         <div className="mt-4 flex gap-3">
           <button type="button" className="btn btn-quiet flex-1" data-testid="ask-no-thanks" onClick={() => dismissAsk("write")}>
-            {ASK_NO_THANKS}
+            {vote === "stored" ? ASK_DONE : ASK_NO_THANKS}
           </button>
           <button type="submit" className="btn btn-primary flex-1" data-testid="ask-send" disabled={!canSend}>
             {sending ? "Sending…" : ASK_SEND}

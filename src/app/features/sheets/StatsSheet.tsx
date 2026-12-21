@@ -2,6 +2,7 @@
 // many elements the whole world has found, and your lab key (shown only on a tap).
 import { useMemo } from "react";
 import { formatCount, formatGoal, nextMilestone } from "../../lib/format.ts";
+import { secretsFound } from "../../lib/secrets.ts";
 import { useGame } from "../../state/game.ts";
 import { openDetails, openSheet } from "../../state/ui.ts";
 import { Tile } from "../../components/Tile.tsx";
@@ -35,6 +36,9 @@ export default function StatsSheet({ open }: { open: boolean }) {
       .sort((a, b) => Date.parse(b[1].discoveredAt) - Date.parse(a[1].discoveredAt))
       .map(([id]) => els[id]!);
   }, [owned]);
+  const made = useGame((s) => s.made);
+  const copies = useMemo(() => Object.entries(made).reduce((n, [id, c]) => (owned[id]?.first ? n + c : n), 0), [made, owned]);
+  const found = open ? secretsFound().length : 0;
 
   return (
     <Sheet open={open} onOpenChange={(o) => !o && openSheet(null)} title="Your stats" description="Your elements, world firsts and challenge record." testId="stats-sheet">
@@ -50,12 +54,24 @@ export default function StatsSheet({ open }: { open: boolean }) {
       <p className="mt-1 text-[13px] text-ink-muted">
         Found by all alchemists: <span className="font-semibold text-ink">{formatCount(stats.known)} elements</span>
       </p>
+      {found > 0 && (
+        <p className="mt-1 text-[13px] text-ink-muted" data-testid="stat-secrets">
+          Lab secrets found: <span className="font-semibold text-ink">{formatCount(found)}</span>
+        </p>
+      )}
       <div className="mt-4">
         <LabKeyCard />
       </div>
 
       <h3 className="section-title mb-1 mt-6">World firsts</h3>
-      <p className="mb-3 text-[13px] text-ink-muted">Elements nobody had ever made before you.</p>
+      <p className="mb-3 text-[13px] text-ink-muted">Elements nobody had ever made before you.
+        {copies > 0 && (
+          <span data-testid="stat-made">
+            {" "}
+            Others have made them <span className="font-semibold text-ink">{formatCount(copies)}</span> {copies === 1 ? "time" : "times"} since.
+          </span>
+        )}
+      </p>
       {firsts.length === 0 ? (
         <p className="rounded-[18px] border border-dashed border-[var(--border-strong)] px-4 py-5 text-center text-[14px] text-ink-muted">
           None yet. Mix something unusual: the first person to create an element gets the gold seal.

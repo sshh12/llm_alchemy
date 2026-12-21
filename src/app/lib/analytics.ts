@@ -64,7 +64,15 @@ type EventName =
   // writing sheet opened from "Tell us") | chip (the sheet opened from a chip; chip = 0-3) | sent
   // (an answer was stored; chip = 0-3 when it had one, len_band = ASK_LEN_BANDS) | dismiss |
   // timeout, with arm (a-d) and device (deviceClass()). Never the text.
-  | "feedback";
+  | "feedback"
+  // A lab secret played (lib/secrets.ts): effect, fresh (first time on this browser) and then
+  // found = how many this browser has found. Never the element's name.
+  | "lab_secret"
+  // "Others made yours" (lib/made.ts): action = shown (the day's line) | open (it was tapped),
+  // with n = how many others made it.
+  | "made_news"
+  // The world-first card closed: secs = whole seconds it was open.
+  | "first_card_closed";
 
 export type EventParams = Record<string, string | number | boolean>;
 

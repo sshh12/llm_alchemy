@@ -61,6 +61,10 @@ export const ASK_THANKS = "Got it, thank you! We read every idea.";
 export const ASK_SEND_FAILED = "Couldn't send. Try again?";
 export const ASK_TELL = "Tell us";
 export const ASK_NO_THANKS = "No thanks";
+/** The same button once the tapped chip is stored: there is nothing left to refuse. */
+export const ASK_DONE = "Done";
+/** Beside the chip once its tap is stored. */
+export const ASK_VOTED = "Got it, thanks! Want to say more?";
 export const ASK_SEND = "Send";
 export const ASK_CLOSE = "Close";
 
@@ -88,8 +92,13 @@ export const ASK_COUNT_FROM = 900;
 export const ASK_SESSION_MIN_MS = 180_000;
 /** Not before this many new discoveries on this page load. */
 export const ASK_SESSION_FINDS = 2;
-/** The calm spell after the last combine, press or key before the card opens. */
-export const ASK_IDLE_MS = 6_000;
+/**
+ * The calm spell after the last combine, press or key before the card opens (6 s until 12-21: that
+ * is a pause between two mixes, and two in three cards then timed out under a child still playing).
+ */
+export const ASK_IDLE_MS = 20_000;
+/** The shorter spell at a natural break: a card or sheet just closed, or the workbench cleared. */
+export const ASK_BREAK_MS = 1_500;
 /** The card closes itself after this long, only while untouched (25 s until 12-20: half the cards timed out). */
 export const ASK_CARD_MS = 45_000;
 

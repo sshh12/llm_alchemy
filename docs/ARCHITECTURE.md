@@ -233,7 +233,7 @@ or that has failed, is rescued by one call to another model (`ask` in `server/ai
   answers in about 1.5 s. A failure of that one call is the combine's failure.
 - **At most four calls per combine**: the first, its fallback, the corrective retry, its
   fallback. A second ask (below) adds its own question.
-- **The avoid-list draw** (a per-call experiment, **shipped switched off**, December 2026:
+- **The avoid-list draw** (a per-call experiment, December 2026; **settled off on 2026-12-21**:
   `AVOID_DRAW = { enabled: false, share: 0.5 }` in `server/game/arm.ts`; the read and the
   decision are in `.analytics/CHECKIN.md`). Its registered gate is that answers on the avoid
   list (the correction kind `subset_collision`, counted from the same deploy) are 20% or more of
@@ -1822,11 +1822,12 @@ arm gets nothing.
 
 One question, once per player, ever: "what would make this game better?", asked only of proven
 repeat players, in a calm moment right after a new discovery. It is an idea and growth source
-(what would make the best players play more, and show the game to others), and a test of four
-wordings. Its answers are stored for the owner to read and are never shown to anyone, never
+(what would make the best players play more, and show the game to others). It began as a test of four
+wordings, withdrawn on 2026-12-21: `ASK.wording` (d) now gives everyone the same one, and the draw
+by digit below runs only while it is null. Its answers are stored for the owner to read and are never shown to anyone, never
 sent to GA and never to a model (no new OpenAI spend).
 
-- **Arms.** `ASK = { enabled: true, digit: 29 }` in `server/game/arm.ts` (the sixth hex digit of
+- **Arms.** `ASK = { enabled: true, digit: 29, wording: "d" }` in `server/game/arm.ts` (the sixth hex digit of
   the last group: apart from 28, 30, 31 and 33, the hyphens, the version digit 14 and the
   variant digit 19). The arm is `variantOf(publicId, 29, ASK_ARMS)`: the digit's value mod 4,
   so 0,4,8,c → a; 1,5,9,d → b; 2,6,a,e → c; 3,7,b,f → d. Every arm is asked; only the wording
@@ -1839,8 +1840,9 @@ sent to GA and never to a model (no new OpenAI spend).
   challenges", "Play with friends", "Show off my finds", "Something else"), the hint, the
   reassurance and the thanks are the same in every arm. A chip opens the box empty under its
   own follow-up question (`ASK_CHIP_FOLLOW`: "make" asks what the player tried to make that did
-  not work, "friends" how they would play together), so a tap leads to the idea behind it; a
-  chip alone still sends. From 2026-12-21; before it the chip pre-filled its label, which the
+  not work, "friends" how they would play together), so a tap leads to the idea behind it. The
+  tap is an answer by itself, sent at once (`ask-sent` with the chip); words sent after it are
+  added to the same row, once, and not counted as another answer. From 2026-12-21; before it the chip pre-filled its label, which the
   server still strips.
 - **Who** (the server decides, `askFor` on bootstrap): 40 or more discoveries beyond the
   starters (any source), 3 or more days in `player_days`, 30 or more active minutes in all
@@ -1857,7 +1859,8 @@ sent to GA and never to a model (no new OpenAI spend).
   the Ask (`due`) only when bootstrap sent `ask`, it is not the player's first local day, the page
   has been open 3 minutes (`performance.now()`), this load made 2 new discoveries, this browser
   has not shown it to the player, and Keep's dock has not opened on this load. Arming opens
-  nothing. The watcher (`startAskWatch`, from `AskDock`) waits for 6 s of calm: every combine,
+  nothing. The watcher (`startAskWatch`, from `AskDock`) waits for 20 s of calm, or 1.5 s at a
+  natural break (a card or sheet just closed, the board cleared; the next press ends it): every combine,
   press, key, drag, store change and page show restarts it, and it opens only with no
   celebration, sheet, welcome sheet, quick actions, toast, drag, pending tile, Keep dock or jar
   popover (`useUi.jarPop`, set by `NightJar.tsx`), and the page in view. `due` lives in memory
@@ -1878,7 +1881,7 @@ sent to GA and never to a model (no new OpenAI spend).
   most 1,000 characters, a counter from 900), "Only the people who make the game read this.",
   Send and No thanks. It never closes by itself. Send is `ask-sent`, then the toast "Got it, thank
   you! We read every idea."; a failure keeps the text and says "Couldn't send. Try again?".
-  Closing it unsent (No thanks, Escape, a swipe, the overlay) is `ask-dismiss` write. Every
+  Closing it with nothing stored (No thanks, Escape, a swipe, the overlay) is `ask-dismiss` write. Every
   dismiss is final: nothing asks again. Reset progress does not clear the row.
 - **Actions** (`POST /api/player`, limit `ask.player` 6 a day for the three together, 404 while
   off in code, while `ask:off` is set, for a player who may not be asked, and once answered):
@@ -1908,16 +1911,7 @@ sent to GA and never to a model (no new OpenAI spend).
 - **Counting.** Daily stats `ask:shown|sent|text|dismissed|timeout:<arm>` and
   `ask:chip:<chip>`. GA `feedback` (see "Analytics"). The check-in's Ask line and
   `npm run feedback` (see "Analytics").
-- **The decision** (on the table, by its stored arm, never on GA): wait for 150 shown in every
-  arm. Primary: the useful-answer rate, text answers of 15 or more characters per shown. A
-  winner beats arm a with Wilson 95% intervals that do not overlap (or a two-proportion test at
-  p < 0.05) and no worse blind usefulness tags (`npm run feedback -- --blind`: actionable,
-  vague, junk, plus "share" for ideas about showing, racing or inviting others). Secondary: any
-  answer, the open rate, the median length, dismiss and timeout rates, the chips. If d is within
-  about 5 points of the leader, prefer d: the goal is growth. Read c as count and praise
-  together. Guardrail: the 7-day return of asked players per arm must not trail arm a (a later
-  read). Known bias: only power players are asked, so this says what would bring them more,
-  not why others leave.
+- **No wording decision:** withdrawn with the test; the answers are read weekly.
 - **Review cadence:** weekly, `npm run feedback -- --since <the last review's day>`.
 - **The switch, without a deploy:** off is
   `UPSERT INTO alchemy.meta (key, value) VALUES ('ask:off','true')`; back on is
@@ -1934,6 +1928,36 @@ sent to GA and never to a model (no new OpenAI spend).
   `AskDock.tsx`, `AskSheet.tsx`, `styles/ask.css`, the GA event, `ia:ask`, the fake's modes,
   the check-in block and `scripts/analytics/feedback.ts`. The table stays until its rows are
   no longer wanted.
+
+## Lab secrets (`src/app/lib/secrets.ts`)
+
+Hidden easter eggs, meant to travel by word of mouth. One rule: when every ingredient of a mix is the
+same element and that element has a secret, the workbench plays a short show (`SECRET_MS`, 3 to 6 s).
+The mix answers exactly as it always does. For everyone; the game never lists them.
+
+- **Which.** `LIST` maps 13 effects to 300+ element names (by `nameKey`); today's challenge targets
+  always have one (their own emoji rains if the list has nothing). The starters and a few popular
+  doubles are left out on purpose, the latter as the yardstick for the read in the check-in playbook.
+- **When.** `succeedMerge` calls `secretAfterMix` (`state/secret.ts`), which waits for any celebration
+  card to close. `SecretLayer` marks the canvas `data-secret`, gives each tile its way to the middle
+  (`--sx`, `--sy`, `--sr`) and draws the tint and emoji; `styles/secrets.css` does the rest with
+  `translate`, `rotate` and `scale` on `.ct .tile`, never `transform` (the springs' and hover's), so
+  positions, hit areas and saved boards never change. A tile being dragged, mixed or removed is left
+  alone. No sound, no flashing, no press taken. Reduced motion: a still tint and the note only.
+- **Found** secrets are remembered per browser (`ia:secrets`): the first time shows a note with the
+  count, and Stats shows it. GA `lab_secret` (effect, fresh, found), never the element's name.
+- **Off without a deploy:** meta row `secrets:off` (bootstrap then sends `noSecrets`).
+
+## Others made yours (`server/game/made.ts`)
+
+How many other players have made an element this player was first in the world to make. A number only:
+never who. `first_makers` (migration 0019) has one row per element, counted up after a combine adds
+someone else's first to a library (`noteMade`, not awaited, never throws); `scripts/backfill-makers.ts`
+sets the counts from `discoveries`. Bootstrap sends `made` (`madeFor`: the player's 1,000 most made);
+the client (`src/app/lib/made.ts`) tells one line a local day, about the first that gained the most
+since the last line, and shows the count in the element's menu, a total in Stats, and a promise on the
+gold card (not on a computer that will forget the child). GA `made_news` (shown, open; n). Known: a
+forgotten or reset player who makes it again counts again.
 
 ## Analytics
 
@@ -2395,6 +2419,8 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   Jar.", with no button. Where that save line is due there is no jar and no line about it:
   the jar is not shown on a computer that forgets a lab that is not saved (see "The Night
   Jar"). A goal that the jar's own new elements reach gets its toast after the last of them.
+- **The card's first 0.7 s** (`GRACE_MS` in `CelebrationCard.tsx`) ignore presses, which were meant for the
+  board; Escape always closes. Focus starts on "Keep playing", never Share. GA `first_card_closed` (secs).
 - **World-firsts** (`chooseCelebration`, `features/workbench/celebrate.ts`). A fixed rule: the
   full-screen "First discovery" card for the tab's first world-first of each local day (sessionStorage
   `ia:wfSeen`), for notable names and for epic and legendary finds; an inline gold `first` toast

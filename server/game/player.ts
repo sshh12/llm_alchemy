@@ -247,14 +247,16 @@ export async function playerAction(req: Request, context: Context): Promise<Resp
     }
     case "ask-sent": {
       // The answer: text (scrubbed before it is stored, server/game/feedback.ts scrubFeedback)
-      // and/or a chip. Stored once, on the row "ask-shown" wrote; never shown to anyone.
+      // and/or a chip. Stored once, on the row "ask-shown" wrote; never shown to anyone. The
+      // client sends a tapped chip at once and any words after it as a second "ask-sent", which
+      // adds to that answer and is not counted as another.
       if (!body.chip && !body.text?.trim()) throw errors.badRequest("Write an idea or pick one.");
       const player = await requireAskPlayer(req);
       const sent = await recordAnswer(player.id, body.chip, body.text);
       await Promise.all([
-        bumpStat(`ask:sent:${sent.arm}`),
+        ...(sent.added ? [] : [bumpStat(`ask:sent:${sent.arm}`)]),
         ...(sent.text ? [bumpStat(`ask:text:${sent.arm}`)] : []),
-        ...(body.chip ? [bumpStat(`ask:chip:${body.chip}`)] : []),
+        ...(body.chip && !sent.added ? [bumpStat(`ask:chip:${body.chip}`)] : []),
       ]);
       return json({ ok: true, action: "ask-sent" } satisfies PlayerResponse);
     }

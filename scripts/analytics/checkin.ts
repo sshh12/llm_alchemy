@@ -402,11 +402,12 @@ export const KEEP_DOOR_FROM: string | null = "2026-12-19";
  * The first read only (the premise test of 2026-12-18): how many Chromebook new players reach the
  * card's moment, the 15th discovery by combining on day 0, in each arm, and the keep:* counters.
  * Ctrl + D presses per card are read after `cardsRead` cards: go at `ctrlDGoPct`%, stop under
- * `ctrlDStopPct`%. Home devices: installs per 100 install offers by 01-03, go at `installGoPct`,
+ * `ctrlDStopPct`%, and stop early once `earlyCards` cards have `earlyPresses` presses or fewer (a
+ * true 5% gives that few of 200 about 3 times in 100). Home devices: installs per 100 install offers by 01-03, go at `installGoPct`,
  * stop under `installStopPct`. The later reads ('kept' entries as a share of the arm's return
  * days, the outcome in the 02-27 slot) come later, with their own lines.
  */
-const KEEP_PLAN = { cardFound: 15, cardsRead: 1000, ctrlDGoPct: 15, ctrlDStopPct: 5, installGoPct: 8, installStopPct: 3 } as const;
+const KEEP_PLAN = { cardFound: 15, earlyCards: 200, earlyPresses: 4, cardsRead: 1000, ctrlDGoPct: 15, ctrlDStopPct: 5, installGoPct: 8, installStopPct: 3 } as const;
 const KEEP_ARM = armSql(KEEP_DOOR.digit);
 
 /**
@@ -425,27 +426,26 @@ export const variantSql = (digit: number, arms: readonly string[]): string =>
  * 2026-12-20 on the assumption that it lands then: if the deploy is later, move it to the
  * deploy's local day. Null while it has never run.
  */
-// 2026-12-21: chips ask a follow-up and the card waits 45 s (from 25); 12-20's 23 shown are read apart.
-export const ASK_FROM: string | null = "2026-12-21";
+// 2026-12-22: one wording, a tapped chip is stored at once, and it asks at a natural break; the
+// 12-20 and 12-21 cards are read apart.
+export const ASK_FROM: string | null = "2026-12-22";
 /**
- * The Ask's read: the arms' counters since ASK_FROM, and who is over the bar now. The decision
- * waits for `shownPerArm` shown in every arm and is made on the table feedback by
- * `npm run feedback` (scripts/analytics/feedback.ts), never on these counters: the useful-answer
- * rate (text of `usefulLen` characters or more per shown), Wilson intervals that do not overlap.
+ * The Ask's read: the counters by wording since ASK_FROM, and who is over the bar now. The
+ * four-wording test was withdrawn on 2026-12-21 (it could not have finished); one wording runs
+ * (ASK.wording) and the answers themselves are read with `npm run feedback`.
  */
-const ASK_PLAN = { shownPerArm: 150, usefulLen: 15 } as const;
 const ASK_ARM = variantSql(ASK.digit, ASK_ARMS);
 
 /**
  * The avoid-list draw (AVOID_DRAW in server/game/arm.ts), drawn per model call: ship it to every
  * call only if the corrective retries per first question fall by `shipDropPct`% or more,
- * relative, in treatment (and the names read in the log are no worse). Its gate was that answers
- * on the avoid list are `gatePct`% or more of llm:corrected on a break day: the subset_collision
- * share of the latest UTC day is printed beside it, with what it means while the draw is off
- * (it ships off). It changes both arms of the Night Jar alike, so it is settled (off, or on for
+ * relative, in treatment (and the names read in the log are no worse). Settled on `settled`: off,
+ * because it nearly doubled the share of brand-new elements (server/game/arm.ts); the page says so
+ * and never advises switching it on. The subset_collision share of the latest UTC day's
+ * corrections is printed beside it. It changes both arms of the Night Jar alike, so it is settled (off, or on for
  * every call) by `settleBy`: a "!" from then on while it still runs as a draw.
  */
-const AVOID_PLAN = { shipDropPct: 20, gatePct: 20, settleBy: "2027-01-03" } as const;
+const AVOID_PLAN = { shipDropPct: 20, settled: "2026-12-21", settleBy: "2027-01-03" } as const;
 
 /**
  * The proof-of-work draw (POW_DRAW in server/pow.ts), drawn per challenge: 12 against 16 bits,
@@ -1792,7 +1792,7 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
      * The Ask (ASK in server/game/arm.ts). `arms`: by arm, the daily stats ask:* added up since
      * `from` (ASK_FROM): shown, sent, text (an answer with text, not only a chip), dismissed,
      * timeout; `answer_pct` = text per shown; `eligible`, the real players over the bar now, and
-     * `asked`, those of them with a row already. `enough`: every arm has plan.shownPerArm shown.
+     * `asked`, those of them with a row already.
      * `unread`: why its query failed. Null while ASK_FROM is. Never any text.
      */
     ask: raw.ask
@@ -1801,9 +1801,7 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
           from: raw.ask.from,
           unread: "error" in raw.ask ? raw.ask.error : null,
           arms: askArms,
-          enough: askArms.every((a) => a.shown >= ASK_PLAN.shownPerArm),
           bar: ASK_MIN,
-          plan: ASK_PLAN,
         }
       : null,
     notes,
@@ -2117,29 +2115,22 @@ function avoidDrawLines(c: Checkin): string[] {
   const [a, b] = [e.control, e.treatment];
   const k = e.kinds;
   const settle = md(e.plan.settleBy);
-  // Off, before the settling day: whether the gate says to switch it on.
-  const gate =
-    k === null || e.enabled || c.local_days_through >= e.plan.settleBy || k.subset_collision_pct === null
-      ? ""
-      : k.subset_collision_pct >= e.plan.gatePct
-        ? ` Gate met: switch the draw on (AVOID_DRAW.enabled in server/game/arm.ts) and settle it by ${settle}.`
-        : " Gate not met: leave the draw off.";
   const kinds = k
     ? [
         `  Why answers were corrected, UTC ${md(k.day)}: ${k.by_kind.map((x) => `${x.kind} ${int(x.n)}`).join(", ")}, of ${int(k.corrected)}; ` +
-          `subset_collision ${share(k.subset_collision_pct)} (the draw's gate is ${e.plan.gatePct}%).${gate}`,
+          `subset_collision ${share(k.subset_collision_pct)}.`,
       ]
     : [];
   // Still a draw once its settling day is over: both arms of the jar's January cohort would mix two prompts.
   const unsettled = e.enabled && c.local_days_through >= e.plan.settleBy ? [`  ! Still drawn after ${settle}: switch it off, or ship it to every call, before 01-04.`] : [];
   if (a.first + b.first === 0) {
     if (k === null) return [];
-    return [`Avoid-list draw (per model call): ${e.enabled ? "no first question counted yet" : "switched off (AVOID_DRAW.enabled in server/game/arm.ts)"}.`, ...kinds, ...unsettled];
+    return [`Avoid-list draw (per model call): ${e.enabled ? "no first question counted yet" : `settled ${md(e.plan.settled)}: off for every call, leave it off`}.`, ...kinds, ...unsettled];
   }
   const change = e.corrected_change_pct === null ? "" : ` (treatment ${e.corrected_change_pct < 0 ? "" : "+"}${e.corrected_change_pct.toFixed(1)}% relative; ship at -${e.plan.shipDropPct}% or better, names no worse)`;
   return [
     `Avoid-list draw (per model call): first questions ${int(a.first)} control, ${int(b.first)} treatment; corrective retries ${num1(a.corrected_pct)} and ${num1(b.corrected_pct)} per 100${change}; ` +
-      `fizzles ${int(a.fizzle)} and ${int(b.fizzle)}.${e.enabled ? "" : " It is switched off now (AVOID_DRAW.enabled in server/game/arm.ts)."}`,
+      `fizzles ${int(a.fizzle)} and ${int(b.fizzle)}.${e.enabled ? "" : ` Settled ${md(e.plan.settled)}: off for every call, leave it off.`}`,
     ...kinds,
     ...unsettled,
   ];
@@ -2175,7 +2166,7 @@ function keepLines(c: Checkin): string[] {
   return [
     `Experiment: keep (digit ${KEEP_DOOR.digit}), since ${md(e.from)}: Chromebook new players who reached ${p.cardFound} discoveries on day 0, ` +
       `${int(a.reached)} of ${int(a.players)} control and ${int(b.reached)} of ${int(b.players)} treatment.${e.enabled ? "" : " It is switched off now (KEEP_DOOR.enabled in server/game/arm.ts)."}`,
-    `  Cards ${int(n.card)}, Ctrl + D on ${int(n.ctrl_d)} (${share(n.ctrl_d_pct)}; after ${int(p.cardsRead)} cards go at ${p.ctrlDGoPct}%, stop under ${p.ctrlDStopPct}%); ` +
+    `  Cards ${int(n.card)}, Ctrl + D on ${int(n.ctrl_d)} (${share(n.ctrl_d_pct)}; after ${int(p.cardsRead)} cards go at ${p.ctrlDGoPct}%, stop under ${p.ctrlDStopPct}%; stop early at ${int(p.earlyCards)} cards with ${p.earlyPresses} presses or fewer${n.card >= p.earlyCards && n.card < p.cardsRead && n.ctrl_d <= p.earlyPresses ? ": MET, take the card out" : ""}); ` +
       `install offers ${int(n.offer)}, installed ${int(n.installed)} (${num1(n.installed_pct)} per 100; go at ${p.installGoPct}, stop under ${p.installStopPct}); 'kept' loads ${int(n.kept)}.`,
   ];
 }
@@ -2184,14 +2175,14 @@ function keepLines(c: Checkin): string[] {
 function askLines(c: Checkin): string[] {
   const e = c.ask;
   if (e === null) return ASK_FROM === null && ASK.enabled ? ["Experiment: the Ask is switched on, but ASK_FROM in scripts/analytics/checkin.ts is not set."] : [];
-  const p = e.plan;
   const arms = e.arms
+    .filter((a) => ASK.wording === null || a.arm === ASK.wording || a.shown > 0)
     .map((a) => `${a.arm} ${int(a.shown)} shown, ${int(a.sent)} sent (${int(a.text)} with text, ${share(a.answer_pct)}), ${int(a.dismissed)} closed, ${int(a.timeout)} timed out`)
     .join("; ");
-  const now = e.unread === null ? `Real players over the bar now (${e.bar.discoveries}+ discoveries, ${e.bar.days}+ days, ${e.bar.activeSecs / 60}+ active minutes): ${e.arms.map((a) => `${a.arm} ${int(a.eligible)} (${int(a.asked)} asked)`).join(", ")}` : `Who is over the bar is not yet readable (${e.unread})`;
+  const now = e.unread === null ? `Real players over the bar now (${e.bar.discoveries}+ discoveries, ${e.bar.days}+ days, ${e.bar.activeSecs / 60}+ active minutes): ${int(sum(e.arms.map((a) => a.eligible)))} (${int(sum(e.arms.map((a) => a.asked)))} asked)` : `Who is over the bar is not yet readable (${e.unread})`;
   return [
-    `Experiment: the Ask (digit ${ASK.digit}, four wordings), since ${md(e.from)}: ${arms}.${e.enabled ? "" : " It is switched off now (ASK.enabled in server/game/arm.ts)."}`,
-    `  ${e.enough ? `${p.shownPerArm}+ shown in every arm: read the answers` : `Waiting for ${p.shownPerArm} shown in every arm before the answers are read`} (npm run feedback: text of ${p.usefulLen}+ characters per shown, by arm). ${now}.`,
+    `The Ask (${ASK.wording === null ? `four wordings by digit ${ASK.digit}` : `wording ${ASK.wording} for everyone since 12-21`}), since ${md(e.from)}: ${arms}.${e.enabled ? "" : " It is switched off now (ASK.enabled in server/game/arm.ts)."}`,
+    `  Not a test: read the answers each Sunday (npm run feedback). A tapped chip counts as sent. ${now}.`,
   ];
 }
 

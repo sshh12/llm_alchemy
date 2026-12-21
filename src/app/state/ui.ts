@@ -22,13 +22,16 @@ export interface Toast {
   id: number;
   /**
    * new: a discovery (element chip). first: a world-first shown inline instead of the full card
-   * (gold chip). milestone: a library goal reached. undo: the bottom snackbar.
+   * (gold chip). made: others have made the player's world first (gold chip, lib/made.ts).
+   * milestone: a library goal reached. undo: the bottom snackbar.
    */
-  kind: "new" | "first" | "milestone" | "info" | "error" | "undo";
+  kind: "new" | "first" | "made" | "milestone" | "info" | "error" | "undo";
   text: string;
   /** Element chip shown in the toast (tappable → details). */
   elementId?: ElementId;
   notable?: boolean;
+  /** made: how many others have made it. */
+  makers?: number;
   action?: ToastAction;
   /** Auto-dismiss after this many ms. */
   duration: number;

@@ -9,7 +9,7 @@ const m = vi.hoisted(() => ({ playerAction: vi.fn() }));
 vi.mock("../lib/api.ts", async (orig) => ({ ...(await orig<typeof import("../lib/api.ts")>()), playerAction: m.playerAction }));
 
 const { ApiFailure } = await import("../lib/api.ts");
-const { ASK_CARD_MS, ASK_IDLE_MS, ASK_SESSION_MIN_MS, ASK_THANKS, askShownHere, markAskShown } = await import("../lib/ask.ts");
+const { ASK_BREAK_MS, ASK_CARD_MS, ASK_IDLE_MS, ASK_SESSION_MIN_MS, ASK_THANKS, askShownHere, markAskShown } = await import("../lib/ask.ts");
 const { useCanvas } = await import("./canvas.ts");
 const { useGame } = await import("./game.ts");
 const { useKeep } = await import("./keep.ts");
@@ -145,7 +145,7 @@ describe("arming after discoveries", () => {
 describe("the calm moment", () => {
   beforeEach(() => startAskWatch(useDragFake));
 
-  it("asks the server only after 6 s of calm, then shows the card", async () => {
+  it("asks the server only after the whole calm spell, then shows the card", async () => {
     discover();
     await vi.advanceTimersByTimeAsync(ASK_IDLE_MS - 1);
     expect(m.playerAction).not.toHaveBeenCalled();
@@ -155,19 +155,20 @@ describe("the calm moment", () => {
     expect(askShownHere(PLAYER_ID)).toBe(true);
   });
 
-  const busy: [string, () => void, () => void][] = [
-    ["a combine on its way", () => useCanvas.setState({ tiles: [{ uid: "t1", pending: { inputs: [] } } as never] }), () => useCanvas.setState({ tiles: [] })],
+  /** The last field: its end is a natural break, so the shorter spell follows. */
+  const busy: [string, () => void, () => void, boolean?][] = [
+    ["a combine on its way", () => useCanvas.setState({ tiles: [{ uid: "t1", pending: { inputs: [] } } as never] }), () => useCanvas.setState({ tiles: [{ uid: "t2" } as never] })],
     ["a drag", () => useDragFake.setState({ source: "library" }), () => useDragFake.setState({ source: null })],
-    ["a celebration", () => useUi.setState({ celebrations: [{ kind: "challenge", tiers: ["easy"] }] }), () => useUi.setState({ celebrations: [] })],
-    ["an open sheet", () => useUi.setState({ sheet: "stats" }), () => useUi.setState({ sheet: null })],
+    ["a celebration", () => useUi.setState({ celebrations: [{ kind: "challenge", tiers: ["easy"] }] }), () => useUi.setState({ celebrations: [] }), true],
+    ["an open sheet", () => useUi.setState({ sheet: "stats" }), () => useUi.setState({ sheet: null }), true],
     ["a toast", () => useUi.setState({ toasts: [{ id: 1, kind: "new", text: "Mud", duration: 1 }] }), () => useUi.setState({ toasts: [] })],
     ["the jar's popover", () => useUi.setState({ jarPop: true }), () => useUi.setState({ jarPop: false })],
     ["the welcome sheet", () => useUi.setState({ onboarding: true }), () => useUi.setState({ onboarding: false })],
     ["Keep's dock", () => useKeep.setState({ open: "offer" }), () => useKeep.setState({ open: null })],
     ["a hidden page", () => void (doc.visibilityState = "hidden"), () => ((doc.visibilityState = "visible"), fire("visibilitychange"))],
   ];
-  for (const [what, start, stop] of busy) {
-    it(`waits while ${what} is going on, then for 6 s more`, async () => {
+  for (const [what, start, stop, isBreak] of busy) {
+    it(`waits while ${what} is going on, then for the ${isBreak ? "short" : "whole"} spell more`, async () => {
       discover();
       await vi.advanceTimersByTimeAsync(ASK_IDLE_MS - 1_000);
       start();
@@ -175,14 +176,28 @@ describe("the calm moment", () => {
       expect(m.playerAction, what).not.toHaveBeenCalled();
       expect(askCalm()).toBe(false);
       stop();
-      await vi.advanceTimersByTimeAsync(ASK_IDLE_MS - 1);
+      await vi.advanceTimersByTimeAsync((isBreak ? ASK_BREAK_MS : ASK_IDLE_MS) - 1);
       expect(m.playerAction, what).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(useAsk.getState().open, what).toBe("card");
     });
   }
 
-  it("a press or a key starts the 6 s again", async () => {
+  it("clearing the board is a natural break, until the next press", async () => {
+    useCanvas.setState({ tiles: [{ uid: "t1" } as never] });
+    discover();
+    useCanvas.setState({ tiles: [] });
+    await vi.advanceTimersByTimeAsync(ASK_BREAK_MS - 1);
+    fire("pointerdown"); // on to the next thing: the whole spell again
+    await vi.advanceTimersByTimeAsync(ASK_IDLE_MS - 1);
+    expect(m.playerAction).not.toHaveBeenCalled();
+    useCanvas.setState({ tiles: [{ uid: "t2" } as never] });
+    useCanvas.setState({ tiles: [] });
+    await vi.advanceTimersByTimeAsync(ASK_BREAK_MS);
+    expect(useAsk.getState().open).toBe("card");
+  });
+
+  it("a press or a key starts the calm spell again", async () => {
     discover();
     await vi.advanceTimersByTimeAsync(ASK_IDLE_MS - 1);
     fire("pointerdown");
@@ -340,7 +355,7 @@ describe("the card", () => {
 });
 
 describe("the writing sheet", () => {
-  it("a chip opens the sheet with that chip; it never closes by itself", async () => {
+  it("a chip opens the sheet and is stored at the tap; the sheet never closes by itself", async () => {
     await openCard();
     openAskWrite("friends");
     expect(useAsk.getState()).toMatchObject({ open: "write", chip: "friends" });
@@ -348,7 +363,75 @@ describe("the writing sheet", () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(useAsk.getState().open).toBe("write");
     expect(useUi.getState().sheet).toBe("ask");
-    expect(actions()).toEqual([]);
+    expect(actions()).toEqual([{ action: "ask-sent", clientDate: localDay(), chip: "friends" }]);
+    expect(useAsk.getState().vote).toBe("stored");
+    // Closed without a word: the tap was the answer, so no dismiss anywhere.
+    useUi.setState({ sheet: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions()).toHaveLength(1);
+    expect(feedback().map((p) => p.action)).toEqual(["chip"]);
+  });
+
+  it("a tap that could not be stored: Send sends the chip again, and a sheet closed on it is a dismiss", async () => {
+    await openCard();
+    m.playerAction.mockRejectedValueOnce(new ApiFailure("network", "offline"));
+    openAskWrite("make");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useAsk.getState().vote).toBeNull();
+    expect(await sendAsk("")).toBe(true);
+    expect(actions().map((a) => a.action)).toEqual(["ask-sent", "ask-sent"]);
+
+    await vi.advanceTimersByTimeAsync(10_000); // the thanks goes (its end would restart the calm)
+    resetAskForTests();
+    useUi.setState({ sheet: null });
+    window.localStorage.clear();
+    startAskWatch(useDragFake);
+    await openCard();
+    let fail: (e: unknown) => void = () => {};
+    m.playerAction.mockImplementationOnce(() => new Promise((_r, rej) => (fail = rej)));
+    openAskWrite("make");
+    dismissAsk("write"); // before the tap was answered
+    expect(actions().map((a) => a.action)).toEqual(["ask-sent"]);
+    fail(new ApiFailure("network", "offline"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actions().map((a) => a.action)).toEqual(["ask-sent", "ask-dismiss"]);
+  });
+
+  it("the chip and the words both on their way: one stored is an answer, both failed is one dismiss", async () => {
+    for (const wordsStored of [true, false]) {
+      resetAskForTests();
+      useUi.setState({ sheet: null, toasts: [] });
+      window.localStorage.clear();
+      startAskWatch(useDragFake);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await openCard();
+      const settle: { ok: (v: unknown) => void; fail: (e: unknown) => void }[] = [];
+      const later = () => new Promise((ok, fail) => settle.push({ ok, fail }));
+      m.playerAction.mockImplementationOnce(later).mockImplementationOnce(later);
+      openAskWrite("make");
+      const sending = sendAsk("a dragon");
+      if (!wordsStored) dismissAsk("write");
+      if (wordsStored) settle[1]!.ok({ ok: true, action: "ask-sent" });
+      else settle[1]!.fail(new ApiFailure("network", "offline"));
+      expect(await sending).toBe(wordsStored);
+      settle[0]!.fail(new ApiFailure("network", "offline"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(actions().map((a) => a.action)).toEqual(wordsStored ? ["ask-sent", "ask-sent"] : ["ask-sent", "ask-sent", "ask-dismiss"]);
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+  });
+
+  it("words that fail after the chip is stored, with the sheet closed, are not a dismiss", async () => {
+    await openCard();
+    openAskWrite("make");
+    await vi.advanceTimersByTimeAsync(0);
+    let fail: (e: unknown) => void = () => {};
+    m.playerAction.mockImplementationOnce(() => new Promise((_r, rej) => (fail = rej)));
+    const sending = sendAsk("a dragon");
+    dismissAsk("write");
+    fail(new ApiFailure("network", "offline"));
+    expect(await sending).toBe(false);
+    expect(actions().map((a) => a.action)).toEqual(["ask-sent", "ask-sent"]);
   });
 
   it("Send stores the answer, closes with the thanks, and GA gets its length band, never the text", async () => {
@@ -357,7 +440,10 @@ describe("the writing sheet", () => {
     openAskWrite("friends");
     const text = "Play with friends: a race mode where we both get the same elements";
     expect(await sendAsk(text)).toBe(true);
-    expect(actions()).toEqual([{ action: "ask-sent", clientDate: localDay(), chip: "friends", text }]);
+    expect(actions()).toEqual([
+      { action: "ask-sent", clientDate: localDay(), chip: "friends" }, // the tap
+      { action: "ask-sent", clientDate: localDay(), chip: "friends", text },
+    ]);
     expect(useAsk.getState().open).toBeNull();
     expect(useUi.getState().sheet).toBeNull();
     expect(useUi.getState().toasts.map((t) => t.text)).toEqual([ASK_THANKS]);
@@ -411,7 +497,7 @@ describe("the writing sheet", () => {
     expect(actions().map((a) => a.action)).toEqual(["ask-sent"]);
   });
 
-  it("refuses an empty Send with no chip; a chip alone is enough", async () => {
+  it("refuses an empty Send, with no chip or with one already stored", async () => {
     await openCard();
     openAskWrite();
     expect(await sendAsk("   ")).toBe(false);
@@ -422,9 +508,8 @@ describe("the writing sheet", () => {
     window.localStorage.clear();
     await openCard();
     openAskWrite("make");
-    expect(await sendAsk("More things to make: ")).toBe(true);
-    expect(actions()).toEqual([{ action: "ask-sent", clientDate: localDay(), chip: "make", text: "More things to make: " }]);
-    expect(feedback().at(-1)).toMatchObject({ action: "sent", len_band: "0", chip: 0 });
+    expect(await sendAsk("  ")).toBe(false);
+    expect(actions()).toEqual([{ action: "ask-sent", clientDate: localDay(), chip: "make" }]);
   });
 
   it("closing it unsent (No thanks, Escape, a swipe, the overlay, another sheet) is a dismiss: write", async () => {

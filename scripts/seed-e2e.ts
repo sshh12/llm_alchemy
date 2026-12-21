@@ -37,7 +37,7 @@ const FIXTURES = path.join(REPO_ROOT, "e2e", "fixtures.json");
 // Wiping meta also removes a 'jar:off' row a test left behind, so every run starts with the jar on.
 // place_edges and place_nets too (the place ledger, migration 0016), with their meta rows.
 // feedback too (the Ask, migration 0018): the rows of wiped players, and so their answers.
-const TABLES = ["feedback", "place_edges", "place_nets", "jars", "forgetful_nets", "player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
+const TABLES = ["first_makers", "feedback", "place_edges", "place_nets", "jars", "forgetful_nets", "player_days", "discoveries", "challenge_completions", "challenges", "recipes", "legacy_element_map", "elements", "players", "counters", "meta"];
 
 // ---------------------------------------------------------------- the world
 

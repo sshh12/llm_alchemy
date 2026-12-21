@@ -6,7 +6,8 @@
 //      ASK_SESSION_FINDS new discoveries, this browser has not shown it to the player, and Keep's
 //      dock has not opened on this load. Arming never opens anything.
 //   2. THE CALM MOMENT. The watcher (startAskWatch, from features/shell/AskDock.tsx) waits for
-//      ASK_IDLE_MS with no combine, press, key, drag, toast, celebration, sheet, quick actions,
+//      ASK_IDLE_MS (ASK_BREAK_MS at a natural break: a card or sheet just closed, or the board
+//      cleared) with no combine, press, key, drag, toast, celebration, sheet, quick actions,
 //      welcome sheet, Keep dock or jar popover, with the page in view. Anything busy restarts the
 //      wait. `due` lives only in memory: a reload starts over.
 //   3. THE ROW FIRST. "ask-shown" writes the player's one row on the server before anything is
@@ -20,8 +21,8 @@
 //      the card is first seen with the page visible, and starts over when a hidden page comes
 //      back. Close: dismiss.
 //   5. THE SHEET (features/sheets/AskSheet.tsx): the box, the hint, Send and "No thanks". It never
-//      closes by itself. Send stores the answer ("ask-sent"); closing it unsent is a dismiss
-//      (how: write). Either is final.
+//      closes by itself. A chip that opened it is an answer already, sent at the tap; Send adds
+//      the words ("ask-sent" again). Closing it with nothing stored is a dismiss (how: write).
 // GA gets the moments (`feedback`), the arm, the chip's index and the answer's length band:
 // never the text.
 import { create, type StoreApi } from "zustand";
@@ -30,6 +31,7 @@ import { localDay } from "../../shared/dates.ts";
 import { deviceClass, track, type EventParams } from "../lib/analytics.ts";
 import { ApiFailure, playerAction } from "../lib/api.ts";
 import {
+  ASK_BREAK_MS,
   ASK_CARD_MS,
   ASK_CHIP_ORDER,
   ASK_IDLE_MS,
@@ -59,13 +61,15 @@ export interface AskState {
   found: number;
   /** The chip the sheet was opened with, if any. */
   chip: AskChip | null;
+  /** The tapped chip as an answer: on its way, stored, or (null) no chip or its sending failed. */
+  vote: "sending" | "stored" | null;
   /** An answer is on its way. */
   sending: boolean;
   /** The last Send failed: the sheet says so and keeps the text. */
   failed: string | null;
 }
 
-const CLOSED = { open: null, chip: null, sending: false, failed: null } as const;
+const CLOSED = { open: null, chip: null, vote: null, sending: false, failed: null } as const;
 
 export const useAsk = create<AskState>(() => ({ due: false, arm: null, found: 0, ...CLOSED }));
 
@@ -129,11 +133,20 @@ export function askCalm(): boolean {
   );
 }
 
+/** A natural break: the player just finished something and has not started the next thing. */
+let atBreak = false;
+
 /** Something happened: the calm spell starts again (only while there is something to wait for). */
 export function poke(): void {
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = null;
-  if ((useAsk.getState().due || granted) && !asking) idleTimer = setTimeout(onIdle, ASK_IDLE_MS);
+  if ((useAsk.getState().due || granted) && !asking) idleTimer = setTimeout(onIdle, atBreak ? ASK_BREAK_MS : ASK_IDLE_MS);
+}
+
+/** A press or key: whatever break there was is over. */
+function pressed(): void {
+  atBreak = false;
+  poke();
 }
 
 function onIdle(): void {
@@ -177,6 +190,7 @@ function showCard(): void {
   granted = false;
   seen = false;
   touched = false;
+  answered = false;
   useAsk.setState({ ...CLOSED, open: "card", arm: useGame.getState().ask ?? useAsk.getState().arm, found: discoveries(useGame.getState()) });
 }
 
@@ -224,7 +238,35 @@ export function openAskWrite(chip?: AskChip): void {
   touchAsk();
   useAsk.setState({ open: "write", chip: chip ?? null, failed: null });
   openSheet("ask");
+  if (chip) void sendVote(chip);
   track("feedback", { action: chip ? "chip" : "open", ...base(), ...(chip ? { chip: chipIndex(chip) } : {}) });
+}
+
+/** "ask-sent" requests on their way for this card (the tapped chip's and the words'). */
+let sendingNow = 0;
+/** The server has an answer for this card, or takes none any more (404): closing is no dismiss. */
+let answered = false;
+
+/** An "ask-sent" came back. The sheet was closed meanwhile and nothing was stored: that close is a dismiss. */
+function sentBack(stored: boolean): void {
+  sendingNow--;
+  if (stored) answered = true;
+  if (sendingNow === 0 && !answered && useAsk.getState().open !== "write") dismissed("write");
+}
+
+/** The tapped chip is stored as the answer, whatever happens in the sheet. */
+async function sendVote(chip: AskChip): Promise<void> {
+  useAsk.setState({ vote: "sending" });
+  sendingNow++;
+  let stored = true;
+  try {
+    await playerAction({ action: "ask-sent", clientDate: localDay(), chip });
+  } catch (e) {
+    // 404: the words got there first, or nothing is asked any more. Either way nothing to retry.
+    stored = e instanceof ApiFailure && e.status === 404;
+  }
+  if (useAsk.getState().open === "write") useAsk.setState({ vote: stored ? "stored" : null });
+  sentBack(stored);
 }
 
 /**
@@ -237,8 +279,9 @@ export async function sendAsk(text: string): Promise<boolean> {
   const st = useAsk.getState();
   if (st.open !== "write" || st.sending) return false;
   const typed = text.slice(0, ASK_MAX_LEN);
-  if (!st.chip && !typed.trim()) return false;
+  if ((!st.chip || st.vote !== null) && !typed.trim()) return false;
   useAsk.setState({ sending: true, failed: null });
+  sendingNow++;
   try {
     await playerAction({
       action: "ask-sent",
@@ -247,19 +290,16 @@ export async function sendAsk(text: string): Promise<boolean> {
       ...(st.chip ? { chip: st.chip } : {}),
     });
   } catch (e) {
+    sentBack(e instanceof ApiFailure && e.status === 404);
     if (e instanceof ApiFailure && e.status === 404) {
       closeWrite();
       return false;
     }
-    if (useAsk.getState().open !== "write") {
-      // The sheet was closed while the answer was on its way (dismissAsk left the outcome to
-      // it): with nothing left to retry, the row records the close (best-effort).
-      dismissed("write");
-      return false;
-    }
+    if (useAsk.getState().open !== "write") return false; // closed meanwhile: sentBack settled it
     useAsk.setState({ sending: false, failed: ASK_SEND_FAILED });
     return false;
   }
+  sentBack(true);
   const own = ownText(typed, st.chip);
   track("feedback", { action: "sent", ...base(), len_band: lenBand(own.length), ...(st.chip ? { chip: chipIndex(st.chip) } : {}) });
   closeWrite();
@@ -276,14 +316,14 @@ function closeWrite(): void {
  * Closed without an answer: the card's Close ("close"), its own timeout ("timeout"), or the
  * sheet closed unsent ("write": No thanks, Escape, a swipe or the overlay). Final: nothing asks
  * again. While an answer is on its way the sheet just closes and the answer decides: stored,
- * refused (404), or failed, when sendAsk sends this dismiss itself.
+ * refused (404), or failed, when sentBack sends this dismiss.
  */
 export function dismissAsk(how: AskDismiss): void {
   const st = useAsk.getState();
   if (!st.open) return;
   touchAsk();
   closeWrite();
-  if (st.sending) return;
+  if (sendingNow > 0 || answered) return;
   dismissed(how);
 }
 
@@ -305,23 +345,27 @@ export function startAskWatch(dragStore: DragStore): () => void {
   drag = dragStore;
   if (stopWatch) return stopWatch;
   const subs = [
-    useUi.subscribe((ui) => {
+    useUi.subscribe((ui, was) => {
+      if ((was.celebrations.length > 0 && ui.celebrations.length === 0) || (was.sheet !== null && ui.sheet === null)) atBreak = true;
       if (useAsk.getState().open === "write" && ui.sheet !== "ask") dismissAsk("write");
       poke();
     }),
     dragStore.subscribe(poke),
-    useCanvas.subscribe(poke),
+    useCanvas.subscribe((c, was) => {
+      if (was.tiles.length > 0 && c.tiles.length === 0) atBreak = true;
+      poke();
+    }),
     useKeep.subscribe(poke),
   ];
   const doc = typeof document === "undefined" ? null : document;
-  doc?.addEventListener("pointerdown", poke, true);
-  doc?.addEventListener("keydown", poke, true);
+  doc?.addEventListener("pointerdown", pressed, true);
+  doc?.addEventListener("keydown", pressed, true);
   doc?.addEventListener("visibilitychange", poke);
   doc?.addEventListener("visibilitychange", cardVisibility);
   stopWatch = () => {
     for (const off of subs) off();
-    doc?.removeEventListener("pointerdown", poke, true);
-    doc?.removeEventListener("keydown", poke, true);
+    doc?.removeEventListener("pointerdown", pressed, true);
+    doc?.removeEventListener("keydown", pressed, true);
     doc?.removeEventListener("visibilitychange", poke);
     doc?.removeEventListener("visibilitychange", cardVisibility);
     if (idleTimer) clearTimeout(idleTimer);
@@ -336,6 +380,9 @@ export function resetAskForTests(): void {
   stopWatch?.();
   stopCardTimer();
   touched = false;
+  atBreak = false;
+  sendingNow = 0;
+  answered = false;
   finds = 0;
   granted = false;
   done = false;

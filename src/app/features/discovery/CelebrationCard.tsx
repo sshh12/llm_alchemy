@@ -2,8 +2,10 @@
 // leaf, share) and challenge completion (tier colors, streak). Cards queue; any tap
 // outside the buttons dismisses.
 import { Dialog } from "radix-ui";
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useRef, useState, type CSSProperties } from "react";
 import { RARITY_LABEL } from "../../../shared/rarity.ts";
+import { track } from "../../lib/analytics.ts";
+import { MADE_PROMISE } from "../../lib/made.ts";
 import { formatDay } from "../../lib/format.ts";
 import { shareElement } from "../../lib/share.ts";
 import { useGame } from "../../state/game.ts";
@@ -42,6 +44,7 @@ const beat = (ms: number) => ({ "--d": `${ms}ms` }) as CSSProperties;
 function FirstCard({ c }: { c: Extract<Celebration, { kind: "first" }> }) {
   const el = useGame((s) => s.elements[c.elementId]);
   const [sharing, setSharing] = useState(false);
+  const forgets = useGame((s) => s.saveLab.forgets && !s.saveLab.saved);
   if (!el) return null;
   const recipe = recipeLabel(c.ingredients);
   const share = async () => {
@@ -92,12 +95,18 @@ function FirstCard({ c }: { c: Extract<Celebration, { kind: "first" }> }) {
           {el.description}
         </p>
       )}
+      {/* "Others made yours" (lib/made.ts). Not where the computer will have forgotten this child. */}
+      {!forgets && (
+        <p className="reveal relative mt-3 text-[13px] font-medium text-ink-muted" style={beat(360)} data-testid="made-promise">
+          {MADE_PROMISE}
+        </p>
+      )}
       <div className="reveal relative mt-6 flex gap-2.5" style={beat(380)}>
         <button type="button" className="btn btn-quiet flex-1" disabled={sharing} onClick={() => void share()}>
           <ShareIcon size={18} /> {sharing ? "Preparing…" : "Share"}
         </button>
         <Dialog.Close asChild>
-          <button type="button" className="btn btn-primary flex-1">
+          <button type="button" className="btn btn-primary flex-1" data-keep-playing="">
             Keep playing
           </button>
         </Dialog.Close>
@@ -147,7 +156,7 @@ function ChallengeCard({ c }: { c: Extract<Celebration, { kind: "challenge" }> }
         </p>
       )}
       <Dialog.Close asChild>
-        <button type="button" className="btn btn-primary reveal relative mt-6 w-full" style={beat(360)}>
+        <button type="button" className="btn btn-primary reveal relative mt-6 w-full" data-keep-playing="" style={beat(360)}>
           Keep playing
         </button>
       </Dialog.Close>
@@ -155,12 +164,22 @@ function ChallengeCard({ c }: { c: Extract<Celebration, { kind: "challenge" }> }
   );
 }
 
+/**
+ * A card opens in the middle of play, often under a finger already on its way down: presses this
+ * soon after it opens are taken for the board's and do nothing. Escape always closes.
+ */
+const GRACE_MS = 700;
+
 export default function CelebrationHost() {
   const current = useUi((s) => s.celebrations[0]);
   const [open, setOpen] = useState(true);
+  const openedAt = useRef(0);
   if (!current) return null;
+  const early = () => performance.now() - openedAt.current < GRACE_MS;
   // Close with the exit animation, then show the next queued card (never stacked).
   const dismiss = () => {
+    if (!open) return;
+    if (current.kind === "first") track("first_card_closed", { secs: Math.round((performance.now() - openedAt.current) / 1000) });
     setOpen(false);
     setTimeout(() => {
       nextCelebration();
@@ -179,6 +198,23 @@ export default function CelebrationHost() {
           className="card-dialog"
           data-testid={current.kind === "first" ? "discovery-card" : "challenge-complete"}
           data-tier={current.kind === "challenge" ? current.tiers[0] : undefined}
+          onOpenAutoFocus={(e) => {
+            openedAt.current = performance.now();
+            // "Keep playing", not Share (the first button): a key press meant for the board must
+            // not share anything.
+            const keep = (e.currentTarget as HTMLElement).querySelector<HTMLElement>("[data-keep-playing]");
+            if (!keep) return;
+            e.preventDefault();
+            keep.focus({ preventScroll: true });
+          }}
+          onInteractOutside={(e) => {
+            if (early()) e.preventDefault();
+          }}
+          onClickCapture={(e) => {
+            if (!early()) return;
+            e.preventDefault();
+            e.stopPropagation();
+          }}
           onClick={(e) => {
             // Dismiss on any tap that isn't on a control.
             if (!(e.target as HTMLElement).closest("button, a")) dismiss();

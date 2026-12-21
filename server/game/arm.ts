@@ -2,6 +2,8 @@
 // so the server and the check-in's SQL (scripts/analytics/checkin.ts) agree and nothing is stored.
 // Also the switch of the one per-call draw (AVOID_DRAW), whose arm is drawn for each model call.
 
+import type { AskArm } from "../../src/shared/api.ts";
+
 /**
  * "Never empty-handed" (server/game/combine.ts, neverEmpty): a never-tried mix that answers with
  * an element the player already owns is asked once more for a different one. Players are split by
@@ -90,8 +92,13 @@ export const NIGHT_JAR = { enabled: true, digit: 33 };
  * Switched on by the daily check-in of 2026-12-19 (Pacific): the gate was met on UTC 12-19, with
  * subset_collision 1,791 of 3,255 corrections (55.0%). Read on break days by 12-30; settled by
  * 01-03 (share 1 for every call, or enabled false).
+ *
+ * Settled 2026-12-21 (Pacific): off for every call. Retries fell 43% (bar 20%), but 12.3% of its
+ * new recipes made a brand-new element against 6.3% without it: about 2,500 more elements a
+ * school day, for which the art budget has no pictures. The names read was not clearly worse
+ * (22.0% with a fault against 16.0%, p 0.16). Not before 2027-02-12 again.
  */
-export const AVOID_DRAW = { enabled: true, share: 0.5 };
+export const AVOID_DRAW = { enabled: false, share: 0.5 };
 
 /**
  * "Keep" (server/game/keep.ts; the client's lib/keep.ts): a standing door back to the game.
@@ -119,7 +126,9 @@ export const KEEP_DOOR = { enabled: true, digit: 31 };
  * once per player, "what would make this game better?", in one of four wordings by the hex
  * digit at `digit` of the public id, mod 4 (ASK_ARMS in src/shared/api.ts: 0,4,8,c → a;
  * 1,5,9,d → b; 2,6,a,e → c; 3,7,b,f → d). Every arm is shown the question; only the wording
- * differs. Only proven repeat players are asked (ASK_MIN in ./feedback.ts). Digit 29, the
+ * differs. Since 2026-12-21 `wording` gives everyone one of them (d, the friend question): at
+ * about 15% answering, four arms could never be told apart. null brings the draw by digit back.
+ * Only proven repeat players are asked (ASK_MIN in ./feedback.ts). Digit 29, the
  * sixth of the last group: apart from the other experiments (28, 30, 31, 33), the hyphens, the
  * version digit (14) and the variant digit (19, only 8 to b in gen_random_uuid ids).
  *
@@ -130,7 +139,7 @@ export const KEEP_DOOR = { enabled: true, digit: 31 };
  * three ask-* actions, the client's ask files, the table feedback and the check-in block, in
  * one change.
  */
-export const ASK = { enabled: true, digit: 29 };
+export const ASK: { enabled: boolean; digit: number; wording: AskArm | null } = { enabled: true, digit: 29, wording: "d" };
 
 export type Arm = "control" | "treatment";
 

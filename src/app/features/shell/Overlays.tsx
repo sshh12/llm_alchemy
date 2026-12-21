@@ -3,6 +3,8 @@
 // animation can play; everything is prefetched once the game is idle (the Save card only
 // where it can open).
 import { lazy, Suspense, useEffect, useState } from "react";
+import { track } from "../../lib/analytics.ts";
+import { madeLine, madeNews, markMadeTold } from "../../lib/made.ts";
 import { welcomeBackText } from "../../lib/saveLab.ts";
 import { bootGame, saveActive, takeKeyWelcome, useGame } from "../../state/game.ts";
 import { openSheet, showToast, useUi, type SheetName } from "../../state/ui.ts";
@@ -111,6 +113,31 @@ function useKeyWelcome(): void {
   }, [ready]);
 }
 
+/** How long after the lab is ready the "others made yours" line waits, so the lab is seen first. */
+const MADE_DELAY_MS = 1_800;
+
+/** "Others made yours" (lib/made.ts): one line a local day, when there is something new to tell. */
+function useMadeNews(): void {
+  const ready = useGame((s) => s.status === "ready");
+  const made = useGame((s) => s.made);
+  useEffect(() => {
+    if (!ready) return;
+    const timer = setTimeout(() => {
+      const { player, day, elements, owned } = useGame.getState();
+      if (!player || useUi.getState().sheet !== null) return;
+      // Only what is in the library: a first lost to a reset (or a name since hidden) still has its count.
+      const here = Object.fromEntries(Object.entries(made).filter(([id]) => owned[id] && elements[id]));
+      const news = madeNews(player.id, here, day);
+      const el = news && elements[news.id];
+      if (!news || !el) return;
+      markMadeTold(player.id, made, day);
+      showToast({ kind: "made", text: madeLine(el.name, news.n), elementId: el.id, makers: news.n, duration: 9_000 });
+      track("made_news", { action: "shown", n: news.n });
+    }, MADE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [ready, made]);
+}
+
 function OfflineBanner() {
   const online = useOnline();
   if (online) return null;
@@ -200,6 +227,7 @@ function BootIntro() {
 export function Overlays() {
   useFirstRun();
   useKeyWelcome();
+  useMadeNews();
   const hasCelebration = useUi((s) => s.celebrations.length > 0);
   const hasDetails = useUi((s) => s.details !== null);
   const ready = useGame((s) => s.status === "ready");

@@ -9,6 +9,7 @@ import "./styles/save.css";
 import "./styles/jar.css";
 import "./styles/keep.css";
 import "./styles/ask.css";
+import "./styles/secrets.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";

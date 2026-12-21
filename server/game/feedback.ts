@@ -66,8 +66,11 @@ const STARTER_COUNT = 5;
 /** The answer to an ask-* action from a player who may not be asked, or is past it, or while it is off. */
 export const noAsk = (): ApiError => errors.notFound("Nothing to ask here.");
 
-/** The arm of a public id: the hex digit at ASK.digit, mod 4. Null for an id with no hex digit there. */
-export const askArm = (publicId: string): AskArm | null => variantOf(publicId, ASK.digit, ASK_ARMS);
+/**
+ * The wording a player gets: ASK.wording for everyone while it is set, else by the hex digit of
+ * the public id at ASK.digit, mod 4 (null for an id with no hex digit there).
+ */
+export const askArm = (publicId: string): AskArm | null => ASK.wording ?? variantOf(publicId, ASK.digit, ASK_ARMS);
 
 /** Whether the Ask is switched off, as a one-row table `o`. */
 const offSwitch = (): string => `(SELECT EXISTS (SELECT 1 FROM ${t("meta")} WHERE key = '${ASK_OFF_KEY}') AS off) o`;
@@ -284,9 +287,14 @@ export function answerBody(text: string | undefined, chip: AskChip | undefined):
 /**
  * "ask-sent": store the answer on the player's row, once, while it is still only shown and the
  * Ask is on. Returns the row's arm, or throws 404 (no row, already answered or dismissed, or
- * switched off).
+ * switched off). A tapped chip is an answer by itself, stored at the tap; words written after it
+ * are added to the row once, while it has none (`added`).
  */
-export async function recordAnswer(playerId: string, chip: AskChip | undefined, text: string | undefined): Promise<{ arm: AskArm; text: boolean }> {
+export async function recordAnswer(
+  playerId: string,
+  chip: AskChip | undefined,
+  text: string | undefined,
+): Promise<{ arm: AskArm; text: boolean; added: boolean }> {
   const a = answerBody(text, chip);
   const row = await q1<{ arm: AskArm }>(
     `UPDATE ${t("feedback")}
@@ -296,8 +304,18 @@ export async function recordAnswer(playerId: string, chip: AskChip | undefined, 
       RETURNING arm`,
     [playerId, chip ?? null, a.body, a.len, Math.min(a.scrubbed, 32_767), a.flagged],
   );
-  if (!row) throw noAsk();
-  return { arm: row.arm, text: a.body !== null };
+  if (row) return { arm: row.arm, text: a.body !== null, added: false };
+  if (a.body === null) throw noAsk();
+  const more = await q1<{ arm: AskArm }>(
+    `UPDATE ${t("feedback")}
+        SET body = $2, body_len = $3, scrubbed = $4, flagged = $5
+      WHERE player_id = $1::INT8 AND outcome = 'sent' AND body_len IS NULL AND chip IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM ${t("meta")} WHERE key = '${ASK_OFF_KEY}')
+      RETURNING arm`,
+    [playerId, a.body, a.len, Math.min(a.scrubbed, 32_767), a.flagged],
+  );
+  if (!more) throw noAsk();
+  return { arm: more.arm, text: true, added: true };
 }
 
 /**

@@ -90,6 +90,10 @@ export interface GameState {
    * refresh carries no `ask` and leaves it as it is.
    */
   ask: AskArm | null;
+  /** "Others made yours" (lib/made.ts): how many others have made each of the player's world firsts. */
+  made: Readonly<Record<ElementId, number>>;
+  /** The lab secrets (lib/secrets.ts) are on: unless the server says they are switched off. */
+  secrets: boolean;
 }
 
 const EMPTY_STATS: Stats = { known: 0, mine: 0, firsts: 0, challengesCompleted: 0, streak: { current: 0, best: 0 } };
@@ -112,6 +116,8 @@ export const useGame = create<GameState>(() => ({
   jar: null,
   keep: false,
   ask: null,
+  made: {},
+  secrets: true,
 }));
 
 const ART_RANK: Record<ElementDTO["art"], number> = { missing: 0, blocked: 1, ready: 2 };
@@ -345,6 +351,8 @@ function applyBootstrap(res: BootstrapResponse, legacy: LegacyState | null, day:
     jar,
     keep: res.keep === true,
     ask: res.ask?.arm ?? null,
+    made: res.made ?? {},
+    secrets: res.noSecrets !== true,
   });
   identify(res.player.id, { legacy: res.player.legacy });
   return legacyWelcome;
@@ -454,6 +462,8 @@ async function foldRefresh(): Promise<RefreshAdded | null> {
         saveLab: saveLabAtRefresh(cur.saveLab, res),
         jar,
         keep: res.keep === true,
+        made: res.made ?? {},
+        secrets: res.noSecrets !== true,
       };
     });
     return folded;

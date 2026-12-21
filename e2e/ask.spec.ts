@@ -6,7 +6,8 @@
 // load" from `performance.now()`: for calls from state/ask.ts only, the page's clock reads 185 s
 // later. Nothing else is moved: an installed Playwright clock, or a page-wide shift, starts the
 // animations' WAAPI exits ahead of the document timeline, so the undo snackbar never leaves and
-// covers the tiles on a phone. The 6 s of calm pass in real time. Google Analytics is not
+// covers the tiles on a phone. The calm passes in real time: each find here
+// ends with the board cleared or a card closed, a natural break, so ASK_BREAK_MS is enough. Google Analytics is not
 // loaded on localhost: a recording `gtag` stands in for it. One test runs against the real
 // server: a player under the bar is refused with 404 and never sees the card.
 import type { Page, Route } from "@playwright/test";
@@ -88,12 +89,12 @@ async function discover(game: Game, fx: Fixtures, results: string[]): Promise<vo
   }
 }
 
-/** Long enough for the card to have opened, had it been going to: the 6 s of calm and more. */
+/** Long enough for the card to have opened, had it been going to, after a natural break. */
 async function calm(page: Page): Promise<void> {
   await page.waitForTimeout(9_000);
 }
 
-/** The card opens once the board has been calm for 6 s (real time). */
+/** The card opens once the board has been calm (real time). */
 async function expectCard(page: Page): Promise<void> {
   await expect(dock(page)).toBeVisible({ timeout: 25_000 });
 }
@@ -118,6 +119,9 @@ test.describe("the Ask", () => {
     // The chip asks its follow-up above an empty box.
     await expect(box).toHaveValue("");
     await expect(page.getByTestId("ask-follow-chip")).toHaveText("Play with friends");
+    // The tap is the answer already: stored at once, and the sheet says so.
+    await expect(page.getByTestId("ask-voted")).toBeVisible();
+    expect(h.asks.at(-1)).toEqual({ action: "ask-sent", clientDate: expect.any(String), chip: "friends" });
     await expect(page.getByTestId("ask-follow")).toContainText("How would you play together?");
     await expect(box).toHaveAttribute("placeholder", "My friends and I would…");
     // The sheet never closes by itself (the card's 45 s is the card's only: state/ask.test.ts).
@@ -182,7 +186,7 @@ test.describe("the Ask", () => {
     expect(h.asks).toEqual([]);
   });
 
-  test("never during a celebration: it waits for the card to close, then 6 s of calm", async ({ page, game, fx }) => {
+  test("never during a celebration: it waits for the card to close, then a short calm", async ({ page, game, fx }) => {
     // A returning player whose second discovery completes today's challenge: its card stays open.
     const h = await harness(page, "a");
     await game.startFresh();
@@ -195,7 +199,7 @@ test.describe("the Ask", () => {
     await expect(game.challengeComplete).toBeVisible();
     await expect(dock(page)).toHaveCount(0);
     expect(h.asks).toEqual([]);
-    // Closed: 6 s of calm later, the card.
+    // Closed, a natural break: a moment later, the card.
     await page.keyboard.press("Escape");
     await expect(game.challengeComplete).toBeHidden();
     await expectCard(page);
