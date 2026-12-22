@@ -54,8 +54,8 @@ function allowedBits(): number[] {
  * draws `low` and solve only those: against such a client the gate is `low` bits, not env.powBits.
  * That is accepted on purpose. A coin fixed per network would put a whole class arriving together
  * in one arm and blur the test, and the creation limits (create.ip, create.ip.day, budget.players)
- * still hold whatever the bits; the draw is switched off (enabled: false) if new records per
- * network rise in the low arm.
+ * still hold whatever the bits; the draw is switched off (enabled: false) if the low arm brings
+ * in more duplicate records, by the query and the bar of its register entry (.analytics/CHECKIN.md).
  */
 export function issuePow(nowMs = Date.now(), high = randomInt(2) === 1): PowChallenge {
   const bits = powDrawActive() && !high ? POW_DRAW.low : env.powBits;

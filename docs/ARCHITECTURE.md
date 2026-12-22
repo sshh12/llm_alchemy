@@ -660,8 +660,13 @@ A failed call counts its `first` and no fizzle.
    back to its insert without the column on `undefined_column`, so apply 0017 before the
    deploy), and the daily stats `pow:issued:<bits>` and `pow:redeemed:<bits>` count browsers'
    challenges and solutions by difficulty (crawlers never solve and stay out). Activation and
-   return are compared by `pow_bits`, inside the arms of the other January tests; kill if the
-   gap's upper limit is under 1.5 points or new records per network rise in the 12-bit arm.
+   return can be compared by `pow_bits`, inside the arms of the other January tests. The rule
+   (amended 2026-12-22, before the first counted day): after 15 school days from 01-04, read Tue
+   01-26, 12 bits for everyone if the redeemed share at 12 minus that at 16 is 0 points or more
+   and the 12-bit arm brings in no more duplicate records (by a query that has the bar, in the
+   experiment register); otherwise 16 for everyone. The code changes after 02-12, because the
+   wait is part of the Night Jar's frozen day 0; more duplicates or a complaint end the draw at
+   once.
    The creation limits (`create.ip`, `create.ip.day`, `budget.players`) are the same for both.
    Asking for a challenge costs nothing, so a script can ask again until it draws 12 bits and
    solve only those: against such a client the gate is 12 bits while the draw runs. That is
@@ -1342,12 +1347,18 @@ button. `SAVE_LAB` in `server/game/arm.ts` is its switch and holds its digit.
   network-days, the share with a combining day after day 0 within 7 days, treatment minus
   control. It is decided on the records created 2027-01-04 to 2027-01-22 and read on Sat
   01-30: keep it on those networks at +8 points or more with 120 or more activated records in
-  each arm. Below +8 (amended 2026-12-19, before the January records): keep it as a small
+  each arm. Below +8 (amended 2026-12-19, before
+  the January records): keep it as a small
   feature on the flagged networks if the share of records holding a lab key is 10 points or
   more higher in treatment, with 100 or more records in each arm; otherwise remove it. With
-  fewer than 120 in an arm, run on to the hard stop, Fri 2027-02-26. If the Night Jar is
-  switched off at its futility read of 01-23, the 01-30 read uses only the records created
-  before that. The gap is read within each arm of the jar as well as pooled: in December 14 of
+  fewer than 120 in an arm, run on to the hard stop, Fri 2027-02-26. With the Night Jar (amended
+  2026-12-22, before the January records): if the gap that passes, of the later day or of the
+  key share, is under its bar within the jar's control arm, the arms stay on and it is decided
+  with the jar on Sat 02-27, on the first days 01-04 to 02-19, by the pooled gaps if the jar is
+  kept and by those within its control arm if it is removed. If the jar is off by the day of a
+  read, only its control arm decides, by the same rule and record counts; that arm never saw the
+  jar, so its later records count too. On 02-27 nothing waits any longer: too few records means
+  remove. The gap is read within each arm of the jar as well as pooled: in December 14 of
   the 15 returning treatment records were jar-treatment records too. The first week (live from local day 2026-12-15) reads only the mechanism, on Sat
   12-19: the share of treatment records that hold a lab key, against a bar of 30% (about 10%
   is expected in control).
@@ -1356,8 +1367,8 @@ button. `SAVE_LAB` in `server/game/arm.ts` is its switch and holds its digit.
   2026-12-15 to 2026-12-18: those were flagged on data from before the experiment and before
   the winter break. After a 16-day break an ordinary school that started in the last school
   week can pass the rule until its children come back, so a network first flagged in January
-  says less. The check-in's query has neither that filter nor the 01-04 to 01-22 window yet:
-  both are to be added to it before that read. And the cohort is every activated record
+  says less. The check-in's lines "Decision records" (`save_lab.decided`) are that read, with
+  only the first days whose 7 days are over. And the cohort is every activated record
   created on a flagged network and UTC day, which includes a few records created earlier that
   day than the first flagged creation there, who were never told.
 - **Switching it off** is `SAVE_LAB.enabled` in `server/game/arm.ts` (and the test that pins
@@ -1366,7 +1377,10 @@ button. `SAVE_LAB` in `server/game/arm.ts` is its switch and holds its digit.
   `scripts/analytics/checkin.ts` stays, so the check-in keeps its reads. **Removing it** is
   one change: the flag, the door, the pill, the card (with the goal tip and the welcome back
   toast), the rule (`forgetful.ts`), the table `forgetful_nets` with the index
-  `players_created_net_idx`, and the check-in block.
+  `players_created_net_idx`, and the check-in block. Not before the reads of Sat 2027-02-27:
+  the Night Jar's and Keep's leave the flagged network-days out by that table, so until then
+  remove only what players see (send no `saveLab` from `bootstrap.ts`) and keep the rule, its
+  notes and the table. The flag stops the notes too.
 - **Apply migration 0014 before the deploy.** Before it the rule's statement fails at once,
   because it names the index, and the answer is "does not forget"; the note of a network-day
   is skipped; and the check-in block reads "not yet readable". The first two are only logged:
@@ -1708,7 +1722,9 @@ shows), `JAR_GROWS` (3) and `jarReady(setDay, today)` (any later local day, with
   `jar_planted`, the dev fake's modes; the header
   of `lib/nightJar.ts` lists every place), `src/shared/jar.ts`, the table `jars`, the
   check-in block and the three places of the public pages (below). The rows of `discoveries`
-  with the source `'jar'` stay: they are elements in children's libraries.
+  with the source `'jar'` stay: they are elements in children's libraries. Before the reads of
+  Sat 2027-02-27 the digit and the check-in's split by it stay too: "Not saved" and "Keep" are
+  decided on it.
 - **Apply migration 0015 before the deploy.** Before it the bootstrap read fails and is
   logged, so no jar is offered and no page load fails; no page has a jar then, so the game
   makes no jar request; and the check-in block reads "not yet readable".
@@ -1799,14 +1815,21 @@ arm gets nothing.
   control arm, which never sees the card), after the response. Nothing about a player is
   stored beyond the entry value.
 - **Reading it.** The outcome is a later combining day within 7 days of day 0, by arm of digit
-  31, with the players created on flagged network-days left out of both arms; the check-in has
-  no read of it yet. Its keep line (from `KEEP_DOOR_FROM`, the deploy's local day) has the
-  first read: Chromebook new players in each arm who reached the card's moment (15
+  31, with the players created on flagged network-days left out of both arms. The check-in reads
+  it on the first days 2027-01-04 to 02-12 whose 7 days are over, whole and within each arm of
+  the Night Jar, and on every first day since it began; it is read on Sat 02-27. The block (from
+  `KEEP_DOOR_FROM`, the deploy's local day) starts with the first read: Chromebook new players
+  in each arm who reached the card's moment (15
   discoveries by combining on day 0), and the `keep:*` counters against the bars below. The
   mechanism bars (`RESULTS.md` of 2026-12-18): Ctrl + D presses per
   card after about 1,000 shows (go at 15%, stop under 5%); `kept` entries as a share of the
-  treatment arm's return days by day 10 (go at 10%, stop under 3% at day 14); icons per 100
-  toasts by 01-03 (go at 8, stop under 3). Harm stop: -5 points on 300 an arm. What cannot be
+  treatment arm's return days by day 10 (go at 10%, stop under 3% at day 14), counted from 01-04
+  as the later days of the Chromebook new players whose first load has the entry `kept`; icons
+  per 100 toasts by 01-03 (go at 8, stop under 3, in between the offer stays on until 02-27).
+  Harm stop, each Saturday: -5 points on 300 an arm, on those first days or on every one
+  since it began, the winter break's included. The
+  decisions are made on their dates, but the code changes after 02-12 (the Night Jar's frozen
+  first days), a harm stop or a complaint aside. What cannot be
   known before it ships: whether managed Chromebooks show the bookmarks bar.
 - **Switching it off** is `KEEP_DOOR.enabled` and the test that pins it in `arm.test.ts`: no
   query, no `keep` in any response, 404 for the action, so no page makes an offer.
@@ -2059,17 +2082,19 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   B) treatment, difference +d points (95% interval lo to hi).", the same later days within
   each arm of the Night Jar ("Within the jar's control arm: later day ..." and "Within the
   jar's treatment arm: ..."; the statement groups the records by both arms, and the pooled
-  numbers add them up), and the rule of the 01-30 read ("Rule on Sat 01-30: keep at +8 points
-  or more with 120+ records an arm; below +8, keep it as a small feature on flagged networks
-  if the key-share gap is +10 points or more with 100+ records an arm; otherwise remove it. If
-  the jar is switched off at its 01-23 read, use only the records created before that."). A
-  later day is a day with a combine among the 7 after day 0. A record has
+  numbers add them up), the same reads over the decision's records alone ("Decision records
+  (first days 01-04 to 01-22, networks flagged 12-15 to 12-18): ..." or "none yet", with the
+  records not followed for 7 days yet, then within each arm of the jar; from the day after 01-30
+  also "Late read", the first days to 02-19), and the rule of the 01-30 read (see the test's
+  record under "Not saved"). A later day is a day with a combine among the 7 after day 0. A
+  record has
   those 7 days to gain one, so the shares of recent records are still rising, in both arms
   alike. The interval is the normal approximation for two shares (`shareOfArm` into
   `armDifference`), left out until an arm has a share between 0 and 100%. After the first
-  week the bar reads "the first week's bar was 30% in treatment". The block reads every
-  record since `SAVE_LAB_FROM`: it does not yet pick out the January records that the
-  decision is on. Last comes the Night Jar (see "The Night Jar"): one line while
+  week the bar reads "the first week's bar was 30% in treatment". The first lines read every
+  record since `SAVE_LAB_FROM`; the statement also groups them by first day and by whether the
+  network was flagged 12-15 to 12-18, and the decision's lines are picked out of the same rows.
+  Last comes the Night Jar (see "The Night Jar"): one line while
   `NIGHT_JAR_FROM` is null or one of its three queries fails ("Experiment: night jar is not
   yet readable (<the error>)." until migration 0015 has made the table `jars`; its statements
   read `forgetful_nets` too; the rest of the page still prints), else a block under
@@ -2211,9 +2236,12 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   lines). Also from 2026-12-19, three short reads after the experiment blocks, each printed
   only once it has data: **Keep** (`keep`: from `KEEP_DOOR_FROM`, the Chromebook new players
   off flagged network-days who reached 15 discoveries by combining on day 0, by arm of digit
-  31, from `collectKeep`, a statement of its own; and the daily stats `keep:*` added up, with
-  Ctrl + D per 100 cards and installs per 100 install offers against their bars; the later
-  reads, the 'kept' share of return days and the outcome, are to come), the **avoid-list
+  31, from `collectKeep`, three statements of its own; the daily stats `keep:*` added up, with
+  Ctrl + D per 100 cards and installs per 100 install offers against their bars; the 'kept'
+  share of the treatment arm's return days from 01-04, `keep.returns`; and the outcome,
+  `keep.outcome`, on the followed first days 01-04 to 02-12, whole and within each arm of the
+  jar, then on every first day, with "!" on a harm stop, then the rule; a later statement that
+  fails takes only its own lines away), the **avoid-list
   draw** (`avoid_draw`: `llm:avoid:first|corrected|fizzle:<arm>` added up, corrective retries
   per 100 first questions by arm and treatment's change relative to control, against the ship
   bar of -20%; and `llm:corrected:<kind>` of the latest complete UTC day, with the
@@ -2223,7 +2251,7 @@ Two sources, used together. Neither may ever affect gameplay (failures are swall
   (`pow_draw`: `pow:issued|redeemed:<bits>` added up since their first UTC day as the funnel,
   the share redeemed at each difficulty and the fewest bits minus the most with a 95% interval;
   then `pow_draw.decision`, the same on the plan's days alone, the first 15 complete school
-  days from 01-04, so neither the winter break nor weekends dilute it; and the kill rule, which
+  days from 01-04, so neither the winter break nor weekends dilute it; and the rule, which
   reads the decision; new records per network in each arm are read by hand).
   After the page, the four place lines (see "The place ledger").
   `npm run analytics:pull` is the on-demand deep

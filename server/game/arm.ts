@@ -43,7 +43,9 @@ export const NEVER_EMPTY = { enabled: false, digit: 30 };
  * Switching it on or off is this flag, SAVE_LAB_FROM in scripts/analytics/checkin.ts (the first
  * local day that begins with it on) and the test that pins the shipped state in ./arm.test.ts.
  * Removing it means this flag, server/game/forgetful.ts, the client's save surfaces, the table
- * forgetful_nets and the check-in block, in one change.
+ * forgetful_nets and the check-in block, in one change. Before the reads of 2027-02-27 only the
+ * save surfaces: the Night Jar's and Keep's reads leave the flagged network-days out by that
+ * table, and this flag stops the notes that fill it.
  */
 export const SAVE_LAB = { enabled: true, digit: 28 };
 
@@ -60,7 +62,8 @@ export const SAVE_LAB = { enabled: true, digit: 28 };
  * in the meta table (any value) makes the server send no jar and refuse the jar actions, and
  * deleting the row brings it back (jars that were growing are kept). Removing it means this
  * flag, server/game/jar.ts, the two actions, the client's jar, the table jars and the check-in
- * block, in one change.
+ * block, in one change; but before the reads of 2027-02-27 keep the digit and the check-in's
+ * split by it, on which "Not saved" and "Keep" are decided, and give the digit to no other test.
  */
 export const NIGHT_JAR = { enabled: true, digit: 33 };
 
@@ -114,7 +117,8 @@ export const AVOID_DRAW = { enabled: false, share: 0.5 };
  * server sends no `keep` and refuses the "keep" counter action, so the client offers nothing.
  * The check-in's keep line (KEEP_DOOR_FROM in scripts/analytics/checkin.ts) reads the first
  * read: the Chromebook players of each arm who reach the card's moment, and the daily stats
- * "keep:*". Its outcome (a later combining day within 7 days) is to come.
+ * "keep:*"; then the 'kept' share of return days and its outcome (a later combining day within
+ * 7 days) with the harm stop.
  * Removing it means this flag, server/game/keep.ts, the "keep" action, the client's lib/keep.ts,
  * features/shell/KeepDock.tsx and styles/keep.css, in one change. The entry value 'kept' stays:
  * old rows of player_days carry it.

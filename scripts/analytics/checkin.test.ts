@@ -53,6 +53,7 @@ import {
   render,
   reportDays,
   SAVE_LAB_FROM,
+  type KeepCohortCell,
   type SaveLabArm,
   schoolDays,
   schoolDaysLeft,
@@ -1154,10 +1155,10 @@ describe("the queries", () => {
   it("read not saved in one statement: the records of flagged network-days by arm, and the flagged networks", async () => {
     const asked: { sql: string; params: unknown[] }[] = [];
     const rows = [
-      { networks: 5, arm: "control", jar: "control", records: 70, keyed: 7, opened: 1, later: 3 },
-      { networks: 5, arm: "control", jar: "treatment", records: 80, keyed: 8, opened: 1, later: 3 },
-      { networks: 5, arm: "treatment", jar: "control", records: 75, keyed: 26, opened: 10, later: 8 },
-      { networks: 5, arm: "treatment", jar: "treatment", records: 85, keyed: 30, opened: 10, later: 20 },
+      { networks: 5, arm: "control", jar: "control", day0: "2026-12-15", december: true, records: 70, keyed: 7, opened: 1, later: 3 },
+      { networks: 5, arm: "control", jar: "treatment", day0: "2026-12-15", december: true, records: 80, keyed: 8, opened: 1, later: 3 },
+      { networks: 5, arm: "treatment", jar: "control", day0: "2026-12-16", december: false, records: 75, keyed: 26, opened: 10, later: 8 },
+      { networks: 5, arm: "treatment", jar: "treatment", day0: "2026-12-16", december: true, records: 85, keyed: 30, opened: 10, later: 20 },
     ];
     const db = { query: async (sql: string, params: unknown[] = []) => (asked.push({ sql, params }), { rows: sql.includes(".forgetful_nets") ? rows : [] }) };
     const out = await collect(db as never, "alchemy", ["internal-id"], "2026-12-17", null, "2026-12-15", null);
@@ -1168,10 +1169,13 @@ describe("the queries", () => {
     expect(params).toEqual([["internal-id"], "2026-12-15", "2026-12-17"]);
     expect(out.saveLab).toEqual({ from: "2026-12-15", networks: 5, arms: rows.map(({ networks: _, ...arm }) => arm) });
     // Counts only: no player id, public id, IP hash or key. By arm, and by arm of the Night Jar.
-    expect(returned(sql)).toBe("n.networks::INT4 AS networks, a.arm, a.jar, a.records::INT4 AS records, a.keyed::INT4 AS keyed, a.opened::INT4 AS opened, a.later::INT4 AS later");
+    expect(returned(sql)).toBe("n.networks::INT4 AS networks, a.arm, a.jar, a.day0::STRING AS day0, a.december, a.records::INT4 AS records, a.keyed::INT4 AS keyed, a.opened::INT4 AS opened, a.later::INT4 AS later");
     expect(sql).toContain(`ELSE 'control' END AS arm, CASE WHEN substr(p.public_id::STRING, ${NIGHT_JAR.digit + 1}, 1) IN`);
     expect(sql).toMatch(/END AS jar, p\.lab_key IS NOT NULL AS keyed/);
-    expect(sql).toMatch(/FROM k GROUP BY 1, 2\s/);
+    expect(sql).toMatch(/FROM k GROUP BY 1, 2, 3, 4\s/);
+    expect(sql).toContain("SELECT c.arm, c.jar, c.day0, c.december, c.keyed, c.opened,"); // the arms are not swapped
+    // By first day, and whether the record's network was flagged in the December days: the decision's records.
+    expect(sql).toContain("EXISTS (SELECT 1 FROM alchemy.forgetful_nets e WHERE e.net = p.created_ip_hash AND e.day >= '2026-12-15'::DATE AND e.day <= '2026-12-18'::DATE) AS december");
     expect(returned(sql)).not.toMatch(identifier);
     // The records: created on a flagged network and UTC day, real and not legacy, with day 0 in
     // the span, a new player by the page's cohort rule, who combined on day 0.
@@ -1189,7 +1193,7 @@ describe("the queries", () => {
     expect(sql).toContain("SELECT count(DISTINCT net) AS networks FROM alchemy.forgetful_nets WHERE day >= $2::DATE");
     expect(sql.match(/count\(DISTINCT /g)).toHaveLength(1);
     expect(sql).not.toMatch(/percentile/);
-    expect(sql).toMatch(/FROM n LEFT JOIN a ON true ORDER BY 2, 3$/);
+    expect(sql).toMatch(/FROM n LEFT JOIN a ON true ORDER BY 2, 3, 4, 5$/);
     // The SQL splits players exactly as the server does (armOf): the same digit, the same odd values.
     const rule = /substr\(p\.public_id::STRING, (\d+), 1\) IN \(([^)]*)\) THEN 'treatment' ELSE 'control'/.exec(sql);
     expect(Number(rule?.[1])).toBe(SAVE_LAB.digit + 1); // substr counts from 1, and the arm of not saved comes first
@@ -1711,8 +1715,12 @@ describe("not saved", () => {
   const running = withArms(5, ...arms);
   const TITLE = "Experiment: not saved (computers that forget the player; decided on records of 01-04 to 01-22, read Sat 01-30; hard stop 2027-02-26)";
   /** The amended rule of the 01-30 read, the last line of the block. */
-  const RULE =
-    "Rule on Sat 01-30: keep at +8 points or more with 120+ records an arm; below +8, keep it as a small feature on flagged networks if the key-share gap is +10 points or more with 100+ records an arm; otherwise remove it. If the jar is switched off at its 01-23 read, use only the records created before that.";
+  const RULE = [
+    "Rule on Sat 01-30, on the decision records: with under 120 records in an arm decide nothing, run on to 02-26 and read the late read on Sat 02-27. " +
+      "Else keep at +8 points or more; below that, keep it as a small feature on flagged networks if the key-share gap is +10 points or more with 100+ records an arm; otherwise remove it.",
+    "With the jar: if the gap that passes is under its bar within the jar's control arm, decide both on Sat 02-27 (by the pooled gaps if the jar is kept, by those within its control arm if it is removed). " +
+      "If the jar is off by the day of a read, only its control arm decides, by the same rule and record counts. On Sat 02-27 nothing waits any longer: too few records means remove.",
+  ];
   /** The experiment's lines: from its title to the next blank line or the next experiment. */
   const block = (page: string[]) => {
     const from = page.findIndex((l) => l.startsWith("Experiment: not saved"));
@@ -1762,19 +1770,24 @@ describe("not saved", () => {
       later_difference: { diff: expect.closeTo(13.5, 6), low: expect.closeTo(6.808, 3), high: expect.closeTo(20.192, 3) },
       // The key-share gap of the small-feature branch: 35% against 10%.
       keyed_difference: { diff: expect.closeTo(25, 6), low: expect.closeTo(16.16, 1), high: expect.closeTo(33.84, 1) },
-      // These rows carry no arm of the jar.
+      // These rows carry no arm of the jar, and no first day.
       by_jar: null,
+      decided: null,
+      late: null,
       plan: {
         keyRead: "2026-12-19",
         keyBarPct: 30,
         decidedFrom: "2027-01-04",
         decidedTo: "2027-01-22",
+        flaggedFrom: "2026-12-15",
+        flaggedTo: "2026-12-18",
         read: "2027-01-30",
         keepPoints: 8,
         minRecords: 120,
         smallKeyPoints: 10,
         smallMinRecords: 100,
         hardStop: "2027-02-26",
+        lateRead: "2027-02-27",
       },
     });
     // An arm with no row has no records, and no share.
@@ -1795,14 +1808,14 @@ describe("not saved", () => {
       "Holding a lab key: 10.0% control, 35.0% treatment, gap +25.0 points (this week's bar: 30% in treatment).",
       "Opened again by key: 2 control, 20 treatment.",
       "Played on a later day within 7 days: 4.0% (6 of 150) control, 17.5% (28 of 160) treatment, difference +13.5 points (95% interval +6.8 to +20.2).",
-      RULE,
+      ...RULE,
     ]);
     // Its own block after the one line of never empty-handed, which has no start day here.
     const page = render(build(running, now, opts)).split("\n");
     const title = page.indexOf(TITLE);
     expect(page.slice(title - 3, title)).toEqual(["Your school today, last 7 days: none yet.", "Experiment: never empty-handed is built and switched off.", ""]);
     expect(page[title + 1]).toBe("  Since 12-15 on 5 flagged networks: 150 control and 160 treatment activated new records.");
-    expect(page.slice(title + 6)).toEqual(["", JAR_OFF]); // after the block, only the one line of the Night Jar
+    expect(page.slice(title + 7)).toEqual(["", JAR_OFF]); // after the block, only the one line of the Night Jar
     // Thousands get their comma, and a difference below zero its sign.
     const worse = withArms(1, { arm: "control", records: 1_200, keyed: 120, opened: 0, later: 120 }, { arm: "treatment", records: 1_000, keyed: 300, opened: 31, later: 50 });
     expect(blockOf(worse).slice(1)).toEqual([
@@ -1810,7 +1823,7 @@ describe("not saved", () => {
       "Holding a lab key: 10.0% control, 30.0% treatment, gap +20.0 points (this week's bar: 30% in treatment).",
       "Opened again by key: 0 control, 31 treatment.",
       "Played on a later day within 7 days: 10.0% (120 of 1,200) control, 5.0% (50 of 1,000) treatment, difference -5.0 points (95% interval -7.2 to -2.8).",
-      RULE,
+      ...RULE,
     ]);
   });
 
@@ -1862,13 +1875,87 @@ describe("not saved", () => {
       "Holding a lab key: 16.4% control, 36.5% treatment, gap +20.1 points (this week's bar: 30% in treatment).",
       "Opened again by key: 5 control, 15 treatment.",
       "Played on a later day within 7 days: 9.1% (5 of 55) control, 23.8% (15 of 63) treatment, difference +14.7 points (95% interval +1.6 to +27.8).",
-      "Within the jar's control arm: later day 8.0% (2 of 25) control, 4.2% (1 of 24) treatment, difference -3.8 points (95% interval -17.4 to +9.7).",
-      "Within the jar's treatment arm: later day 10.0% (3 of 30) control, 35.9% (14 of 39) treatment, difference +25.9 points (95% interval +7.1 to +44.7).",
-      RULE,
+      "Within the jar's control arm: holding a lab key 8.0% and 33.3%, difference +25.3 points (95% interval +3.2 to +47.4); later day 8.0% (2 of 25) control, 4.2% (1 of 24) treatment, difference -3.8 points (95% interval -17.4 to +9.7).",
+      "Within the jar's treatment arm: holding a lab key 23.3% and 38.5%, difference +15.1 points (95% interval -6.7 to +37.0); later day 10.0% (3 of 30) control, 35.9% (14 of 39) treatment, difference +25.9 points (95% interval +7.1 to +44.7).",
+      ...RULE,
     ]);
     // An arm of the jar with no record reads dashes and no difference.
     const half = withArms(1, { arm: "control", jar: "treatment", records: 4, keyed: 0, opened: 0, later: 1 }, { arm: "treatment", jar: "treatment", records: 5, keyed: 2, opened: 0, later: 2 });
-    expect(blockOf(half)[5]).toBe("Within the jar's control arm: later day - (0 of 0) control, - (0 of 0) treatment.");
+    expect(blockOf(half)[5]).toBe("Within the jar's control arm: holding a lab key - and -; later day - (0 of 0) control, - (0 of 0) treatment.");
+  });
+
+  describe("the decision's records: first days 01-04 to 01-22, networks flagged 12-15 to 12-18, 7 days over", () => {
+    /** One cell: `later` of `records` came back, `keyed` hold a key. */
+    const cell = (arm: string, jar: string, day0: string, december: boolean, records: number, later: number, keyed = 0): SaveLabArm => ({ arm, jar, day0, december, records, keyed, opened: 0, later });
+    const NAME = "(first days 01-04 to 01-22, networks flagged 12-15 to 12-18)";
+    const rows = [
+      // December: in the running lines, never in the decision.
+      cell("control", "control", "2026-12-15", true, 40, 4),
+      cell("treatment", "treatment", "2026-12-15", true, 40, 20),
+      // The window's two ends, in both arms and both arms of the jar.
+      cell("control", "control", "2027-01-04", true, 50, 5, 10),
+      cell("control", "treatment", "2027-01-22", true, 70, 7, 14),
+      cell("treatment", "control", "2027-01-04", true, 60, 9, 24),
+      cell("treatment", "treatment", "2027-01-22", true, 65, 26, 26),
+      // A network first flagged in January, the day before the window and the day after it.
+      cell("treatment", "control", "2027-01-11", false, 500, 500, 500),
+      cell("treatment", "control", "2027-01-03", true, 500, 500, 500),
+      cell("treatment", "control", "2027-01-23", true, 30, 30, 30),
+    ];
+
+    it("picks them out of the rows the running lines add up, and reads them within each arm of the jar", () => {
+      // Sat 01-30, the evening page (02:30 UTC Sunday): local days are complete through Fri 01-29, so 01-22 has its 7 days.
+      const evening = at("2027-01-31T02:30:00Z");
+      const c = build(withArms(5, ...rows), evening, opts).save_lab;
+      expect(c.treatment!.records).toBe(40 + 60 + 65 + 500 + 500 + 30); // the running lines keep every record
+      expect(c.decided).toMatchObject({
+        to: "2027-01-22",
+        pending: 0,
+        control: { records: 120, later: 12, later_pct: 10, keyed_pct: 20 },
+        treatment: { records: 125, later: 35, later_pct: 28, keyed_pct: 40 },
+      });
+      expect(c.decided!.later_difference!.diff).toBeCloseTo(18, 6);
+      expect(c.decided!.keyed_difference!.diff).toBeCloseTo(20, 6);
+      expect(c.decided!.by_jar!.control!.later_difference!.diff).toBeCloseTo(5, 6); // 15% against 10%: under +8, so decided with the jar
+      expect(c.late).toBeNull(); // its day is not over
+      const page = blockOf(withArms(5, ...rows), evening);
+      const i = page.findIndex((l) => l.startsWith("Decision records"));
+      expect(page[i]).toMatch(
+        /^Decision records \(first days 01-04 to 01-22, networks flagged 12-15 to 12-18\): 120 control and 125 treatment followed for 7 days; holding a lab key 20\.0% and 40\.0%, difference \+20\.0 points \(95% interval [^)]+\); later day 10\.0% \(12 of 120\) control, 28\.0% \(35 of 125\) treatment, difference \+18\.0 points \(95% interval [^)]+\)\.$/,
+      );
+      expect(page[i + 1]).toMatch(/^Decision records within the jar's control arm: holding a lab key 20\.0% and 40\.0%, difference \+20\.0 points \(95% interval [^)]+\); later day 10\.0% \(5 of 50\) control, 15\.0% \(9 of 60\) treatment, difference \+5\.0 points/);
+      expect(page[i + 2]).toMatch(/^Decision records within the jar's treatment arm: holding a lab key 20\.0% and 40\.0%, difference \+20\.0 points \(95% interval [^)]+\); later day 10\.0% \(7 of 70\) control, 40\.0% \(26 of 65\) treatment, difference \+30\.0 points/);
+      expect(page.slice(i + 3)).toEqual(RULE);
+    });
+
+    it("leaves out the first days whose 7 days are not over, and says how many records wait", () => {
+      // The Friday before: complete through 01-28, so 01-22 still waits.
+      const friday = at("2027-01-29T15:00:00Z");
+      const c = build(withArms(5, ...rows), friday, opts).save_lab.decided!;
+      expect(c).toMatchObject({ pending: 135, control: { records: 50 }, treatment: { records: 60 } });
+      expect(blockOf(withArms(5, ...rows), friday).some((l) => l.includes("50 control and 60 treatment followed for 7 days, 135 records not followed for 7 days yet;"))).toBe(true);
+      // Before any first day has its 7 days, and before there is one at all.
+      expect(blockOf(withArms(5, ...rows.slice(0, 3)), at("2027-01-06T15:00:00Z")).at(-3)).toBe(`Decision records ${NAME}: none yet, 50 records not followed for 7 days yet.`);
+      expect(blockOf(withArms(5, ...rows.slice(0, 2))).at(-3)).toBe(`Decision records ${NAME}: none yet.`);
+    });
+
+    it("prints a decision with records in one arm only, and one record waiting", () => {
+      const one = [cell("treatment", "treatment", "2027-01-04", true, 1, 1), cell("control", "control", "2027-01-15", true, 1, 0)];
+      expect(blockOf(withArms(5, ...one), at("2027-01-17T02:30:00Z")).some((l) => l.includes("0 control and 1 treatment followed for 7 days, 1 record not followed for 7 days yet;"))).toBe(true);
+    });
+
+    it("adds the late read from the day after 01-30: every first day whose 7 days end by the hard stop", () => {
+      const late = [...rows, cell("control", "control", "2027-02-19", true, 10, 1), cell("control", "control", "2027-02-20", true, 900, 900), cell("treatment", "treatment", "2027-02-19", true, 10, 5)];
+      const c = build(withArms(5, ...late), at("2027-02-28T02:30:00Z"), opts).save_lab;
+      expect(c.decided).toMatchObject({ control: { records: 120 }, treatment: { records: 125 } }); // the 01-30 read's own records stay as they were
+      expect(c.late).toMatchObject({ to: "2027-02-19", pending: 0, control: { records: 130, later: 13 }, treatment: { records: 165, later: 70 } });
+      expect(blockOf(withArms(5, ...late), at("2027-02-28T02:30:00Z")).some((l) => l.startsWith("Late read (first days 01-04 to 02-19, networks flagged 12-15 to 12-18): 130 control and 165 treatment"))).toBe(true);
+      const page = blockOf(withArms(5, ...late), at("2027-02-28T02:30:00Z"));
+      expect(page.some((l) => /^Late read within the jar's control arm: holding a lab key [^;]+; later day 10\.0% \(6 of 60\) control, 43\.3% \(39 of 90\) treatment/.test(l))).toBe(true);
+      expect(page.some((l) => /^Late read within the jar's treatment arm: holding a lab key [^;]+; later day 10\.0% \(7 of 70\) control, 41\.3% \(31 of 75\) treatment/.test(l))).toBe(true);
+      expect(build(withArms(5, ...late), at("2027-01-31T02:30:00Z"), opts).save_lab.late).toBeNull();
+      expect(build(withArms(5, ...late), at("2027-01-31T15:00:00Z"), opts).save_lab.late).not.toBeNull();
+    });
   });
 
   it("says so while there is no record yet, with the networks flagged so far", () => {
@@ -1879,14 +1966,14 @@ describe("not saved", () => {
   });
 
   it("leaves the difference out until an arm has a share between 0 and 100%", () => {
-    const tail = (raw: Raw) => blockOf(raw).at(-2);
+    const tail = (raw: Raw) => blockOf(raw).at(-3);
     // One arm alone: the other has no share at all.
     expect(blockOf(withArms(2, { arm: "treatment", records: 3, keyed: 1, opened: 0, later: 0 })).slice(1)).toEqual([
       "Since 12-15 on 2 flagged networks: 0 control and 3 treatment activated new records.",
       "Holding a lab key: - control, 33.3% treatment (this week's bar: 30% in treatment).",
       "Opened again by key: 0 control, 0 treatment.",
       "Played on a later day within 7 days: - (0 of 0) control, 0.0% (0 of 3) treatment.",
-      RULE,
+      ...RULE,
     ]);
     // On the first days no record has a later day: 0% in both arms is not a difference of exactly 0.
     const first = withArms(4, { arm: "control", records: 25, keyed: 2, opened: 0, later: 0 }, { arm: "treatment", records: 30, keyed: 9, opened: 0, later: 0 });
@@ -1911,13 +1998,13 @@ describe("not saved", () => {
     expect(build(empty, now, opts).save_lab).toMatchObject({ enabled: true, from: null });
     const unread: Raw = { ...empty, saveLab: { from: "2026-12-15", error: 'relation "alchemy.forgetful_nets" does not exist' } };
     expect(blockOf(unread)).toEqual(['Experiment: not saved is not yet readable (relation "alchemy.forgetful_nets" does not exist).']);
-    expect(blockOf(running)).toHaveLength(6);
+    expect(blockOf(running)).toHaveLength(7);
     SAVE_LAB.enabled = false;
     expect(blockOf(empty)).toEqual(["Experiment: not saved is built and switched off."]);
     // The start day stays once it is off again, and so do its reads.
-    expect(blockOf(running).slice(-3)).toEqual([
+    expect(blockOf(running).slice(-4)).toEqual([
       "Played on a later day within 7 days: 4.0% (6 of 150) control, 17.5% (28 of 160) treatment, difference +13.5 points (95% interval +6.8 to +20.2).",
-      RULE,
+      ...RULE,
       "It is switched off now (SAVE_LAB.enabled in server/game/arm.ts).",
     ]);
     expect(blockOf(withArms(2))).toEqual([TITLE, "Since 12-15 on 2 flagged networks: no records yet.", "It is switched off now (SAVE_LAB.enabled in server/game/arm.ts)."]);
@@ -2542,7 +2629,10 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
     // The break is never the decision.
     expect(c.pow_draw.decision).toEqual({ days: [], bits: [], difference: null });
     expect(lines[1]).toBe("  Decision: no school day from 01-04 counted yet.");
-    expect(lines[2]).toBe("  Rule: 15 school days from 01-04; kill if the decision's interval's upper end is under +1.5 points, or if new records per network rise in the low arm.");
+    expect(lines[2]).toBe(
+      "  Rule on Tue 01-26, after 15 school days from 01-04: the fewest bits for everyone if the decision's gap is 0 points or more and that arm brings in no more duplicate records (by hand: the query in register entry 7); " +
+        "otherwise the most bits. Change the code after 02-12; more duplicates or a complaint end the draw at once.",
+    );
     // One difficulty alone (the draw switched off) has no gap; no counter by bits, no line.
     const one = build({ ...raw, counters: raw.counters.filter((x) => !x.key.includes(":12:")) }, now, opts);
     expect(one.pow_draw.difference).toBeNull();
@@ -2603,19 +2693,199 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
     });
     expect(lineOf(render(c), "Experiment: keep")).toEqual([
       "Experiment: keep (digit 31), since 12-19: Chromebook new players who reached 15 discoveries on day 0, 90 of 120 control and 85 of 110 treatment.",
-      "  Cards 80, Ctrl + D on 9 (11.3%; after 1,000 cards go at 15%, stop under 5%; stop early at 200 cards with 4 presses or fewer); install offers 40, installed 3 (7.5 per 100; go at 8, stop under 3); 'kept' loads 2.",
+      "  Cards 80, Ctrl + D on 9 (11.3%; after 1,000 cards go at 15%, stop under 5%; stop early at 200 cards with 4 presses or fewer); install offers 40, installed 3 (7.5 per 100; go at 8, stop under 3, in between leave it on until 02-27); 'kept' loads 2.",
     ]);
+    expect(c.keep).toMatchObject({ outcome: null, returns: null, returns_before: null, returns_control: null }); // an older fixture
     // An arm with no player yet reads 0 of 0; a failed query, one line; no read, no line.
     expect(build({ ...raw, keep: { from: "2026-12-19", arms: [] } }, now, opts).keep?.control).toEqual({ arm: "control", players: 0, reached: 0 });
     expect(render(build({ ...raw, keep: { from: "2026-12-19", error: "statement timeout" } }, now, opts))).toContain("Experiment: keep is not yet readable (statement timeout).");
     expect(render(build({ ...raw, keep: null }, now, opts))).not.toContain("Experiment: keep");
   });
 
-  it("collects keep in one statement of aggregates, Chromebooks off flagged network-days, by digit 31", async () => {
+  describe("keep's later reads", () => {
+    const cell = (arm: string, jar: string, day0: string, players: number, later: number): KeepCohortCell => ({ day0, arm, jar, players, later });
+    const withKeep = (cohort: KeepCohortCell[], returns: { arm: string; school: boolean; days: number; kept: number }[] = [], counters: Raw["counters"] = []): Raw => ({
+      ...empty,
+      keep: { from: "2026-12-19", arms: [], cohort, returns },
+      counters,
+    });
+    // Sat 01-16, the evening page: complete through Fri 01-15, so first days through 01-08 have their 7 days.
+    const saturday = at("2027-01-17T02:30:00Z");
+    const cells = [
+      cell("control", "control", "2026-12-20", 60, 6),
+      cell("treatment", "treatment", "2026-12-20", 50, 2),
+      cell("control", "control", "2027-01-04", 200, 60),
+      cell("control", "treatment", "2027-01-08", 100, 30),
+      cell("treatment", "control", "2027-01-04", 200, 56),
+      cell("treatment", "treatment", "2027-01-08", 100, 28),
+      cell("treatment", "control", "2027-01-09", 400, 0), // not followed for 7 days yet
+      cell("control", "control", "2027-02-13", 700, 700), // after the last first day
+    ];
+
+    it("reads the outcome on the followed first days from 01-04, within each arm of the jar, and on every first day", () => {
+      const c = build(withKeep(cells), saturday, opts).keep!.outcome!;
+      expect(c).toMatchObject({ control: { players: 300, later: 90, later_pct: 30 }, treatment: { players: 300, later: 84, later_pct: 28 }, pending: 400, harm_stop: false });
+      expect(c.later_difference!.diff).toBeCloseTo(-2, 6);
+      expect(c.by_jar.control).toMatchObject({ control: { players: 200 }, treatment: { players: 200 } });
+      expect(c.by_jar.treatment).toMatchObject({ control: { players: 100 }, treatment: { players: 100 } });
+      expect(c.all).toMatchObject({ control: { players: 360, later: 96 }, treatment: { players: 350, later: 86 }, harm_stop: false });
+      const lines = lineOf(render(build(withKeep(cells), saturday, opts)), "Experiment: keep").slice(3);
+      expect(lines).toEqual([
+        expect.stringMatching(
+          /^ {2}Played on a later day within 7 days \(new players on any device, first days 01-04 to 02-12\): 30\.0% \(90 of 300\) control, 28\.0% \(84 of 300\) treatment, difference -2\.0 points \(95% interval [^)]+\); 400 players not followed for 7 days yet\.$/,
+        ),
+        expect.stringMatching(/^ {2}Within the jar's control arm: 30\.0% \(60 of 200\) control, 28\.0% \(56 of 200\) treatment, difference -2\.0 points/),
+        expect.stringMatching(/^ {2}Within the jar's treatment arm: 30\.0% \(30 of 100\) control, 28\.0% \(28 of 100\) treatment, difference -2\.0 points/),
+        expect.stringMatching(/^ {2}Every first day since 12-19, the break too: 26\.7% \(96 of 360\) control, 24\.6% \(86 of 350\) treatment, difference -2\.1 points \(95% interval [^)]+\)\.$/),
+        "  Rule: outcome read Sat 02-27 inside the jar's arms; harm stop each Saturday at -5.0 points or lower with 300+ players an arm, on the first days from 01-04 or on every one. Decide on these dates, change the code after 02-12; a harm stop or a complaint at once.",
+      ]);
+      // Nothing followed yet: no split, no difference.
+      expect(lineOf(render(build(withKeep([]), now, opts)), "Experiment: keep")[3]).toBe("  Played on a later day within 7 days (new players on any device, first days 01-04 to 02-12): no first day followed for 7 days yet.");
+    });
+
+    it("stops for harm at -5.0 points as printed, only with 300 followed players in each arm", () => {
+      const outcome = (rows: KeepCohortCell[], nowMs = saturday) => build(withKeep(rows), nowMs, opts).keep!.outcome!;
+      const pair = (day0: string, control: [number, number], treatment: [number, number]) => [cell("control", "control", day0, ...control), cell("treatment", "control", day0, ...treatment)];
+      expect(outcome(pair("2027-01-04", [300, 90], [300, 75])).harm_stop).toBe(true); // 30% against 25%
+      expect(outcome(pair("2027-01-04", [1_000, 300], [1_000, 251])).harm_stop).toBe(false); // -4.9
+      expect(outcome(pair("2027-01-04", [10_000, 3_000], [10_000, 2_504])).harm_stop).toBe(true); // -4.96, printed as -5.0
+      // 300 in EACH arm, and only players followed for 7 days.
+      expect(outcome(pair("2027-01-04", [1_000, 300], [299, 0])).harm_stop).toBe(false);
+      expect(outcome(pair("2027-01-04", [299, 90], [1_000, 0])).harm_stop).toBe(false);
+      expect(outcome([...pair("2027-01-04", [200, 60], [200, 0]), ...pair("2027-01-09", [200, 60], [200, 0])]).harm_stop).toBe(false);
+      expect(render(build(withKeep(pair("2027-01-04", [300, 90], [300, 75])), saturday, opts))).toMatch(/25\.0% \(75 of 300\) treatment, difference -5\.0 points \(95% interval [^)]+\) !\.\n/);
+    });
+
+    it("each harm stop stands alone, marks its own line, and never fires on a gain", () => {
+      const pair = (day0: string, control: [number, number], treatment: [number, number]) => [cell("control", "control", day0, ...control), cell("treatment", "control", day0, ...treatment)];
+      const wait = pair("2027-01-12", [50, 0], [50, 0]);
+      const read = (rows: KeepCohortCell[]) => {
+        const c = build(withKeep(rows), saturday, opts);
+        const l = lineOf(render(c), "Experiment: keep");
+        return [c.keep!.outcome!.harm_stop, c.keep!.outcome!.all.harm_stop, l[3]!.includes(") !"), l.find((x) => x.startsWith("  Every first day"))!.endsWith(") !.")];
+      };
+      expect(read([...pair("2026-12-20", [1_000, 100], [1_000, 200]), ...pair("2027-01-04", [400, 120], [400, 90]), ...wait])).toEqual([true, false, true, false]);
+      expect(read([...pair("2026-12-20", [1_000, 200], [1_000, 100]), ...pair("2027-01-04", [400, 120], [400, 120]), ...wait])).toEqual([false, true, false, true]);
+      expect(read(pair("2027-01-04", [400, 80], [400, 120]))).toEqual([false, false, false, false]);
+      expect(read(pair("2027-01-04", [10_000, 3_000], [10_000, 2_508]))).toEqual([false, false, false, false]);
+      // An exact tie: printed as -5.0, so it stops.
+      expect(read(pair("2027-01-04", [400, 51], [500, 39]))).toEqual([true, true, true, true]);
+    });
+
+    it("prints the key-share gap within each arm of the jar, where the small-feature rule may turn on it", () => {
+      const save = (arm: string, jar: string, keyed: number, later: number): SaveLabArm => ({ arm, jar, day0: "2027-01-04", december: true, records: 125, keyed, opened: 0, later });
+      const rows = [save("control", "control", 15, 12), save("treatment", "control", 21, 17), save("control", "treatment", 12, 12), save("treatment", "treatment", 60, 17)];
+      const page = render(build({ ...empty, saveLab: { from: "2026-12-15", networks: 5, arms: rows } }, at("2027-01-31T02:30:00Z"), opts)).split("\n");
+      expect(page.find((l) => l.startsWith("  Decision records (first days"))).toContain("difference +21.6 points");
+      expect(page.find((l) => l.startsWith("  Decision records within the jar's control arm"))).toContain("holding a lab key 12.0% and 16.8%, difference +4.8 points");
+    });
+
+    it("stops for harm in the winter break too, on every first day so far", () => {
+      // Sat 01-09: no first day from 01-04 has its 7 days yet, the break's do.
+      const rows = [cell("control", "control", "2026-12-28", 300, 60), cell("treatment", "control", "2026-12-28", 300, 30)];
+      const c = build(withKeep(rows), at("2027-01-10T02:30:00Z"), opts);
+      expect(c.keep!.outcome).toMatchObject({ harm_stop: false, control: { players: 0 }, all: { harm_stop: true, control: { players: 300 } } });
+      const page = lineOf(render(c), "Experiment: keep");
+      expect(page[3]).toContain("no first day followed for 7 days yet.");
+      expect(page[4]).toMatch(/^ {2}Every first day since 12-19, the break too: 20\.0% \(60 of 300\) control, 10\.0% \(30 of 300\) treatment, difference -10\.0 points \(95% interval [^)]+\) !\.$/);
+      // Not before its 7 days are over.
+      expect(build(withKeep(rows), at("2027-01-04T15:00:00Z"), opts).keep!.outcome!.all).toMatchObject({ harm_stop: false, control: { players: 0 } });
+    });
+
+    it("counts 02-12 itself, follows both arms of the jar for 7 days, and gives no interval without width", () => {
+      const outcome = (rows: KeepCohortCell[], nowMs = saturday) => build(withKeep(rows), nowMs, opts).keep!.outcome!;
+      expect(outcome([cell("control", "control", "2027-02-12", 5, 1), cell("control", "control", "2027-02-13", 7, 1)], at("2027-02-28T02:30:00Z"))).toMatchObject({ control: { players: 5 }, all: { control: { players: 12 } } });
+      expect(outcome([cell("treatment", "treatment", "2027-01-09", 5, 1)]).by_jar.treatment.treatment.players).toBe(0);
+      expect(outcome([cell("control", "control", "2027-01-04", 5, 0), cell("treatment", "control", "2027-01-04", 6, 0)]).later_difference).toBeNull();
+      // One arm alone, one player waiting; and one interval in full, its low end first.
+      const line = (rows: KeepCohortCell[]) => lineOf(render(build(withKeep(rows), saturday, opts)), "Experiment: keep")[3];
+      expect(line([cell("treatment", "control", "2027-01-04", 1, 1), cell("control", "control", "2027-01-09", 1, 0)])).toMatch(/: - \(0 of 0\) control, 100\.0% \(1 of 1\) treatment; 1 player not followed for 7 days yet\.$/);
+      expect(line([cell("control", "control", "2027-01-04", 100, 50), cell("treatment", "control", "2027-01-04", 100, 50)])).toContain("difference +0.0 points (95% interval -13.9 to +13.9)");
+    });
+
+    it("keeps the first read and the early stop on the page when a later read fails, and says which", async () => {
+      const at2 = async (fails: number) => {
+        let n = 0;
+        const db = { query: async () => (++n === fails ? Promise.reject(new Error("statement\n timed out")) : { rows: n === 1 ? [{ arm: "control", players: 13, reached: 9 }] : [] }) };
+        const keep = await collectKeep(db as never, "alchemy", [], "2027-01-15", "2026-12-19");
+        return lineOf(render(build({ ...empty, keep, counters: [stat("keep:card", "2027-01-08", 200), stat("keep:ctrl_d", "2027-01-08", 3)] }, saturday, opts)), "Experiment: keep");
+      };
+      const second = await at2(2);
+      expect(second[0]).toContain("9 of 13 control");
+      expect(second[1]).toContain("MET, take the card out after 02-12");
+      expect(second[2]).toContain("no such day yet;");
+      expect(second.at(-1)).toBe("  The outcome and its harm stop are not yet readable (statement timed out).");
+      const third = await at2(3);
+      expect(third[1]).toContain("MET, take the card out after 02-12");
+      expect(third[2]).toBe("  The 'kept' share is not yet readable (statement timed out).");
+      expect(third.at(-1)).toContain("  Rule: outcome read Sat 02-27");
+    });
+
+    it("reads the 'kept' share of the treatment arm's return days from 01-04, with the days before it apart", () => {
+      const returns = [
+        { arm: "control", school: true, days: 90, kept: 1 },
+        { arm: "treatment", school: false, days: 20, kept: 1 },
+        { arm: "treatment", school: true, days: 80, kept: 6 },
+      ];
+      const c = build(withKeep([], returns), saturday, opts);
+      expect(c.keep).toMatchObject({ returns: { days: 80, kept: 6, kept_pct: 7.5 }, returns_before: { days: 20, kept: 1, kept_pct: 5 }, returns_control: { days: 90, kept: 1 } });
+      expect(lineOf(render(c), "Experiment: keep")[2]).toBe(
+        "  'kept' on the treatment arm's return days (Chromebooks) from 01-04: 6 of 80 (7.5%); go at 10% on Sat 01-16, stop under 3% on Sat 01-23. Before that day: 1 of 20 (5.0%).",
+      );
+      const none = [{ arm: "treatment", school: true, days: 1, kept: 0 }];
+      expect(lineOf(render(build(withKeep([], none), saturday, opts)), "Experiment: keep")[2]).toContain("from 01-04: 0 of 1 (0.0%);");
+    });
+
+    it("puts a met early stop off until the jar's frozen first days are over", () => {
+      const cards = [stat("keep:card", "2027-01-08", 200), stat("keep:ctrl_d", "2027-01-08", 4)];
+      const line = (nowMs: number) => lineOf(render(build(withKeep([], [], cards), nowMs, opts)), "Experiment: keep")[1];
+      expect(line(saturday)).toContain("stop early at 200 cards with 4 presses or fewer: MET, take the card out after 02-12);");
+      expect(line(at("2027-02-13T15:00:00Z"))).toContain("MET, take the card out after 02-12);"); // complete through 02-12, its last day
+      expect(line(at("2027-02-15T15:00:00Z"))).toContain("4 presses or fewer: MET, take the card out);");
+    });
+  });
+
+  it("collects keep in three statements of aggregates, off flagged network-days, by digit 31", async () => {
     const asked: { sql: string; params: unknown[] }[] = [];
-    const db = { query: async (sql: string, params: unknown[]) => (asked.push({ sql, params }), { rows: [{ arm: "treatment", players: "5", reached: "3" }] }) };
-    expect(await collectKeep(db as never, "alchemy", ["internal-id"], "2026-12-22", "2026-12-19")).toEqual({ from: "2026-12-19", arms: [{ arm: "treatment", players: 5, reached: 3 }] });
-    expect(asked).toHaveLength(1);
+    const answers = [
+      [{ arm: "treatment", players: "5", reached: "3" }],
+      [{ day0: "2026-12-20", arm: "control", jar: "treatment", players: "4", later: "1" }],
+      [{ arm: "treatment", school: false, days: "7", kept: "2" }],
+    ];
+    const db = { query: async (sql: string, params: unknown[]) => (asked.push({ sql, params }), { rows: answers[asked.length - 1] ?? [] }) };
+    expect(await collectKeep(db as never, "alchemy", ["internal-id"], "2026-12-22", "2026-12-19")).toEqual({
+      from: "2026-12-19",
+      arms: [{ arm: "treatment", players: 5, reached: 3 }],
+      cohort: [{ day0: "2026-12-20", arm: "control", jar: "treatment", players: 4, later: 1 }],
+      returns: [{ arm: "treatment", school: false, days: 7, kept: 2 }],
+    });
+    expect(asked).toHaveLength(3);
+    for (const { sql, params } of asked) {
+      expect(params).toEqual([["internal-id"], "2026-12-19", "2026-12-22"]);
+      expect(sql).toContain("NOT EXISTS (SELECT 1 FROM alchemy.forgetful_nets f");
+      expect(sql).toContain(`substr(p.public_id::STRING, ${KEEP_DOOR.digit + 1}, 1)`);
+      expect(sql).toContain("d0.combines > 0");
+      // Whose arm is whose, and who is a new player: the same in all three.
+      const arm = (digit: number) => `CASE WHEN substr\\(p\\.public_id::STRING, ${digit + 1}, 1\\) IN \\([^)]*\\) THEN 'treatment' ELSE 'control' END`;
+      expect(sql).toMatch(new RegExp(`${arm(KEEP_DOOR.digit)} AS arm, ${arm(NIGHT_JAR.digit)} AS jar`));
+      expect(sql).toContain("p.legacy_user_id IS NULL AND coalesce(p.acq_ua_class, '') <> 'bot' AND p.switched_away_at IS NULL");
+      expect(sql).toContain("HAVING min(d.day) >= $2::DATE AND min(d.day) <= $3::DATE AND p.created_at >= min(d.day)::TIMESTAMPTZ - INTERVAL '2 days'");
+    }
+    expect(asked[0]!.sql).toContain("SELECT c.id, c.arm, count(v.element_id) AS found");
+    expect(asked[1]!.sql).toMatch(/SELECT c\.day0, c\.arm, c\.jar,\s/);
+    expect(asked[2]!.sql).toMatch(/SELECT c\.arm, x\.day >=/);
+    // The outcome: any device, by arm of keep and of the jar, a later combining day among the 7 after day 0.
+    const outcome = asked[1]!.sql;
+    expect(outcome).not.toContain("chromeos");
+    expect(outcome).toContain(`substr(p.public_id::STRING, ${NIGHT_JAR.digit + 1}, 1)`);
+    expect(outcome).toContain("x.combines > 0 AND x.day > c.day0 AND x.day <= c.day0 + 7) AS later");
+    expect(outcome).toMatch(/SELECT day0::STRING AS day0, arm, jar, count\(\*\)::INT4 AS players, count\(\*\) FILTER \(WHERE later\)::INT4 AS later\s+FROM k GROUP BY 1, 2, 3/);
+    // The return days: Chromebooks, complete local days after day 0, by the day's first entry.
+    const back = asked[2]!.sql;
+    expect(back).toContain("p.acq_ua_class = 'chromeos'");
+    expect(back).toMatch(/x\.day > c\.day0 AND x\.day <= \$3::DATE\s+GROUP BY 1, 2/); // every later complete day with a row, combine or not
+    expect(back).toContain("count(*) FILTER (WHERE x.entry = 'kept')::INT4 AS kept");
+    expect(back).toContain("x.day >= '2027-01-04'::DATE AS school");
     const { sql, params } = asked[0]!;
     expect(params).toEqual([["internal-id"], "2026-12-19", "2026-12-22"]);
     expect(sql).toContain("p.acq_ua_class = 'chromeos'");
@@ -2623,7 +2893,7 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
     expect(sql).toContain(`substr(p.public_id::STRING, ${KEEP_DOOR.digit + 1}, 1)`);
     expect(sql).toMatch(/SELECT arm, count\(\*\)::INT4 AS players, count\(\*\) FILTER \(WHERE found >= 15\)::INT4 AS reached\s+FROM a GROUP BY 1/);
     expect(await collectKeep(db as never, "alchemy", [], "2026-12-22", null)).toBeNull();
-    expect(asked).toHaveLength(1);
+    expect(asked).toHaveLength(3);
     const failing = { query: async () => Promise.reject(new Error('relation "alchemy.forgetful_nets"\n does not exist')) };
     expect(await collectKeep(failing as never, "alchemy", [], "2026-12-22", "2026-12-19")).toEqual({ from: "2026-12-19", error: 'relation "alchemy.forgetful_nets" does not exist' });
     // Its start day is set whenever it ships switched on.

@@ -63,8 +63,9 @@
 // "Not saved" (SAVE_LAB_FROM below): the activated new
 // records created on a flagged network-day, by arm: how many hold a lab key (with the key-share
 // gap), how many a key opened again, and how many played on a later day within 7 days, with the
-// difference and its 95% interval, the same within each arm of the Night Jar, and the rule of
-// the 01-30 read. It reads "not yet readable" while its query fails (the table forgetful_nets
+// difference and its 95% interval, the same within each arm of the Night Jar, then the same
+// reads over the decision's own records (first days 01-04 to 01-22 with their 7 days over, on
+// the networks flagged 12-15 to 12-18), and the rule of the 01-30 read. It reads "not yet readable" while its query fails (the table forgetful_nets
 // comes with migration 0014) and "no records yet" until it has one. "The Night Jar"
 // (NIGHT_JAR_FROM below): the treatment players with 25 or more elements and how many of them
 // planted, the jars set and opened, then by arm the new players with 20 or more discoveries by
@@ -240,9 +241,19 @@ export const SAVE_LAB_FROM: string | null = "2026-12-15";
  * the flagged networks if the share of records holding a lab key is `smallKeyPoints` points or
  * more higher in treatment, with `smallMinRecords` or more records in each arm; otherwise
  * remove it (the flag, the door, the pill, the card, the rule, the table and this block, in
- * one change). With fewer records in an arm, run on to `hardStop`. If the Night Jar is switched
- * off at its futility read (NIGHT_JAR_PLAN.futilityRead), the `read` uses only the records
- * created before that day. The gap is also read within each arm of the jar (`by_jar` in
+ * one change; but the rule, its notes of network-days and the table only after `lateRead`: the
+ * reads of the Night Jar and of Keep leave those network-days out until then). With fewer than
+ * `minRecords` records in an arm nothing is decided yet: run on to `hardStop`. A read on
+ * `lateRead` takes the first days from `decidedFrom` whose 7 days are over by `hardStop`; nothing
+ * waits any longer then, so too few records means remove.
+ * With the Night Jar (amended 2026-12-22, before the January records: in December both gaps were
+ * in the jar's treatment arm): while the jar is undecided, a gap that passes, of the later day or
+ * of the key share, but is under its bar within the jar's control arm decides nothing: the arms
+ * stay on and it is decided with the jar on `lateRead`, by the pooled gaps if the jar is kept and
+ * by those within its control arm if it is removed. If the jar is off by the day of a read, for
+ * whatever reason, only its control arm decides, by the same rule and record counts: that arm
+ * never saw the jar, so its records from after the switch count too.
+ * The gap is also read within each arm of the jar (`by_jar` in
  * --json and two lines on the page): the returning treatment records of December were mostly
  * jar-treatment records too. The first week reads only the
  * mechanism, on `keyRead`: the share of treatment records that hold a lab key, against
@@ -250,12 +261,12 @@ export const SAVE_LAB_FROM: string | null = "2026-12-15";
  *
  * Two notes for whoever reads it:
  * (a) The decision of `read` (Sat 01-30) is read only on the networks that have a
- *     forgetful_nets row dated 2026-12-15 to 2026-12-18. Those were flagged on data from before
- *     the experiment and before the winter break. After a 16-day break an ordinary school that
- *     started in the last school week can pass the rule until its children come back, so a
- *     network first flagged in January says less. The query below has neither that filter nor
- *     the `decidedFrom` to `decidedTo` window (01-04 to 01-22): both are to be added to it
- *     before that read.
+ *     forgetful_nets row dated `flaggedFrom` to `flaggedTo`. Those were flagged on data from
+ *     before the experiment and before the winter break. After a 16-day break an ordinary school
+ *     that started in the last school week can pass the rule until its children come back, so a
+ *     network first flagged in January says less. The block's lines "Decision records" and
+ *     `save_lab.decided` in --json are that read, from the same rows as the lines above them:
+ *     only first days whose 7 days are over, which on `read` is every one through `decidedTo`.
  * (b) The cohort is every activated record created on a flagged network and UTC day. That
  *     includes a few records created earlier that day than the first flagged creation there:
  *     they were never told that the computer forgets.
@@ -265,12 +276,15 @@ const SAVE_LAB_PLAN = {
   keyBarPct: 30,
   decidedFrom: "2027-01-04",
   decidedTo: "2027-01-22",
+  flaggedFrom: "2026-12-15",
+  flaggedTo: "2026-12-18",
   read: "2027-01-30",
   keepPoints: 8,
   minRecords: 120,
   smallKeyPoints: 10,
   smallMinRecords: 100,
   hardStop: "2027-02-26",
+  lateRead: "2027-02-27",
 } as const;
 const SAVE_LAB_ARM = armSql(SAVE_LAB.digit);
 
@@ -399,15 +413,46 @@ const flaggedSql = (s: string): string => `EXISTS (SELECT 1 FROM ${s}.forgetful_
  */
 export const KEEP_DOOR_FROM: string | null = "2026-12-19";
 /**
- * The first read only (the premise test of 2026-12-18): how many Chromebook new players reach the
- * card's moment, the 15th discovery by combining on day 0, in each arm, and the keep:* counters.
+ * Its record (register entry 6; the premise test of 2026-12-18). The first read: how many
+ * Chromebook new players reach the card's moment, the 15th discovery by combining on day 0, in
+ * each arm, and the keep:* counters.
  * Ctrl + D presses per card are read after `cardsRead` cards: go at `ctrlDGoPct`%, stop under
  * `ctrlDStopPct`%, and stop early once `earlyCards` cards have `earlyPresses` presses or fewer (a
  * true 5% gives that few of 200 about 3 times in 100). Home devices: installs per 100 install offers by 01-03, go at `installGoPct`,
- * stop under `installStopPct`. The later reads ('kept' entries as a share of the arm's return
- * days, the outcome in the 02-27 slot) come later, with their own lines.
+ * stop under `installStopPct`; in between the offer stays on, unchanged, until `read` (added
+ * 2026-12-22, after seeing 7.7).
+ * 'kept': of the treatment arm's return days from `decidedFrom` (any later day of a Chromebook
+ * new player: no other device is shown the card), the share whose first load came by the
+ * bookmark (player_days.entry = 'kept'). Go at `keptGoPct`% on `keptGoRead`, stop under
+ * `keptStopPct`% on `keptStopRead`.
+ * The outcome, read on `read` inside the arms of the Night Jar: of the activated new players on
+ * any device with a first day `decidedFrom` to `decidedTo`, those created on a flagged
+ * network-day aside, the share with a combining day after day 0 within 7 days, treatment minus
+ * control. Only first days whose 7 days are over count. Harm stop, on any Saturday read:
+ * `harmPoints` points or lower with `harmMinPlayers` or more players in each arm, on the
+ * decision's first days or on every first day since KEEP_DOOR_FROM, the winter break's included.
+ * Decided on these dates, but the code changes only after the Night Jar's frozen first days
+ * (NIGHT_JAR_PLAN.decidedTo), a harm stop or a complaint aside (2026-12-22): both change day 0.
  */
-const KEEP_PLAN = { cardFound: 15, earlyCards: 200, earlyPresses: 4, cardsRead: 1000, ctrlDGoPct: 15, ctrlDStopPct: 5, installGoPct: 8, installStopPct: 3 } as const;
+const KEEP_PLAN = {
+  cardFound: 15,
+  earlyCards: 200,
+  earlyPresses: 4,
+  cardsRead: 1000,
+  ctrlDGoPct: 15,
+  ctrlDStopPct: 5,
+  installGoPct: 8,
+  installStopPct: 3,
+  keptGoPct: 10,
+  keptGoRead: "2027-01-16",
+  keptStopPct: 3,
+  keptStopRead: "2027-01-23",
+  decidedFrom: "2027-01-04",
+  decidedTo: "2027-02-12",
+  harmPoints: -5,
+  harmMinPlayers: 300,
+  read: "2027-02-27",
+} as const;
 const KEEP_ARM = armSql(KEEP_DOOR.digit);
 
 /**
@@ -449,11 +494,18 @@ const AVOID_PLAN = { shipDropPct: 20, settled: "2026-12-21", settleBy: "2027-01-
 
 /**
  * The proof-of-work draw (POW_DRAW in server/pow.ts), drawn per challenge: 12 against 16 bits,
- * read on the share of challenges redeemed, by bits. Run `schoolDays` school days from `from`;
- * kill if the upper limit of the gap (low bits minus high bits) is under `killHighPoints` points,
- * or if new records per network rise in the low arm (read by hand).
+ * read on the share of challenges redeemed, by bits. Run `schoolDays` school days from `from`,
+ * read on `read`. The point estimate decides (amended 2026-12-22, before the first counted day;
+ * the old rule, kill under an upper limit of +1.5, kept the slower check 45% of the time at no
+ * difference at all): the low bits for everyone if the gap (low bits minus high bits) is
+ * `lowFromPoints` points or more, as the page prints it, and the low arm does not bring in more
+ * duplicate records (by hand, the query in register entry 7); otherwise the high bits for
+ * everyone. That query has the bar and gives the verdict: without a bar the low arm is the
+ * higher one half the time by chance. The code changes after the Night Jar's
+ * frozen first days (NIGHT_JAR_PLAN.decidedTo), because the wait is part of day 0; more
+ * duplicates or a complaint end the draw at once.
  */
-const POW_PLAN = { from: "2027-01-04", schoolDays: 15, killHighPoints: 1.5 } as const;
+const POW_PLAN = { from: "2027-01-04", schoolDays: 15, read: "2027-01-26", lowFromPoints: 0 } as const;
 /**
  * The Night Jar's covariates for a players row `p` (NIGHT_JAR_PLAN, the rule): fixed when the
  * player was created, before the jar can act. The device class from the user agent of the
@@ -782,6 +834,9 @@ export interface SaveLabArm {
   arm: string;
   /** The arm of the Night Jar these records are in; absent in older fixtures (one row per arm). */
   jar?: string;
+  /** Their first day, and whether their network was flagged in the December days of SAVE_LAB_PLAN; absent in older fixtures. */
+  day0?: string;
+  december?: boolean;
   records: number;
   keyed: number;
   opened: number;
@@ -878,6 +933,34 @@ export interface JarCohortCell {
   players: number;
   later: number;
   planted: number;
+}
+
+/**
+ * One cell of Keep's outcome: the activated new players with first day `day0`, in one arm of
+ * Keep (`arm`) and one arm of the Night Jar (`jar`), those created on a flagged network-day
+ * aside, and `later`, those who combined on a day after day 0, within 7 days of it.
+ */
+export interface KeepCohortCell {
+  day0: string;
+  arm: string;
+  jar: string;
+  players: number;
+  later: number;
+}
+
+/**
+ * Keep's outcome over some cells: by arm the players, those with a later combining day and the
+ * share, and treatment minus control in points with its 95% interval (null as in jarArms).
+ */
+export function keepArms(cells: readonly KeepCohortCell[]) {
+  const arm = (name: string) => {
+    const mine = cells.filter((c) => c.arm === name);
+    const [players, later] = [sum(mine.map((c) => c.players)), sum(mine.map((c) => c.later))];
+    return { players, later, later_pct: pct(later, players) };
+  };
+  const [control, treatment] = [arm("control"), arm("treatment")];
+  const gap = armDifference(shareOfArm("control", control.later, control.players), shareOfArm("treatment", treatment.later, treatment.players));
+  return { control, treatment, later_difference: gap && gap.high > gap.low ? gap : null };
 }
 
 /**
@@ -1096,10 +1179,16 @@ export interface Raw {
   /**
    * "Keep" (collectKeep): the activated Chromebook new players whose day 0 is a complete local
    * day since `from`, by arm, and `reached`, those of them with KEEP_PLAN.cardFound discoveries by
-   * combining on day 0. With `error` instead when its query failed. Null while KEEP_DOOR_FROM is;
-   * absent in older fixtures.
+   * combining on day 0. `cohort`: the activated new players on any device, for the outcome.
+   * `returns`: the complete local days after day 0 on which the players of `arms` came back
+   * (`days`), and those that began from the card's bookmark (`kept`), before and from
+   * KEEP_PLAN.decidedFrom (`school`); both are absent in older fixtures, and when their own query
+   * failed (`cohortError`, `returnsError`). With `error` instead when the first one failed. Null while KEEP_DOOR_FROM is; absent in older fixtures.
    */
-  keep?: { from: string; arms: { arm: string; players: number; reached: number }[] } | { from: string; error: string } | null;
+  keep?:
+    | { from: string; arms: { arm: string; players: number; reached: number }[]; cohort?: KeepCohortCell[]; returns?: { arm: string; school: boolean; days: number; kept: number }[]; cohortError?: string; returnsError?: string }
+    | { from: string; error: string }
+    | null;
   /**
    * The Ask (collectAsk): the real players over its bar now, by arm, and how many of them have a
    * row of feedback already (were asked). With `error` instead when its query failed (the table
@@ -1324,8 +1413,8 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   // Not saved. An arm with no row has no records. Its rows are by arm and arm of the jar: the
   // arm's numbers add those up, and `by_jar` keeps them apart.
   const saveLab = raw.saveLab && !("error" in raw.saveLab) ? raw.saveLab : null;
-  const saveArm = (arm: string, jar?: string) => {
-    const mine = (saveLab?.arms ?? []).filter((a) => a.arm === arm && (jar === undefined || a.jar === jar));
+  const saveArm = (rows: readonly SaveLabArm[], arm: string, jar?: string) => {
+    const mine = rows.filter((a) => a.arm === arm && (jar === undefined || a.jar === jar));
     const [records, keyed, opened, later] = [sum(mine.map((a) => a.records)), sum(mine.map((a) => a.keyed)), sum(mine.map((a) => a.opened)), sum(mine.map((a) => a.later))];
     return { records, keyed, keyed_pct: pct(keyed, records), opened, later, later_pct: pct(later, records) };
   };
@@ -1335,17 +1424,32 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
     const keyed = armDifference(shareOfArm("control", a.keyed, a.records), shareOfArm("treatment", b.keyed, b.records));
     return { later_difference: later && later.high > later.low ? later : null, keyed_difference: keyed && keyed.high > keyed.low ? keyed : null };
   };
-  const saveArms = saveLab ? { control: saveArm("control"), treatment: saveArm("treatment") } : null;
-  const saveGap = saveArms && saveGaps(saveArms.control, saveArms.treatment);
-  const saveByJar =
-    saveLab && saveLab.arms.some((a) => a.jar !== undefined)
+  /** Every read of some records: by arm, the two differences, and the same within each arm of the jar. */
+  const saveReads = (rows: readonly SaveLabArm[]) => {
+    const [control, treatment] = [saveArm(rows, "control"), saveArm(rows, "treatment")];
+    const byJar = rows.some((a) => a.jar !== undefined)
       ? Object.fromEntries(
           ["control", "treatment"].map((jar) => {
-            const [a, b] = [saveArm("control", jar), saveArm("treatment", jar)];
+            const [a, b] = [saveArm(rows, "control", jar), saveArm(rows, "treatment", jar)];
             return [jar, { control: a, treatment: b, ...saveGaps(a, b) }];
           }),
         )
       : null;
+    return { control, treatment, ...saveGaps(control, treatment), by_jar: byJar };
+  };
+  const saveAll = saveLab && saveReads(saveLab.arms);
+  /**
+   * Whether the 7 days after a first day are all complete local days. Until then its players have
+   * had no time to come back, so they are pending in every decision read (not saved, the Night
+   * Jar, Keep): they would pull both arms' later shares, and a harm stop, toward 0.
+   */
+  const followed = (day0: string) => addDays(day0, 7) <= through;
+  /** The decision's records with a first day up to `to` (note (a) on SAVE_LAB_PLAN); null in data without first days. */
+  const saveDecided = (to: string) => {
+    if (!saveLab?.arms.some((a) => a.day0 !== undefined)) return null;
+    const mine = saveLab.arms.filter((a) => a.december === true && a.day0 !== undefined && a.day0 >= SAVE_LAB_PLAN.decidedFrom && a.day0 <= to);
+    return { to, ...saveReads(mine.filter((a) => followed(a.day0!))), pending: sum(mine.filter((a) => !followed(a.day0!)).map((a) => a.records)) };
+  };
 
   // The Night Jar. Its counters are written only by the jar's two actions, so every day counts.
   // A refused planting stores no jar, so the plantings tried are those set and those refused.
@@ -1358,10 +1462,8 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
   // apart and is not among them (the rule on NIGHT_JAR_PLAN).
   const inWindow = (day0: string) => day0 >= NIGHT_JAR_PLAN.decidedFrom && day0 <= NIGHT_JAR_PLAN.decidedTo && isSchoolDay(day0);
   const fullFollowUp = (day0: string) => followUpSchoolDays(day0) >= NIGHT_JAR_PLAN.minFollowUpSchoolDays;
-  // A first day whose 7 days of follow-up are not all complete local days yet is pending: its
-  // players have had no time to come back, so it would pull both arms' later shares (and the
-  // harm stop) toward 0. It joins the decision on the read after its 7th day.
-  const followed = (day0: string) => addDays(day0, 7) <= through;
+  // A first day that is not `followed` yet is pending. It joins the decision on the read after
+  // its 7th day.
   const jarDecided = jarCells.filter((x) => inWindow(x.day0) && followed(x.day0) && fullFollowUp(x.day0));
   const jarShort = jarCells.filter((x) => inWindow(x.day0) && followed(x.day0) && !fullFollowUp(x.day0));
   const jarPending = jarCells.filter((x) => inWindow(x.day0) && !followed(x.day0));
@@ -1424,6 +1526,30 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
 
   // Keep: its first read, and its counters, which are written only while it is on.
   const keepRaw = raw.keep && !("error" in raw.keep) ? raw.keep : null;
+  // Its outcome (KEEP_PLAN): the decision's first days, whole and within each arm of the jar, and
+  // every first day since it began. The harm stop reads both, as the page prints them.
+  const keepCells = keepRaw?.cohort ?? null;
+  const keepOutcome = keepCells && (() => {
+    const mine = keepCells.filter((x) => x.day0 >= KEEP_PLAN.decidedFrom && x.day0 <= KEEP_PLAN.decidedTo);
+    const done = mine.filter((x) => followed(x.day0));
+    const decided = keepArms(done);
+    const all = keepArms(keepCells.filter((x) => followed(x.day0)));
+    const harm = (x: typeof all) =>
+      Math.min(x.control.players, x.treatment.players) >= KEEP_PLAN.harmMinPlayers && x.later_difference !== null && Number(x.later_difference.diff.toFixed(1)) <= KEEP_PLAN.harmPoints; // as points() prints it
+    return {
+      ...decided,
+      by_jar: { control: keepArms(done.filter((x) => x.jar === "control")), treatment: keepArms(done.filter((x) => x.jar === "treatment")) },
+      pending: sum(mine.filter((x) => !followed(x.day0)).map((x) => x.players)),
+      harm_stop: harm(decided),
+      all: { ...all, harm_stop: harm(all) },
+    };
+  })();
+  /** The return days of one arm before (`false`) or from (`true`) KEEP_PLAN.decidedFrom, and those that began from the bookmark. */
+  const keepReturns = (arm: string, school: boolean) => {
+    const mine = (keepRaw?.returns ?? []).filter((x) => x.arm === arm && x.school === school);
+    const [days, kept] = [sum(mine.map((x) => x.days)), sum(mine.map((x) => x.kept))];
+    return { days, kept, kept_pct: pct(kept, days) };
+  };
   // The Ask: its counters by arm since its start day (counters are kept 90 days), and who is over
   // its bar now. Counts only: never a word of an answer.
   const askRaw = raw.ask && !("error" in raw.ask) ? raw.ask : null;
@@ -1628,27 +1754,33 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
      * of recent records is still rising, in both arms alike. `networks`: networks with a flagged
      * day since `from`. `unread`: why the records could not be read (the table forgetful_nets is
      * missing until migration 0014); the numbers are then null, as they are while `from` is.
+     * `decided`: the same reads over the decision's records alone (note (a) on SAVE_LAB_PLAN):
+     * first days `plan.decidedFrom` to `to` whose 7 days are over, on the networks flagged in
+     * December, with `pending`, the records whose 7 days are not. `late`: the same with every
+     * first day a read on `plan.lateRead` takes, from the day after `plan.read`; null before.
      */
     save_lab: {
       enabled: SAVE_LAB.enabled,
       from: raw.saveLab?.from ?? null,
       unread: raw.saveLab && "error" in raw.saveLab ? raw.saveLab.error : null,
       networks: saveLab?.networks ?? null,
-      control: saveArms?.control ?? null,
-      treatment: saveArms?.treatment ?? null,
+      control: saveAll?.control ?? null,
+      treatment: saveAll?.treatment ?? null,
       /**
        * Treatment minus control of later_pct, in points, with its 95% interval. Null until both
        * arms have two records and one of them a share between 0 and 100%: before that the
        * normal approximation gives an interval of no width.
        */
-      later_difference: saveGap?.later_difference ?? null,
+      later_difference: saveAll?.later_difference ?? null,
       /** The same for keyed_pct: the key-share gap of the small-feature branch of the rule. */
-      keyed_difference: saveGap?.keyed_difference ?? null,
+      keyed_difference: saveAll?.keyed_difference ?? null,
       /**
        * The same reads within each arm of the Night Jar (`control`, `treatment`): each holds both
        * arms of not saved and the two differences. Null in data without the jar's arm.
        */
-      by_jar: saveByJar,
+      by_jar: saveAll?.by_jar ?? null,
+      decided: saveDecided(SAVE_LAB_PLAN.decidedTo),
+      late: through >= SAVE_LAB_PLAN.read ? saveDecided(addDays(SAVE_LAB_PLAN.hardStop, -7)) : null,
       /** The experiment's record: the first week's read of the mechanism, then the decision. */
       plan: SAVE_LAB_PLAN,
     },
@@ -1775,15 +1907,29 @@ export function build(raw: Raw, nowMs: number, opts: { weeks: number; imageCap: 
      * day 0 is a complete local day since `from` (KEEP_DOOR_FROM), those created on a flagged
      * network-day aside, by arm, with `reached`: those with plan.cardFound discoveries by
      * combining on day 0, the card's moment. `counters`: the daily stats keep:*, every day added
-     * up. `unread`: why its query failed. Null while KEEP_DOOR_FROM is.
+     * up. `returns`: the treatment arm's return days from plan.decidedFrom and those that began
+     * from the card's bookmark; `returns_before` the same before that day, and `returns_control`
+     * the control arm's from it (it never sees the card, so a 'kept' day there is a passed-on
+     * link). `outcome`: later combining days by arm over the decision's first days whose 7 days
+     * are over, the same within each arm of the Night Jar (`by_jar`), the players `pending`,
+     * `harm_stop`, and `all`, the same over every first day since `from`, with its own
+     * `harm_stop`. Both are null in older fixtures, and when their query failed
+     * (`outcome_unread`, `returns_unread`). `unread`: why the first query failed. Null while
+     * KEEP_DOOR_FROM is.
      */
     keep: raw.keep
       ? {
           enabled: KEEP_DOOR.enabled,
           from: raw.keep.from,
           unread: "error" in raw.keep ? raw.keep.error : null,
+          outcome_unread: keepRaw?.cohortError ?? null,
+          returns_unread: keepRaw?.returnsError ?? null,
           control: keepRaw && (ofArm(keepRaw.arms, "control") ?? { arm: "control", players: 0, reached: 0 }),
           treatment: keepRaw && (ofArm(keepRaw.arms, "treatment") ?? { arm: "treatment", players: 0, reached: 0 }),
+          returns: keepRaw?.returns ? keepReturns("treatment", true) : null,
+          returns_before: keepRaw?.returns ? keepReturns("treatment", false) : null,
+          returns_control: keepRaw?.returns ? keepReturns("control", true) : null,
+          outcome: keepOutcome,
           counters: { ...keepStats, ctrl_d_pct: pct(keepStats.ctrl_d, keepStats.card), installed_pct: pct(keepStats.installed, keepStats.offer) },
           plan: KEEP_PLAN,
         }
@@ -2011,22 +2157,39 @@ function saveLabLines(c: Checkin): string[] {
     gap ? `, difference ${points(gap.diff)} points (95% interval ${points(gap.low)} to ${points(gap.high)})` : "";
   const keyGap = e.keyed_difference ? `, gap ${points(e.keyed_difference.diff)} points` : "";
   // Within each arm of the jar: the returning treatment records of December were mostly jar-treatment records.
-  const byJar = e.by_jar
-    ? (["control", "treatment"] as const).map((jar) => {
-        const x = e.by_jar![jar]!;
-        return `  Within the jar's ${jar} arm: later day ${later(x.control)} control, ${later(x.treatment)} treatment${difference(x.later_difference)}.`;
-      })
-    : [];
+  const byJar = (reads: typeof e.by_jar, of = "Within") =>
+    reads
+      ? (["control", "treatment"] as const).map((jar) => {
+          const x = reads[jar]!;
+          return `  ${of} the jar's ${jar} arm: holding a lab key ${share(x.control.keyed_pct)} and ${share(x.treatment.keyed_pct)}${difference(x.keyed_difference)}; later day ${later(x.control)} control, ${later(x.treatment)} treatment${difference(x.later_difference)}.`;
+        })
+      : [];
+  // The decision's own records; nothing in data without first days.
+  const decision = (d: typeof e.decided, name: string) => {
+    if (d === null) return [];
+    const which = `  ${name} (first days ${md(plan.decidedFrom)} to ${md(d.to)}, networks flagged ${md(plan.flaggedFrom)} to ${md(plan.flaggedTo)})`;
+    const pending = d.pending > 0 ? `${count(d.pending, "record")} not followed for 7 days yet` : "";
+    if (d.control.records + d.treatment.records === 0) return [`${which}: none yet${pending && `, ${pending}`}.`];
+    return [
+      `${which}: ${int(d.control.records)} control and ${int(d.treatment.records)} treatment followed for 7 days${pending && `, ${pending}`}; ` +
+        `holding a lab key ${share(d.control.keyed_pct)} and ${share(d.treatment.keyed_pct)}${difference(d.keyed_difference)}; ` +
+        `later day ${later(d.control)} control, ${later(d.treatment)} treatment${difference(d.later_difference)}.`,
+      ...byJar(d.by_jar, `${name} within`),
+    ];
+  };
   return [
     title,
     `${since} ${int(a.records)} control and ${int(b.records)} treatment activated new records.`,
     `  Holding a lab key: ${share(a.keyed_pct)} control, ${share(b.keyed_pct)} treatment${keyGap} (${bar}).`,
     `  Opened again by key: ${int(a.opened)} control, ${int(b.opened)} treatment.`,
     `  Played on a later day within 7 days: ${later(a)} control, ${later(b)} treatment${difference(e.later_difference)}.`,
-    ...byJar,
-    `  Rule on ${named(plan.read)}: keep at +${plan.keepPoints} points or more with ${plan.minRecords}+ records an arm; below +${plan.keepPoints}, keep it as a small feature on ` +
-      `flagged networks if the key-share gap is +${plan.smallKeyPoints} points or more with ${plan.smallMinRecords}+ records an arm; otherwise remove it. ` +
-      `If the jar is switched off at its ${md(NIGHT_JAR_PLAN.futilityRead)} read, use only the records created before that.`,
+    ...byJar(e.by_jar),
+    ...decision(e.decided, "Decision records"),
+    ...decision(e.late, "Late read"),
+    `  Rule on ${named(plan.read)}, on the decision records: with under ${plan.minRecords} records in an arm decide nothing, run on to ${md(plan.hardStop)} and read the late read on ${named(plan.lateRead)}. ` +
+      `Else keep at +${plan.keepPoints} points or more; below that, keep it as a small feature on flagged networks if the key-share gap is +${plan.smallKeyPoints} points or more with ${plan.smallMinRecords}+ records an arm; otherwise remove it.`,
+    `  With the jar: if the gap that passes is under its bar within the jar's control arm, decide both on ${named(plan.lateRead)} (by the pooled gaps if the jar is kept, by those within its control arm if it is removed). ` +
+      `If the jar is off by the day of a read, only its control arm decides, by the same rule and record counts. On ${named(plan.lateRead)} nothing waits any longer: too few records means remove.`,
     ...off,
   ];
 }
@@ -2152,22 +2315,61 @@ function powDrawLines(c: Checkin): string[] {
     d.days.length === 0 || d.bits.length === 0
       ? `  Decision: no school day from ${md(p.from)} counted yet.`
       : `  Decision, ${d.days.length} of ${p.schoolDays} school days from ${md(p.from)} (through ${md(d.days.at(-1)!)}): ${bits(d.bits)}${gap(d.difference)}.`,
-    `  Rule: ${p.schoolDays} school days from ${md(p.from)}; kill if the decision's interval's upper end is under +${p.killHighPoints} points, or if new records per network rise in the low arm.`,
+    `  Rule on ${named(p.read)}, after ${p.schoolDays} school days from ${md(p.from)}: the fewest bits for everyone if the decision's gap is ${p.lowFromPoints} points or more and that arm brings in no more duplicate records (by hand: the query in register entry 7); ` +
+      `otherwise the most bits. Change the code after ${md(NIGHT_JAR_PLAN.decidedTo)}; more duplicates or a complaint end the draw at once.`,
   ];
 }
 
-/** Keep: its first read, the Chromebook players who reach the card's moment, and its counters. Nothing without a read. */
+/**
+ * Keep: the Chromebook players who reach the card's moment, its counters, the 'kept' share of the
+ * treatment arm's return days, the outcome, whole and since its first day, and the rule.
+ * Nothing without a read.
+ */
 function keepLines(c: Checkin): string[] {
   const e = c.keep;
   // Nothing while the data has no read of it (older fixtures, or a run without its query).
   if (e === null) return KEEP_DOOR_FROM === null && KEEP_DOOR.enabled ? ["Experiment: keep is switched on, but KEEP_DOOR_FROM in scripts/analytics/checkin.ts is not set."] : [];
   if (e.control === null || e.treatment === null) return [`Experiment: keep is not yet readable${e.unread === null ? "" : ` (${e.unread})`}.`];
   const [a, b, n, p] = [e.control, e.treatment, e.counters, e.plan];
+  // Until the jar's frozen first days are over a decision is only noted; the code changes after.
+  const frozenTo = NIGHT_JAR_PLAN.decidedTo;
+  const takeOut = `take the card out${c.local_days_through <= frozenTo ? ` after ${md(frozenTo)}` : ""}`;
+  const r = e.returns;
+  const r0 = e.returns_before;
+  const kept = (x: { days: number; kept: number; kept_pct: number | null }) => `${int(x.kept)} of ${int(x.days)} (${share(x.kept_pct)})`;
+  const returns =
+    r && r0
+      ? [
+          `  'kept' on the treatment arm's return days (Chromebooks) from ${md(p.decidedFrom)}: ${r.days === 0 ? "no such day yet" : kept(r)}; ` +
+            `go at ${p.keptGoPct}% on ${named(p.keptGoRead)}, stop under ${p.keptStopPct}% on ${named(p.keptStopRead)}. Before that day: ${kept(r0)}.`,
+        ]
+      : e.returns_unread === null
+        ? []
+        : [`  The 'kept' share is not yet readable (${e.returns_unread}).`];
+  const o = e.outcome;
+  const later = (x: ReturnType<typeof keepArms>) =>
+    `${share(x.control.later_pct)} (${int(x.control.later)} of ${int(x.control.players)}) control, ${share(x.treatment.later_pct)} (${int(x.treatment.later)} of ${int(x.treatment.players)}) treatment` +
+    `${x.later_difference ? `, difference ${points(x.later_difference.diff)} points (95% interval ${points(x.later_difference.low)} to ${points(x.later_difference.high)})` : ""}`;
+  const some = (x: ReturnType<typeof keepArms>) => x.control.players + x.treatment.players > 0;
+  const outcome = o
+    ? [
+        `  Played on a later day within 7 days (new players on any device, first days ${md(p.decidedFrom)} to ${md(p.decidedTo)}): ${some(o) ? later(o) : "no first day followed for 7 days yet"}${o.harm_stop ? " !" : ""}` +
+          `${o.pending > 0 ? `; ${count(o.pending, "player")} not followed for 7 days yet` : ""}.`,
+        ...(some(o) ? (["control", "treatment"] as const).map((jar) => `  Within the jar's ${jar} arm: ${later(o.by_jar[jar])}.`) : []),
+        ...(some(o.all) ? [`  Every first day since ${md(e.from)}, the break too: ${later(o.all)}${o.all.harm_stop ? " !" : ""}.`] : []),
+        `  Rule: outcome read ${named(p.read)} inside the jar's arms; harm stop each Saturday at ${points(p.harmPoints)} points or lower with ${p.harmMinPlayers}+ players an arm, on the first days from ${md(p.decidedFrom)} or on every one. ` +
+          `Decide on these dates, change the code after ${md(frozenTo)}; a harm stop or a complaint at once.`,
+      ]
+    : e.outcome_unread === null
+      ? []
+      : [`  The outcome and its harm stop are not yet readable (${e.outcome_unread}).`];
   return [
     `Experiment: keep (digit ${KEEP_DOOR.digit}), since ${md(e.from)}: Chromebook new players who reached ${p.cardFound} discoveries on day 0, ` +
       `${int(a.reached)} of ${int(a.players)} control and ${int(b.reached)} of ${int(b.players)} treatment.${e.enabled ? "" : " It is switched off now (KEEP_DOOR.enabled in server/game/arm.ts)."}`,
-    `  Cards ${int(n.card)}, Ctrl + D on ${int(n.ctrl_d)} (${share(n.ctrl_d_pct)}; after ${int(p.cardsRead)} cards go at ${p.ctrlDGoPct}%, stop under ${p.ctrlDStopPct}%; stop early at ${int(p.earlyCards)} cards with ${p.earlyPresses} presses or fewer${n.card >= p.earlyCards && n.card < p.cardsRead && n.ctrl_d <= p.earlyPresses ? ": MET, take the card out" : ""}); ` +
-      `install offers ${int(n.offer)}, installed ${int(n.installed)} (${num1(n.installed_pct)} per 100; go at ${p.installGoPct}, stop under ${p.installStopPct}); 'kept' loads ${int(n.kept)}.`,
+    `  Cards ${int(n.card)}, Ctrl + D on ${int(n.ctrl_d)} (${share(n.ctrl_d_pct)}; after ${int(p.cardsRead)} cards go at ${p.ctrlDGoPct}%, stop under ${p.ctrlDStopPct}%; stop early at ${int(p.earlyCards)} cards with ${p.earlyPresses} presses or fewer${n.card >= p.earlyCards && n.card < p.cardsRead && n.ctrl_d <= p.earlyPresses ? `: MET, ${takeOut}` : ""}); ` +
+      `install offers ${int(n.offer)}, installed ${int(n.installed)} (${num1(n.installed_pct)} per 100; go at ${p.installGoPct}, stop under ${p.installStopPct}, in between leave it on until ${md(p.read)}); 'kept' loads ${int(n.kept)}.`,
+    ...returns,
+    ...outcome,
   ];
 }
 
@@ -2604,41 +2806,43 @@ export async function collect(
     // flagged network-day: forgetful_nets holds the network and the UTC day, as the server
     // noted them when it told a new player there that the computer forgets (migration 0014).
     // Those whose day 0 is in the span and who combined on it are the records, counted by arm
-    // (`a`), and by arm of the Night Jar (`jar`), so the gap can be read within each of its arms.
+    // (`a`), and by arm of the Night Jar (`jar`), so the gap can be read within each of its arms,
+    // and by first day and whether the network was flagged in December (`december`), so build
+    // can pick out the decision's records (note (a) on SAVE_LAB_PLAN) from the same rows.
     // `later` is a day after day 0 with a combine, within 7 days. `n` counts the
     // networks flagged since the first day in a SELECT of its own, and the arms hang on its
     // one row, so the networks are read before there is a record: the arm is then NULL.
     // The table is missing until its migration is applied, and this must not take the page with
     // it: the block then says it is not yet readable, with the error.
-    // Before the read of Sat 01-30 this statement needs two more conditions, and its cohort
-    // holds a few records that were never told: both notes are on SAVE_LAB_PLAN.
+    // The cohort holds a few records that were never told: note (b) on SAVE_LAB_PLAN.
     try {
-      const rows = await query<{ networks: number; arm: string | null; jar: string | null; records: number | null; keyed: number | null; opened: number | null; later: number | null }>(
+      const rows = await query<{ networks: number; arm: string | null; jar: string | null; day0: string | null; december: boolean | null; records: number | null; keyed: number | null; opened: number | null; later: number | null }>(
         `WITH c AS (
-           SELECT p.id, ${SAVE_LAB_ARM} AS arm, ${NIGHT_JAR_ARM} AS jar, p.lab_key IS NOT NULL AS keyed, p.lab_key_used_at IS NOT NULL AS opened, min(d.day) AS day0
+           SELECT p.id, ${SAVE_LAB_ARM} AS arm, ${NIGHT_JAR_ARM} AS jar, p.lab_key IS NOT NULL AS keyed, p.lab_key_used_at IS NOT NULL AS opened, min(d.day) AS day0,
+                  EXISTS (SELECT 1 FROM ${s}.forgetful_nets e WHERE e.net = p.created_ip_hash AND e.day >= '${SAVE_LAB_PLAN.flaggedFrom}'::DATE AND e.day <= '${SAVE_LAB_PLAN.flaggedTo}'::DATE) AS december
              FROM ${s}.forgetful_nets f
              JOIN ${s}.players p ON p.created_ip_hash IS NOT NULL AND p.created_ip_hash = f.net AND (p.created_at AT TIME ZONE 'UTC')::DATE = f.day
              JOIN ${s}.player_days d ON d.player_id = p.id
             WHERE p.legacy_user_id IS NULL AND ${real}
-            GROUP BY p.id, p.public_id, p.created_at, p.lab_key, p.lab_key_used_at
+            GROUP BY p.id, p.public_id, p.created_at, p.created_ip_hash, p.lab_key, p.lab_key_used_at
            HAVING min(d.day) >= $2::DATE AND min(d.day) <= $3::DATE AND p.created_at >= min(d.day)::TIMESTAMPTZ - INTERVAL '2 days'
          ), k AS (
-           SELECT c.arm, c.jar, c.keyed, c.opened,
+           SELECT c.arm, c.jar, c.day0, c.december, c.keyed, c.opened,
                   EXISTS (SELECT 1 FROM ${s}.player_days x WHERE x.player_id = c.id AND x.combines > 0 AND x.day > c.day0 AND x.day <= c.day0 + 7) AS later
              FROM c JOIN ${s}.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0
             WHERE d0.combines > 0
          ), a AS (
-           SELECT arm, jar, count(*) AS records, count(*) FILTER (WHERE keyed) AS keyed, count(*) FILTER (WHERE opened) AS opened, count(*) FILTER (WHERE later) AS later
-             FROM k GROUP BY 1, 2
+           SELECT arm, jar, day0, december, count(*) AS records, count(*) FILTER (WHERE keyed) AS keyed, count(*) FILTER (WHERE opened) AS opened, count(*) FILTER (WHERE later) AS later
+             FROM k GROUP BY 1, 2, 3, 4
          ), n AS (
            SELECT count(DISTINCT net) AS networks FROM ${s}.forgetful_nets WHERE day >= $2::DATE
          )
-         SELECT n.networks::INT4 AS networks, a.arm, a.jar, a.records::INT4 AS records, a.keyed::INT4 AS keyed, a.opened::INT4 AS opened, a.later::INT4 AS later
-           FROM n LEFT JOIN a ON true ORDER BY 2, 3`,
+         SELECT n.networks::INT4 AS networks, a.arm, a.jar, a.day0::STRING AS day0, a.december, a.records::INT4 AS records, a.keyed::INT4 AS keyed, a.opened::INT4 AS opened, a.later::INT4 AS later
+           FROM n LEFT JOIN a ON true ORDER BY 2, 3, 4, 5`,
         [internal, saveLabFrom, through],
       );
       const arms = rows.flatMap((r) =>
-        r.arm === null ? [] : [{ arm: r.arm, jar: r.jar ?? "control", records: Number(r.records ?? 0), keyed: Number(r.keyed ?? 0), opened: Number(r.opened ?? 0), later: Number(r.later ?? 0) }],
+        r.arm === null ? [] : [{ arm: r.arm, jar: r.jar ?? "control", ...(r.day0 == null ? {} : { day0: r.day0, december: r.december === true }), records: Number(r.records ?? 0), keyed: Number(r.keyed ?? 0), opened: Number(r.opened ?? 0), later: Number(r.later ?? 0) }],
       );
       saveLab = { from: saveLabFrom, networks: Number(rows[0]?.networks ?? 0), arms };
     } catch (e) {
@@ -2818,25 +3022,36 @@ export async function collect(
 }
 
 /**
- * "Keep", in one statement of its own (Raw.keep): the real new players on a Chromebook (the
- * cohort rule of collect) whose day 0 is in the span and who combined on it, those created on a
+ * "Keep", in three statements of its own (Raw.keep). The first: the real new players on a
+ * Chromebook (the cohort rule of collect) whose day 0 is in the span and who combined on it, those created on a
  * flagged network-day aside (the server offers them nothing in either arm), by the arm of
  * KEEP_DOOR's digit, with how many made KEEP_PLAN.cardFound discoveries by combining on day 0,
- * counted as the jar's day-0 query counts them. Null while `from` is; when the statement fails
- * (forgetful_nets missing, a timeout) the line says it is not yet readable, with the error.
+ * counted as the jar's day-0 query counts them. The second (`cohort`): the same new players on
+ * any device, by first day, arm and arm of the Night Jar, with how many combined on a day after
+ * day 0, within 7 days of it. The third (`returns`): the complete local days after day 0 on which
+ * the first statement's players have a row, and those whose first load came by the card's
+ * bookmark (player_days.entry, the day's first), before and from KEEP_PLAN.decidedFrom. Null
+ * while `from` is; when a statement fails (forgetful_nets missing, a timeout) the line says what
+ * is not yet readable, with the error. The second and third fail alone: the first read, the
+ * counters and their early stop stay on the page.
  */
 export async function collectKeep(db: pg.PoolClient, s: string, internal: string[], through: string, from: string | null = KEEP_DOOR_FROM): Promise<Raw["keep"]> {
   if (from === null) return null;
   const real = "coalesce(p.acq_ua_class, '') <> 'bot' AND p.switched_away_at IS NULL AND NOT (p.public_id::STRING = ANY($1::STRING[]))";
-  try {
-    const { rows } = await db.query<{ arm: string; players: number; reached: number }>(
-      `WITH c AS (
-         SELECT p.id, ${KEEP_ARM} AS arm, min(d.day) AS day0
+  // The new players of the span, on `device` alone when it is given.
+  const firstDays = (device = "") => `c AS (
+         SELECT p.id, ${KEEP_ARM} AS arm, ${NIGHT_JAR_ARM} AS jar, min(d.day) AS day0
            FROM ${s}.players p JOIN ${s}.player_days d ON d.player_id = p.id
-          WHERE p.legacy_user_id IS NULL AND ${real} AND p.acq_ua_class = 'chromeos' AND NOT ${flaggedSql(s)}
+          WHERE p.legacy_user_id IS NULL AND ${real}${device && ` AND p.acq_ua_class = '${device}'`} AND NOT ${flaggedSql(s)}
           GROUP BY p.id, p.public_id, p.created_at
          HAVING min(d.day) >= $2::DATE AND min(d.day) <= $3::DATE AND p.created_at >= min(d.day)::TIMESTAMPTZ - INTERVAL '2 days'
-       ), a AS (
+       )`;
+  const span = [internal, from, through];
+  const why = (e: unknown) => (e as Error).message.replace(/\s+/g, " ").trim();
+  let arms: { arm: string; players: number; reached: number }[];
+  try {
+    const { rows } = await db.query<{ arm: string; players: number; reached: number }>(
+      `WITH ${firstDays("chromeos")}, a AS (
          SELECT c.id, c.arm, count(v.element_id) AS found
            FROM c JOIN ${s}.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0
            LEFT JOIN ${s}.discoveries v ON v.player_id = c.id AND v.source = 'combine'
@@ -2846,12 +3061,43 @@ export async function collectKeep(db: pg.PoolClient, s: string, internal: string
        )
        SELECT arm, count(*)::INT4 AS players, count(*) FILTER (WHERE found >= ${KEEP_PLAN.cardFound})::INT4 AS reached
          FROM a GROUP BY 1 ORDER BY 1`,
-      [internal, from, through],
+      span,
     );
-    return { from, arms: rows.map((r) => ({ arm: r.arm, players: Number(r.players), reached: Number(r.reached) })) };
+    arms = rows.map((r) => ({ arm: r.arm, players: Number(r.players), reached: Number(r.reached) }));
   } catch (e) {
-    return { from, error: (e as Error).message.replace(/\s+/g, " ").trim() };
+    return { from, error: why(e) };
   }
+  const read: Exclude<NonNullable<Raw["keep"]>, { error: string }> = { from, arms };
+  try {
+    const { rows } = await db.query<KeepCohortCell>(
+      `WITH ${firstDays()}, k AS (
+         SELECT c.day0, c.arm, c.jar,
+                EXISTS (SELECT 1 FROM ${s}.player_days x WHERE x.player_id = c.id AND x.combines > 0 AND x.day > c.day0 AND x.day <= c.day0 + 7) AS later
+           FROM c JOIN ${s}.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0
+          WHERE d0.combines > 0
+       )
+       SELECT day0::STRING AS day0, arm, jar, count(*)::INT4 AS players, count(*) FILTER (WHERE later)::INT4 AS later
+         FROM k GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
+      span,
+    );
+    read.cohort = rows.map((r) => ({ day0: r.day0, arm: r.arm, jar: r.jar, players: Number(r.players), later: Number(r.later) }));
+  } catch (e) {
+    read.cohortError = why(e);
+  }
+  try {
+    const { rows } = await db.query<{ arm: string; school: boolean; days: number; kept: number }>(
+      `WITH ${firstDays("chromeos")}
+       SELECT c.arm, x.day >= '${KEEP_PLAN.decidedFrom}'::DATE AS school, count(*)::INT4 AS days, count(*) FILTER (WHERE x.entry = 'kept')::INT4 AS kept
+         FROM c JOIN ${s}.player_days d0 ON d0.player_id = c.id AND d0.day = c.day0 AND d0.combines > 0
+         JOIN ${s}.player_days x ON x.player_id = c.id AND x.day > c.day0 AND x.day <= $3::DATE
+        GROUP BY 1, 2 ORDER BY 1, 2`,
+      span,
+    );
+    read.returns = rows.map((r) => ({ arm: r.arm, school: r.school === true, days: Number(r.days), kept: Number(r.kept) }));
+  } catch (e) {
+    read.returnsError = why(e);
+  }
+  return read;
 }
 
 /**
