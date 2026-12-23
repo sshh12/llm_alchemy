@@ -243,16 +243,10 @@ export const SAVE_LAB_FROM: string | null = "2026-12-15";
  * remove it (the flag, the door, the pill, the card, the rule, the table and this block, in
  * one change; but the rule, its notes of network-days and the table only after `lateRead`: the
  * reads of the Night Jar and of Keep leave those network-days out until then). With fewer than
- * `minRecords` records in an arm nothing is decided yet: run on to `hardStop`. A read on
- * `lateRead` takes the first days from `decidedFrom` whose 7 days are over by `hardStop`; nothing
- * waits any longer then, so too few records means remove.
- * With the Night Jar (amended 2026-12-22, before the January records: in December both gaps were
- * in the jar's treatment arm): while the jar is undecided, a gap that passes, of the later day or
- * of the key share, but is under its bar within the jar's control arm decides nothing: the arms
- * stay on and it is decided with the jar on `lateRead`, by the pooled gaps if the jar is kept and
- * by those within its control arm if it is removed. If the jar is off by the day of a read, for
- * whatever reason, only its control arm decides, by the same rule and record counts: that arm
- * never saw the jar, so its records from after the switch count too.
+ * `minRecords` records in an arm, run on to `hardStop`. If it passes only because of the Night Jar
+ * (2026-12-22: in December the gain sat in the jar's treatment arm), both are decided on
+ * `lateRead`, on the first days whose 7 days are over by `hardStop`; if the jar is off by then, only
+ * the jar's control arm counts.
  * The gap is also read within each arm of the jar (`by_jar` in
  * --json and two lines on the page): the returning treatment records of December were mostly
  * jar-treatment records too. The first week reads only the
@@ -431,6 +425,9 @@ export const KEEP_DOOR_FROM: string | null = "2026-12-19";
  * control. Only first days whose 7 days are over count. Harm stop, on any Saturday read:
  * `harmPoints` points or lower with `harmMinPlayers` or more players in each arm, on the
  * decision's first days or on every first day since KEEP_DOOR_FROM, the winter break's included.
+ * The rule on `read`: keep for everyone each offer still over its own stop bar, unless it clearly
+ * hurts return: a harm stop, or the outcome's interval over the decision's first days wholly below
+ * zero. A gain is too small to show in this many players, so none is asked for.
  * Decided on these dates, but the code changes only after the Night Jar's frozen first days
  * (NIGHT_JAR_PLAN.decidedTo), a harm stop or a complaint aside (2026-12-22): both change day 0.
  */
@@ -500,8 +497,7 @@ const AVOID_PLAN = { shipDropPct: 20, settled: "2026-12-21", settleBy: "2027-01-
  * difference at all): the low bits for everyone if the gap (low bits minus high bits) is
  * `lowFromPoints` points or more, as the page prints it, and the low arm does not bring in more
  * duplicate records (by hand, the query in register entry 7); otherwise the high bits for
- * everyone. That query has the bar and gives the verdict: without a bar the low arm is the
- * higher one half the time by chance. The code changes after the Night Jar's
+ * everyone. The code changes after the Night Jar's
  * frozen first days (NIGHT_JAR_PLAN.decidedTo), because the wait is part of day 0; more
  * duplicates or a complaint end the draw at once.
  */
@@ -2186,10 +2182,9 @@ function saveLabLines(c: Checkin): string[] {
     ...byJar(e.by_jar),
     ...decision(e.decided, "Decision records"),
     ...decision(e.late, "Late read"),
-    `  Rule on ${named(plan.read)}, on the decision records: with under ${plan.minRecords} records in an arm decide nothing, run on to ${md(plan.hardStop)} and read the late read on ${named(plan.lateRead)}. ` +
+    `  Rule on ${named(plan.read)}, on the decision records: under ${plan.minRecords} in an arm, wait for the late read on ${named(plan.lateRead)}. ` +
       `Else keep at +${plan.keepPoints} points or more; below that, keep it as a small feature on flagged networks if the key-share gap is +${plan.smallKeyPoints} points or more with ${plan.smallMinRecords}+ records an arm; otherwise remove it.`,
-    `  With the jar: if the gap that passes is under its bar within the jar's control arm, decide both on ${named(plan.lateRead)} (by the pooled gaps if the jar is kept, by those within its control arm if it is removed). ` +
-      `If the jar is off by the day of a read, only its control arm decides, by the same rule and record counts. On ${named(plan.lateRead)} nothing waits any longer: too few records means remove.`,
+    `  With the jar: if it passes only because of the jar (not within its control arm), decide both on ${named(plan.lateRead)}. If the jar is off by then, only its control arm counts.`,
     ...off,
   ];
 }
@@ -2316,7 +2311,7 @@ function powDrawLines(c: Checkin): string[] {
       ? `  Decision: no school day from ${md(p.from)} counted yet.`
       : `  Decision, ${d.days.length} of ${p.schoolDays} school days from ${md(p.from)} (through ${md(d.days.at(-1)!)}): ${bits(d.bits)}${gap(d.difference)}.`,
     `  Rule on ${named(p.read)}, after ${p.schoolDays} school days from ${md(p.from)}: the fewest bits for everyone if the decision's gap is ${p.lowFromPoints} points or more and that arm brings in no more duplicate records (by hand: the query in register entry 7); ` +
-      `otherwise the most bits. Change the code after ${md(NIGHT_JAR_PLAN.decidedTo)}; more duplicates or a complaint end the draw at once.`,
+      `otherwise the most bits. Change the code after ${md(NIGHT_JAR_PLAN.decidedTo)}, at once on harm or a complaint.`,
   ];
 }
 
@@ -2357,7 +2352,8 @@ function keepLines(c: Checkin): string[] {
           `${o.pending > 0 ? `; ${count(o.pending, "player")} not followed for 7 days yet` : ""}.`,
         ...(some(o) ? (["control", "treatment"] as const).map((jar) => `  Within the jar's ${jar} arm: ${later(o.by_jar[jar])}.`) : []),
         ...(some(o.all) ? [`  Every first day since ${md(e.from)}, the break too: ${later(o.all)}${o.all.harm_stop ? " !" : ""}.`] : []),
-        `  Rule: outcome read ${named(p.read)} inside the jar's arms; harm stop each Saturday at ${points(p.harmPoints)} points or lower with ${p.harmMinPlayers}+ players an arm, on the first days from ${md(p.decidedFrom)} or on every one. ` +
+        `  Rule on ${named(p.read)}: keep for everyone each offer still over its own stop bar, unless it clearly hurts return: a harm stop, or the interval for ${md(p.decidedFrom)} to ${md(p.decidedTo)} wholly below zero. ` +
+          `Harm stop each Saturday at ${points(p.harmPoints)} points or lower with ${p.harmMinPlayers}+ players an arm, on the first days from ${md(p.decidedFrom)} or on every one. ` +
           `Decide on these dates, change the code after ${md(frozenTo)}; a harm stop or a complaint at once.`,
       ]
     : e.outcome_unread === null

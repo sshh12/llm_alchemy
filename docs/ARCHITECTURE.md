@@ -1351,14 +1351,10 @@ button. `SAVE_LAB` in `server/game/arm.ts` is its switch and holds its digit.
   the January records): keep it as a small
   feature on the flagged networks if the share of records holding a lab key is 10 points or
   more higher in treatment, with 100 or more records in each arm; otherwise remove it. With
-  fewer than 120 in an arm, run on to the hard stop, Fri 2027-02-26. With the Night Jar (amended
-  2026-12-22, before the January records): if the gap that passes, of the later day or of the
-  key share, is under its bar within the jar's control arm, the arms stay on and it is decided
-  with the jar on Sat 02-27, on the first days 01-04 to 02-19, by the pooled gaps if the jar is
-  kept and by those within its control arm if it is removed. If the jar is off by the day of a
-  read, only its control arm decides, by the same rule and record counts; that arm never saw the
-  jar, so its later records count too. On 02-27 nothing waits any longer: too few records means
-  remove. The gap is read within each arm of the jar as well as pooled: in December 14 of
+  fewer than 120 in an arm, run on to the hard stop, Fri 2027-02-26. If it
+  passes only because of the Night Jar (the lines within the jar's control arm), both are decided
+  on Sat 02-27, on the first days 01-04 to 02-19; if the jar is off by then, only its control arm
+  counts. The gap is read within each arm of the jar as well as pooled: in December 14 of
   the 15 returning treatment records were jar-treatment records too. The first week (live from local day 2026-12-15) reads only the mechanism, on Sat
   12-19: the share of treatment records that hold a lab key, against a bar of 30% (about 10%
   is expected in control).
@@ -1827,9 +1823,10 @@ arm gets nothing.
   as the later days of the Chromebook new players whose first load has the entry `kept`; icons
   per 100 toasts by 01-03 (go at 8, stop under 3, in between the offer stays on until 02-27).
   Harm stop, each Saturday: -5 points on 300 an arm, on those first days or on every one
-  since it began, the winter break's included. The
-  decisions are made on their dates, but the code changes after 02-12 (the Night Jar's frozen
-  first days), a harm stop or a complaint aside. What cannot be
+  since it began, the winter break's included. The rule on 02-27: keep for
+  everyone each offer still over its own stop bar, unless it clearly hurts return (a harm stop, or
+  the interval for the first days 01-04 to 02-12 wholly below zero). The decisions are made on their dates, but the code changes after 02-12 (the Night Jar's
+  frozen first days), a harm stop or a complaint aside. What cannot be
   known before it ships: whether managed Chromebooks show the bookmarks bar.
 - **Switching it off** is `KEEP_DOOR.enabled` and the test that pins it in `arm.test.ts`: no
   query, no `keep` in any response, 404 for the action, so no page makes an offer.

@@ -1716,10 +1716,9 @@ describe("not saved", () => {
   const TITLE = "Experiment: not saved (computers that forget the player; decided on records of 01-04 to 01-22, read Sat 01-30; hard stop 2027-02-26)";
   /** The amended rule of the 01-30 read, the last line of the block. */
   const RULE = [
-    "Rule on Sat 01-30, on the decision records: with under 120 records in an arm decide nothing, run on to 02-26 and read the late read on Sat 02-27. " +
+    "Rule on Sat 01-30, on the decision records: under 120 in an arm, wait for the late read on Sat 02-27. " +
       "Else keep at +8 points or more; below that, keep it as a small feature on flagged networks if the key-share gap is +10 points or more with 100+ records an arm; otherwise remove it.",
-    "With the jar: if the gap that passes is under its bar within the jar's control arm, decide both on Sat 02-27 (by the pooled gaps if the jar is kept, by those within its control arm if it is removed). " +
-      "If the jar is off by the day of a read, only its control arm decides, by the same rule and record counts. On Sat 02-27 nothing waits any longer: too few records means remove.",
+    "With the jar: if it passes only because of the jar (not within its control arm), decide both on Sat 02-27. If the jar is off by then, only its control arm counts.",
   ];
   /** The experiment's lines: from its title to the next blank line or the next experiment. */
   const block = (page: string[]) => {
@@ -2631,7 +2630,7 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
     expect(lines[1]).toBe("  Decision: no school day from 01-04 counted yet.");
     expect(lines[2]).toBe(
       "  Rule on Tue 01-26, after 15 school days from 01-04: the fewest bits for everyone if the decision's gap is 0 points or more and that arm brings in no more duplicate records (by hand: the query in register entry 7); " +
-        "otherwise the most bits. Change the code after 02-12; more duplicates or a complaint end the draw at once.",
+        "otherwise the most bits. Change the code after 02-12, at once on harm or a complaint.",
     );
     // One difficulty alone (the draw switched off) has no gap; no counter by bits, no line.
     const one = build({ ...raw, counters: raw.counters.filter((x) => !x.key.includes(":12:")) }, now, opts);
@@ -2737,7 +2736,7 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
         expect.stringMatching(/^ {2}Within the jar's control arm: 30\.0% \(60 of 200\) control, 28\.0% \(56 of 200\) treatment, difference -2\.0 points/),
         expect.stringMatching(/^ {2}Within the jar's treatment arm: 30\.0% \(30 of 100\) control, 28\.0% \(28 of 100\) treatment, difference -2\.0 points/),
         expect.stringMatching(/^ {2}Every first day since 12-19, the break too: 26\.7% \(96 of 360\) control, 24\.6% \(86 of 350\) treatment, difference -2\.1 points \(95% interval [^)]+\)\.$/),
-        "  Rule: outcome read Sat 02-27 inside the jar's arms; harm stop each Saturday at -5.0 points or lower with 300+ players an arm, on the first days from 01-04 or on every one. Decide on these dates, change the code after 02-12; a harm stop or a complaint at once.",
+        "  Rule on Sat 02-27: keep for everyone each offer still over its own stop bar, unless it clearly hurts return: a harm stop, or the interval for 01-04 to 02-12 wholly below zero. Harm stop each Saturday at -5.0 points or lower with 300+ players an arm, on the first days from 01-04 or on every one. Decide on these dates, change the code after 02-12; a harm stop or a complaint at once.",
       ]);
       // Nothing followed yet: no split, no difference.
       expect(lineOf(render(build(withKeep([]), now, opts)), "Experiment: keep")[3]).toBe("  Played on a later day within 7 days (new players on any device, first days 01-04 to 02-12): no first day followed for 7 days yet.");
@@ -2818,7 +2817,7 @@ describe("the avoid-list draw, the proof-of-work draw and keep", () => {
       const third = await at2(3);
       expect(third[1]).toContain("MET, take the card out after 02-12");
       expect(third[2]).toBe("  The 'kept' share is not yet readable (statement timed out).");
-      expect(third.at(-1)).toContain("  Rule: outcome read Sat 02-27");
+      expect(third.at(-1)).toContain("  Rule on Sat 02-27: keep for everyone each offer");
     });
 
     it("reads the 'kept' share of the treatment arm's return days from 01-04, with the days before it apart", () => {
